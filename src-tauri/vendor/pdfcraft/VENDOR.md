@@ -3,8 +3,8 @@
 This directory contains vendored crates from `storytold/pdfcraft`.
 
 - **Upstream Repository**: https://github.com/storytold/pdfcraft
-- **Upstream Version**: `v0.18.0`
-- **Upstream Commit**: `3936f93a1479366a951206fc6d3094680fe2d3dc`
+- **Upstream Version**: `v0.21.1` (+ post-`v0.21.1` `hayro-syntax` safety patches `b06bedefa`, `50ed2e55d`)
+- **Upstream Commit**: `b503b2e62dfeec5598f344e4e287d9c9cbdb34fa`
 - **Upstream License**: Dual licensed under `MIT` OR `Apache-2.0` (see `LICENSE-MIT` and `LICENSE-APACHE`)
 - **Upstream Notice**: see `NOTICE`
 
@@ -37,4 +37,4 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - Kept the minimal Docsy README and prior NOTICE attributions; excluded unrelated applications, assets and other vendored crates.
    - Added `crates/organize/examples/docsy_probe.rs` for local backend verification.
 
-*(Note: Upstream v0.18.0 has officially incorporated the previous patches for tolerant stream delimiter spacing and strict ISO 32000-1 `/UserUnit` non-inheritance).*
+*(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic).*

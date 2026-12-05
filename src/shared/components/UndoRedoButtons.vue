@@ -34,7 +34,4 @@ const iconSize = computed(() => (props.compact ? 12 : 14))
   align-items: center;
   gap: 0;
 }
-.history-btns.compact {
-  margin-left: 4px;
-}
 </style>

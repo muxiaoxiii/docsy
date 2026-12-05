@@ -24,8 +24,6 @@ use crate::util::fs::TempPathGuard as TempArchive;
 
 const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/muxiaoxiii/docsy/releases/download/toolchain-v1/tools-manifest.json";
-const DEFAULT_RELEASE_BASE: &str =
-    "https://github.com/muxiaoxiii/docsy/releases/download/toolchain-v1";
 const MAX_TOOL_MANIFEST_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_HTTPS_REDIRECTS: usize = 5;
 const MIB: u64 = 1024 * 1024;
@@ -252,7 +250,12 @@ fn load_package_spec(name: &str, platform: &str) -> Result<ToolPackage> {
     }
 
     anyhow::bail!(
-        "无法取得 {name} 工具包清单。请检查网络或在设置中配置可信 HTTPS 工具清单；也可以选择已下载的本地工具包安装"
+        "{}无法取得 {name} 工具包清单。请检查网络或在设置中配置可信 HTTPS 工具清单；也可以选择已下载的本地工具包安装",
+        if cfg!(target_os = "macos") {
+            "macOS 请优先在设置页使用 Homebrew 一键终端安装。"
+        } else {
+            ""
+        }
     )
 }
 
@@ -276,36 +279,50 @@ fn embedded_package_spec(name: &str, platform: &str) -> Option<ToolPackage> {
         return embedded_windows_package_spec(name);
     }
 
-    let (version, binaries) = match name {
-        "qpdf" => ("12.2.0", required_binaries("qpdf").ok()?),
-        "ffmpeg" => ("9.0", required_binaries("ffmpeg").ok()?),
-        "poppler" => ("25.12.0", required_binaries("poppler").ok()?),
-        _ => return None,
-    };
-    Some(ToolPackage {
-        version: version.to_string(),
-        url: format!("{DEFAULT_RELEASE_BASE}/{name}-{version}-{platform}.zip"),
-        sha256: String::new(),
-        max_bytes: None,
-        binaries,
-        mirrors: vec![],
-    })
+    if name == "qpdf" {
+        let asset = match platform {
+            "macos-aarch64" => (
+                "qpdf-12.4.2-bin-macos-arm64.zip",
+                "62e46987a30ea167cbc530ccb22690aec3d8c812ed09979a941bcee92e504b79",
+            ),
+            "macos-x86_64" => (
+                "qpdf-12.4.2-bin-macos-x86_64.zip",
+                "dd3b01f4414d198529bb0f13bba59c2f016a328bb3506695087a96fb80fc1481",
+            ),
+            _ => return None,
+        };
+        let url = format!("https://github.com/qpdf/qpdf/releases/download/v12.4.2/{}", asset.0);
+        return Some(ToolPackage {
+            version: "12.4.2".into(),
+            sha256: asset.1.into(),
+            max_bytes: None,
+            binaries: required_binaries("qpdf").ok()?,
+            mirrors: vec![
+                format!("https://gh-proxy.com/{url}"),
+                format!("https://ghfast.top/{url}"),
+                format!("https://gh-proxy.net/{url}"),
+            ],
+            url,
+        });
+    }
+
+    None
 }
 
 fn embedded_windows_package_spec(name: &str) -> Option<ToolPackage> {
     match name {
         "qpdf" => Some(ToolPackage {
-            version: "12.3.2".into(),
-            url: "https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip"
+            version: "12.4.2".into(),
+            url: "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"
                 .into(),
-            sha256: "8941870a604e7c87ed24566b038d46c24ce76616254d2383c578f60c0677f202"
+            sha256: "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d"
                 .into(),
             max_bytes: None,
             binaries: vec![binary_name("qpdf")],
             mirrors: vec![
-                "https://gh-proxy.com/https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip".into(),
-                "https://ghfast.top/https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip".into(),
-                "https://gh-proxy.net/https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip".into(),
+                "https://gh-proxy.com/https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip".into(),
+                "https://ghfast.top/https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip".into(),
+                "https://gh-proxy.net/https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip".into(),
             ],
         }),
         "ffmpeg" => Some(ToolPackage {
@@ -322,17 +339,17 @@ fn embedded_windows_package_spec(name: &str) -> Option<ToolPackage> {
             ],
         }),
         "poppler" => Some(ToolPackage {
-            version: "26.02.0-0".into(),
-            url: "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip"
+            version: "26.09.0-0".into(),
+            url: "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip"
                 .into(),
-            sha256: "993e4a94376ed712fafc7058d724ea0b943d118bbd2305cd9ed55174eb85cda5"
+            sha256: "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0"
                 .into(),
             max_bytes: None,
             binaries: vec![binary_name("pdftoppm"), binary_name("pdftotext")],
             mirrors: vec![
-                "https://gh-proxy.com/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip".into(),
-                "https://ghfast.top/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip".into(),
-                "https://gh-proxy.net/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip".into(),
+                "https://gh-proxy.com/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip".into(),
+                "https://ghfast.top/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip".into(),
+                "https://gh-proxy.net/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip".into(),
             ],
         }),
         _ => None,

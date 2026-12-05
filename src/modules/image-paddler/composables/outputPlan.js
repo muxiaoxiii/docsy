@@ -22,7 +22,8 @@ export function migratePaddlerPreferences(raw) {
   const saved = JSON.parse(JSON.stringify(raw))
   if (saved.settings && !Object.hasOwn(saved.settings, 'size_mode')) {
     saved.settings.size_mode = ['fit', 'original'].includes(saved.settings.scale_mode)
-      ? saved.settings.scale_mode : 'manual'
+      ? saved.settings.scale_mode
+      : 'manual'
   }
   // Legacy page numbers carry no content identity. Never reinterpret them as a global scale.
   if (!saved.pageScalePlanKey) saved.pageScales = {}

@@ -42,17 +42,7 @@ pub struct OutputPolicy {
 
 impl Default for OutputPolicy {
     fn default() -> Self {
-        Self {
-            merge_policy: MergePolicy::Print,
-            preserve_info: true,
-            preserve_xmp: true,
-            preserve_bookmarks: true,
-            preserve_attachments: true,
-            preserve_form_fields: true,
-            refuse_on_anticopy_backup: true,
-            refuse_on_encrypted: true,
-            duplex_separate: false,
-        }
+        Self::for_policy(MergePolicy::Print, false)
     }
 }
 
@@ -187,5 +177,18 @@ impl PreflightSummary {
             return Some(FallbackReason::DocsyAntiCopyBackupDetected);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_policy_default_matches_print_policy() {
+        assert_eq!(
+            OutputPolicy::default(),
+            OutputPolicy::for_policy(MergePolicy::Print, false)
+        );
     }
 }

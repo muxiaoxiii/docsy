@@ -10,23 +10,49 @@ export const useAppStore = defineStore('app', () => {
     menu_order: [],
     libreoffice_path: '',
     tool_manifest_url: '',
+    custom_gh_proxies: [],
+    selected_gh_proxy: 'auto',
     onboarding_completed: false,
   })
 
   let recoveryNoticeShown = false
-  async function loadSettings() {
-    const result = await tauriCallSafe('get_app_settings')
-    if (result.ok) {
-      if (result.data?.recovery_warning && !recoveryNoticeShown) {
-        recoveryNoticeShown = true
-        ElMessage.warning({ message: result.data.recovery_warning, duration: 10000, showClose: true })
+  let settingsLoaded = false
+  let inFlightLoad = null
+
+  function applySettingsPatch(patch = {}) {
+    settings.value = {
+      ...settings.value,
+      ...patch,
+    }
+  }
+
+  async function loadSettings({ force = false } = {}) {
+    if (!force && settingsLoaded) {
+      return settings.value
+    }
+    if (!force && inFlightLoad) {
+      return inFlightLoad
+    }
+
+    inFlightLoad = (async () => {
+      const result = await tauriCallSafe('get_app_settings')
+      if (result.ok) {
+        if (result.data?.recovery_warning && !recoveryNoticeShown) {
+          recoveryNoticeShown = true
+          ElMessage.warning({ message: result.data.recovery_warning, duration: 10000, showClose: true })
+        }
+        applySettingsPatch(result.data)
+        settingsLoaded = true
+      } else {
+        void logError('app.store', 'load settings failed', { error: result.error })
       }
-      settings.value = {
-        ...settings.value,
-        ...result.data,
-      }
-    } else {
-      void logError('app.store', 'load settings failed', { error: result.error })
+      return settings.value
+    })()
+
+    try {
+      return await inFlightLoad
+    } finally {
+      inFlightLoad = null
     }
   }
 
@@ -35,6 +61,7 @@ export const useAppStore = defineStore('app', () => {
     if (!result.ok) {
       void logError('app.store', 'save settings failed', { error: result.error })
     }
+    return result
   }
 
   async function completeOnboarding() {
@@ -42,5 +69,5 @@ export const useAppStore = defineStore('app', () => {
     await saveSettings()
   }
 
-  return { settings, loadSettings, saveSettings, completeOnboarding }
+  return { settings, applySettingsPatch, loadSettings, saveSettings, completeOnboarding }
 })

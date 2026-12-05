@@ -4,6 +4,7 @@ vi.mock('vue', async (importOriginal) => ({
   ...(await importOriginal()),
   onMounted: vi.fn(),
   onBeforeUnmount: vi.fn(),
+  onDeactivated: vi.fn(),
   onActivated: vi.fn(),
 }))
 vi.mock('../../../core/composables/useWindowFileDrop.js', () => ({ useWindowFileDrop: vi.fn() }))
@@ -17,11 +18,15 @@ vi.mock('../../../core/tauriBridge.js', () => ({
   openPath: vi.fn(),
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }))
+vi.mock('element-plus', () => ({
+  ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() },
+  ElMessageBox: { confirm: vi.fn() },
+}))
 
 import { nextTick } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
-import { tauriCallSafe, openPath } from '../../../core/tauriBridge.js'
+import { ElMessageBox } from 'element-plus'
+import { tauriCallQuiet, tauriCallSafe, openPath } from '../../../core/tauriBridge.js'
 import { useImagePaddlerState } from './useImagePaddlerState.js'
 
 const images = Array.from({ length: 6 }, (_, index) => ({ path: `/images/${index}.png`, width: 100, height: 100 }))
@@ -35,11 +40,13 @@ describe('image paddler state integration', () => {
     state.settings.layout = '2x3'
     state.settings.order_mode = 'n'
     state.toggleImageExclusion({ item: images[0], excluded: true })
-    expect(state.includedImages.value.map(image => image.path)).toEqual([1, 3, 5, 2, 4].map(n => `/images/${n}.png`))
+    expect(state.includedImages.value.map((image) => image.path)).toEqual(
+      [1, 3, 5, 2, 4].map((n) => `/images/${n}.png`),
+    )
     state.analysis.value = { images: images.slice(0, 4) }
     state.toggleImageExclusion({ item: images[0], excluded: false })
     state.settings.last_page_mode = 'reflow'
-    expect(state.includedImages.value.map(image => image.path)).toEqual([0, 2, 1, 3].map(n => `/images/${n}.png`))
+    expect(state.includedImages.value.map((image) => image.path)).toEqual([0, 2, 1, 3].map((n) => `/images/${n}.png`))
   })
 
   it('exports the displayed N-order exactly once', async () => {
@@ -95,7 +102,12 @@ describe('image paddler state integration', () => {
 
   it('生成期间禁止清空，生成结束后清空素材与结果', async () => {
     let finishExport
-    tauriCallSafe.mockImplementationOnce(() => new Promise(resolve => { finishExport = resolve }))
+    tauriCallSafe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishExport = resolve
+        }),
+    )
     const state = useImagePaddlerState()
     state.folders.value = ['/images']
     state.analysis.value = { images }
@@ -398,9 +410,13 @@ describe('image paddler state integration', () => {
 
   it('smart width respects the narrower three-column reflow page', async () => {
     const state = useImagePaddlerState()
-    state.analysis.value = { images: Array.from({ length: 7 }, (_, i) => ({
-      path: `/images/${i}.png`, width: 2400, height: 800,
-    })) }
+    state.analysis.value = {
+      images: Array.from({ length: 7 }, (_, i) => ({
+        path: `/images/${i}.png`,
+        width: 2400,
+        height: 800,
+      })),
+    }
     state.setImagesPerPage(4)
     state.setArrangeMode('grid')
     state.settings.last_page_mode = 'keep'
@@ -522,9 +538,9 @@ describe('image paddler state integration', () => {
   })
 })
 
-
 describe('停更候选回归', () => {
-  const squares = count => Array.from({ length: count }, (_, i) => ({ path: `/A/${i}.png`, width: 2000, height: 2000 }))
+  const squares = (count) =>
+    Array.from({ length: count }, (_, i) => ({ path: `/A/${i}.png`, width: 2000, height: 2000 }))
 
   it('长说明立即使导出汇总与当前页冲突一致', async () => {
     const state = useImagePaddlerState()
@@ -582,7 +598,7 @@ describe('停更候选回归', () => {
     expect(state.totalPages.value).toBe(2)
     state.activePageScale.value = 80
     state.nextPage()
-    expect(state.previewImages.value.map(i => i.path)).toEqual(['/B/0.png'])
+    expect(state.previewImages.value.map((i) => i.path)).toEqual(['/B/0.png'])
     state.activePageScale.value = 120
     tauriCallSafe.mockResolvedValue({ ok: true, data: { images: 3, pages: 2 } })
     await state.run()
@@ -596,7 +612,7 @@ describe('停更候选回归', () => {
     const state = useImagePaddlerState()
     state.analysis.value = { images: squares(4) }
     state.activePageScale.value = 120
-    state.analysis.value = { images: squares(4).map(i => ({ ...i, path: i.path.replace('/A/', '/B/') })) }
+    state.analysis.value = { images: squares(4).map((i) => ({ ...i, path: i.path.replace('/A/', '/B/') })) }
     expect(state.pageScales.value).toEqual({})
     state.activePageScale.value = 80
     state.toggleImageExclusion({ item: state.analysis.value.images[0], excluded: true })
@@ -616,7 +632,6 @@ describe('停更候选回归', () => {
   })
 })
 
-
 it('custom title renders in preview and fixed width obeys the native 500mm limit', () => {
   const state = useImagePaddlerState()
   state.analysis.value = { images: [{ path: '/A/plain.png', width: 1000, height: 1000 }] }
@@ -625,10 +640,9 @@ it('custom title renders in preview and fixed width obeys the native 500mm limit
   state.setSizeMode('manual')
   state.settings.fixed_width_mm = 500
   state.setGlobalScale(140)
-  const drawWidth = parseFloat(state.previewImageStyle(state.analysis.value.images[0]).width) * 186 / 100
+  const drawWidth = (parseFloat(state.previewImageStyle(state.analysis.value.images[0]).width) * 186) / 100
   expect(drawWidth).toBeCloseTo(500)
 })
-
 
 describe('输出目录选择与结果入口', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -648,7 +662,9 @@ describe('输出目录选择与结果入口', () => {
     state.generating.value = false
     tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { output_path: '/export/我的排版/a.pdf' } })
     await state.run()
-    expect(tauriCallSafe).toHaveBeenCalledWith('run_image_paddler', { args: expect.objectContaining({ output_dir: '/export/我的排版' }) })
+    expect(tauriCallSafe).toHaveBeenCalledWith('run_image_paddler', {
+      args: expect.objectContaining({ output_dir: '/export/我的排版' }),
+    })
     openPath.mockResolvedValue({ ok: true })
     await state.openGeneratedDirectory(state.generatedOutputDirectories.value[0])
     expect(openPath).toHaveBeenCalledWith('/export/我的排版')
@@ -659,7 +675,6 @@ describe('输出目录选择与结果入口', () => {
     expect(state.generatedOutputDirectories.value).toEqual(['/A', '/B'])
   })
 })
-
 
 describe('non-destructive layout rotation', () => {
   it('keeps source dimensions and annotations through reorder, export and four rotations', async () => {
@@ -679,7 +694,11 @@ describe('non-destructive layout rotation', () => {
     tauriCallSafe.mockResolvedValue({ ok: true, data: { images: 2, pages: 1 } })
     await state.run()
     const call = tauriCallSafe.mock.calls.findLast(([command]) => command === 'run_image_paddler')
-    expect(call[1].args.image_annotations[path]).toEqual({ rotation_degrees: 90, title: 'Titre 日本語 한국어', description: 'Note' })
+    expect(call[1].args.image_annotations[path]).toEqual({
+      rotation_degrees: 90,
+      title: 'Titre 日本語 한국어',
+      description: 'Note',
+    })
     state.generating.value = true
     state.rotateImage({ path })
     expect(state.imageRotation(path)).toBe(90)
@@ -690,26 +709,93 @@ describe('non-destructive layout rotation', () => {
     expect(state.getImageAnnotation(path).title).toBe('Titre 日本語 한국어')
   })
 
-  it.each(['above', 'below'])('fits mixed orientations with %s captions and exports the chosen scale', async position => {
+  it.each(['above', 'below'])(
+    'fits mixed orientations with %s captions and exports the chosen scale',
+    async (position) => {
+      const state = useImagePaddlerState()
+      const mixed = [
+        { path: '/images/landscape.png', width: 1920, height: 1080 },
+        { path: '/images/portrait.png', width: 1080, height: 1920 },
+      ]
+      state.folders.value = ['/images']
+      state.analysis.value = { images: mixed }
+      state.settings.layout = '2x1'
+      state.settings.orientation = 'portrait'
+      state.setSizeMode('manual')
+      state.settings.fixed_width_mm = 160
+      state.settings.caption_position = position
+      state.settings.caption_gap_mm = 8
+      state.setImageAnnotation(mixed[0].path, { description: 'First line\nSecond line' })
+      await nextTick()
+      state.activePageScale.value = 80
+      expect(state.currentPageConflicts.value.some((item) => item.captionOverlap)).toBe(true)
+      state.autoFitCurrentPageScale()
+      expect(
+        state.currentPageConflicts.value.every((item) => !item.overflow && !item.overlap && !item.captionOverlap),
+      ).toBe(true)
+      tauriCallSafe.mockResolvedValue({ ok: true, data: { images: 2, pages: 1 } })
+      await state.run()
+      const call = tauriCallSafe.mock.calls.findLast(([command]) => command === 'run_image_paddler')
+      expect(call[1].args.page_scales[0]).toBeCloseTo(state.activePageScale.value / 100)
+    },
+  )
+})
+
+describe('第 2 批缓存清理与流转保护', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('clearAllSources 清空排除记录、比例与预览缓存，analyze 自动剪枝失效记录', async () => {
     const state = useImagePaddlerState()
-    const mixed = [{ path: '/images/landscape.png', width: 1920, height: 1080 }, { path: '/images/portrait.png', width: 1080, height: 1920 }]
-    state.folders.value = ['/images']
-    state.analysis.value = { images: mixed }
-    state.settings.layout = '2x1'
-    state.settings.orientation = 'portrait'
-    state.setSizeMode('manual')
-    state.settings.fixed_width_mm = 160
-    state.settings.caption_position = position
-    state.settings.caption_gap_mm = 8
-    state.setImageAnnotation(mixed[0].path, { description: 'First line\nSecond line' })
-    await nextTick()
-    state.activePageScale.value = 80
-    expect(state.currentPageConflicts.value.some(item => item.captionOverlap)).toBe(true)
-    state.autoFitCurrentPageScale()
-    expect(state.currentPageConflicts.value.every(item => !item.overflow && !item.overlap && !item.captionOverlap)).toBe(true)
-    tauriCallSafe.mockResolvedValue({ ok: true, data: { images: 2, pages: 1 } })
-    await state.run()
-    const call = tauriCallSafe.mock.calls.findLast(([command]) => command === 'run_image_paddler')
-    expect(call[1].args.page_scales[0]).toBeCloseTo(state.activePageScale.value / 100)
+    state.folders.value = ['/A']
+    state.analysis.value = { images: images.slice(0, 2) }
+    state.toggleImageExclusion({ item: images[0], excluded: true })
+    state.toggleImageExclusion({ item: images[1], excluded: true })
+    state.toggleImageExclusion({ item: images[1], excluded: false })
+    expect(state.exclusionByPath.value['/images/1.png']).toBeUndefined()
+    state.setImageAnnotation('/images/0.png', { title: '保留注释' })
+    state.setImageAnnotation('/images/stale.png', { title: '过期注释' })
+    state.pageScales.value = { 0: 0.9 }
+    state.previewSources[JSON.stringify(['/images/0.png', 0])] = 'data:image/png;base64,old'
+
+    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { images: [images[1]] } })
+    await state.analyze()
+    expect(state.exclusionByPath.value['/images/0.png']).toBeUndefined()
+    expect(state.imageAnnotations.value['/images/stale.png']).toBeUndefined()
+
+    state.toggleImageExclusion({ item: images[1], excluded: true })
+    state.clearAllSources()
+    expect(state.exclusionByPath.value).toEqual({})
+    expect(state.pageScales.value).toEqual({})
+    expect(Object.keys(state.previewSources)).toEqual([])
+  })
+
+  it('预览缓存超过 48 项时执行 LRU 淘汰且保留当前页可见图片', async () => {
+    const state = useImagePaddlerState()
+    const visibleImg = { path: '/img/visible.png', width: 100, height: 100 }
+    const pool = [
+      visibleImg,
+      ...Array.from({ length: 55 }, (_, i) => ({ path: `/img/${i}.png`, width: 100, height: 100 })),
+    ]
+    state.analysis.value = { images: pool }
+    state.settings.layout = '1'
+    tauriCallQuiet.mockImplementation(async (_cmd, { path }) => ({ ok: true, data: `data:${path}` }))
+
+    await state.preloadImages(pool.map((i) => i.path))
+    expect(Object.keys(state.previewSources)).toHaveLength(48)
+    expect(state.imageSrc('/img/visible.png')).toBe('data:/img/visible.png')
+  })
+
+  it('工作台已有素材时传入新图片会先弹窗确认，取消后保留原素材', async () => {
+    const onInitialPathsLoaded = vi.fn()
+    const state = useImagePaddlerState({
+      initialTransfer: () => ({ paths: ['/new/1.png', '/new/2.png'], sourceLabel: '视频抽帧' }),
+      onInitialPathsLoaded,
+    })
+    state.folders.value = ['/existing']
+    ElMessageBox.confirm.mockRejectedValueOnce('cancel')
+    await state.consumeIncomingTransfer()
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(state.folders.value).toEqual(['/existing'])
+    expect(onInitialPathsLoaded).toHaveBeenCalledTimes(1)
   })
 })

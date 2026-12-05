@@ -1,12 +1,19 @@
 <template>
   <section class="workspace">
-    <div class="panel library-panel" :inert="rendering || batchProcessing" :class="{ 'has-active-template': templateManifest }">
+    <div
+      class="panel library-panel"
+      :inert="rendering || batchProcessing"
+      :class="{ 'has-active-template': templateManifest }"
+    >
       <div class="panel-header">
         <div>
           <h3>模板库</h3>
           <p>保存到 Docsy 的模板会显示在这里，选择后直接填写。</p>
         </div>
         <div class="actions inline">
+          <el-button :disabled="rendering || batchProcessing" @click="$emit('select-template-package')"
+            >打开模板包</el-button
+          >
           <el-button :loading="templateLibraryLoading" @click="$emit('load-template-library')">刷新</el-button>
         </div>
       </div>
@@ -16,7 +23,8 @@
           v-for="item in templateLibrary"
           :key="item.path"
           class="template-library-card"
-          role="button" tabindex="0"
+          role="button"
+          tabindex="0"
           @keydown.enter.self.prevent="$emit('open-template-from-library', item)"
           @keydown.space.self.prevent="$emit('open-template-from-library', item)"
           :class="{ active: item.path === templatePath }"
@@ -31,7 +39,17 @@
           </div>
         </div>
       </div>
-      <WorkspaceEmptyState v-else compact :state="templateLibraryLoading ? 'loading' : 'empty'" :title="templateLibraryLoading ? '正在加载模板库' : '等待添加模板'" description="请先在“制作模板”中保存模板，或在“模板设置”中导入模板包。" />
+      <WorkspaceEmptyState
+        v-else
+        compact
+        :state="templateLibraryLoading ? 'loading' : 'empty'"
+        :title="templateLibraryLoading ? '正在加载模板库' : '等待添加模板'"
+        description="请先在“制作模板”中保存模板，或在“模板设置”中导入模板包。"
+      >
+        <template #actions>
+          <el-button type="primary" plain @click="$emit('select-template-package')">打开模板包</el-button>
+        </template>
+      </WorkspaceEmptyState>
     </div>
 
     <div v-if="templateManifest" class="panel form-panel">
@@ -47,17 +65,28 @@
         <div class="fill-command-actions">
           <el-input
             :model-value="fieldSearch"
-            size="small"
             clearable
             placeholder="搜索字段"
             class="field-search-input"
             @update:model-value="$emit('update:fieldSearch', $event)"
           />
+          <el-checkbox
+            :model-value="onlyUnfilledRequired"
+            class="only-unfilled-toggle"
+            @update:model-value="$emit('update:onlyUnfilledRequired', $event)"
+          >
+            仅看未填必填<template v-if="unfilledRequiredCount"> ({{ unfilledRequiredCount }})</template>
+          </el-checkbox>
+          <el-button :disabled="rendering || batchProcessing" @click="$emit('reset-form')">清空重填</el-button>
           <el-button :disabled="!templateManifest" @click="$emit('toggle-fill-preview')">
             {{ fillPreviewVisible ? '收起预览' : '文档预览' }}
           </el-button>
-          <el-dropdown trigger="click" @command="$emit('batch-command', $event)">
-            <el-button :loading="batchProcessing" :disabled="rendering">
+          <el-dropdown
+            trigger="click"
+            :disabled="rendering || batchProcessing"
+            @command="$emit('batch-command', $event)"
+          >
+            <el-button :loading="batchProcessing" :disabled="rendering || batchProcessing">
               批量填写 <el-icon class="el-icon--right"><arrow-down /></el-icon>
             </el-button>
             <template #dropdown>
@@ -67,9 +96,21 @@
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <el-button type="success" :loading="rendering" :disabled="batchProcessing" @click="$emit('render-template')">生成 Word</el-button>
-          <el-button v-if="renderedOutputPath" :title="renderedOutputPath" @click="$emit('open-output')">打开文件</el-button>
-          <FileContinueMenu v-if="renderedOutputPath" :paths="[renderedOutputPath]" source="文书模板" :disabled="rendering || batchProcessing" />
+          <el-button type="primary" :loading="rendering" :disabled="batchProcessing" @click="$emit('render-template')"
+            >生成 Word</el-button
+          >
+          <el-button v-if="renderedOutputPath" :title="renderedOutputPath" @click="$emit('open-output')"
+            >打开文件</el-button
+          >
+          <el-button v-if="renderedOutputPath" :title="renderedOutputPath" @click="$emit('open-output-dir')"
+            >打开文件夹</el-button
+          >
+          <FileContinueMenu
+            v-if="renderedOutputPath"
+            :paths="[renderedOutputPath]"
+            source="文书模板"
+            :disabled="rendering || batchProcessing"
+          />
         </div>
       </div>
       <div class="fill-progress-track" aria-hidden="true">
@@ -582,6 +623,8 @@ const props = defineProps({
   rendering: { type: Boolean, default: false },
   batchProcessing: { type: Boolean, default: false },
   fieldSearch: { type: String, default: '' },
+  onlyUnfilledRequired: { type: Boolean, default: false },
+  unfilledRequiredCount: { type: Number, default: 0 },
   // Fill preview
   fillPreviewVisible: { type: Boolean, default: false },
   fillPreviewLoading: { type: Boolean, default: false },
@@ -599,13 +642,16 @@ const props = defineProps({
 
 const emit = defineEmits([
   'open-output',
+  'open-output-dir',
   'load-template-library',
   'select-template-package',
   'open-template-from-library',
   'edit-template',
   'delete-template',
   'update:fieldSearch',
+  'update:onlyUnfilledRequired',
   'render-template',
+  'reset-form',
   'batch-command',
   'schedule-history-refresh',
   'complete-field',
@@ -1159,6 +1205,10 @@ p {
   letter-spacing: 0.12em;
 }
 
+.only-unfilled-toggle {
+  margin-right: 2px;
+}
+
 .fill-command-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1324,7 +1374,7 @@ p {
 }
 
 .fill-field-header em {
-  background: #fef0f0;
+  background: var(--docsy-danger-soft);
   color: var(--el-color-danger);
 }
 
@@ -1437,7 +1487,15 @@ p {
 
 .party-list-add-row {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
   justify-content: flex-start;
+}
+
+.party-list-add-row span {
+  color: var(--docsy-text-muted);
+  font-size: 12px;
 }
 
 .field-structure-hint {
@@ -1636,6 +1694,10 @@ p {
     flex-direction: column;
   }
 
+  .only-unfilled-toggle {
+    margin-right: 2px;
+  }
+
   .fill-command-actions {
     justify-content: flex-start;
     width: 100%;
@@ -1690,13 +1752,28 @@ p {
     justify-content: flex-start;
   }
 }
-</style>
 
-<style scoped>
 .fill-command-actions :deep(.el-button + .el-button),
 .template-card-actions :deep(.el-button + .el-button),
-.actions :deep(.el-button + .el-button) { margin-left: 0; }
-.fill-command-actions { align-items: center; gap: 8px; }
-.template-card-actions { align-items: center; gap: 6px; }
-.template-card-actions :deep(.el-button--danger) { margin-left: auto; }
+.actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.only-unfilled-toggle {
+  margin-right: 2px;
+}
+
+.fill-command-actions {
+  align-items: center;
+  gap: 8px;
+}
+
+.template-card-actions {
+  align-items: center;
+  gap: 6px;
+}
+
+.template-card-actions :deep(.el-button--danger) {
+  margin-left: auto;
+}
 </style>

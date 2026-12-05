@@ -70,7 +70,10 @@ watch(
     if (!previous || force || current[0] !== previous[0]) void renderCurrentPage(force)
     else {
       loading.value = true
-      renderTimer = setTimeout(() => { renderTimer = null; void renderCurrentPage(false) }, 80)
+      renderTimer = setTimeout(() => {
+        renderTimer = null
+        void renderCurrentPage(false)
+      }, 80)
     }
   },
   { immediate: true },
@@ -90,7 +93,11 @@ async function renderCurrentPage(force = false) {
   const requestId = ++renderSeq
   cancelRender()
   errorText.value = ''
-  if (!props.filePath) { imageDataUrl.value = ''; loading.value = false; return }
+  if (!props.filePath) {
+    imageDataUrl.value = ''
+    loading.value = false
+    return
+  }
   if (!hasDesktopRuntime()) {
     errorText.value = DESKTOP_ONLY_MESSAGE
     emit('error', errorText.value)
@@ -121,7 +128,12 @@ async function renderCurrentPage(force = false) {
 }
 
 async function renderWithBackend(requestId, force = false) {
-  const data = await pdfPreviewCache.load({ inputPath: props.filePath, page: props.page, dpi: previewDpi(), forceRefresh: force })
+  const data = await pdfPreviewCache.load({
+    inputPath: props.filePath,
+    page: props.page,
+    dpi: previewDpi(),
+    forceRefresh: force,
+  })
   if (!isCurrent(requestId)) return
   imageDataUrl.value = data.imageDataUrl
   pageInfo.value = {
@@ -200,7 +212,8 @@ async function loadDocument(path, reloadKey) {
     pdfDoc.value = null
   }
   const data = await readFile(path)
-  if (version !== null && await pdfPreviewCache.fingerprint(path) !== version) throw new Error('文件在预览期间发生变化，请重新预览')
+  if (version !== null && (await pdfPreviewCache.fingerprint(path)) !== version)
+    throw new Error('文件在预览期间发生变化，请重新预览')
   const pdfjsLib = await loadPdfJs()
   const loadingTask = pdfjsLib.getDocument({
     data,
@@ -286,7 +299,7 @@ function cancelRender() {
   align-items: center;
   justify-content: center;
   color: var(--docsy-text);
-  background: rgba(255, 255, 255, 0.94);
+  background: color-mix(in srgb, var(--docsy-surface-elevated) 92%, transparent);
   font-size: 13px;
 }
 
@@ -304,8 +317,8 @@ function cancelRender() {
 }
 
 .preview-error {
-  color: var(--el-color-danger);
-  background: #fff2f0;
-  border: 1px solid #ffccc7;
+  color: var(--docsy-danger);
+  background: var(--docsy-danger-soft);
+  border: 1px solid var(--docsy-danger-border);
 }
 </style>

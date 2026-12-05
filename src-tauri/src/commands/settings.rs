@@ -119,11 +119,6 @@ pub async fn remove_managed_tool(tool_name: String) -> Result<String, DocsyError
 }
 
 #[tauri::command]
-pub fn check_homebrew_installed() -> bool {
-    crate::external::has_homebrew()
-}
-
-#[tauri::command]
 pub async fn open_terminal_to_install(tool_name: String) -> Result<(), DocsyError> {
     tauri::async_runtime::spawn_blocking(move || crate::external::install_via_terminal(&tool_name))
         .await

@@ -156,13 +156,20 @@ describe('bounded interface motion', () => {
     let selected = true
     const root = {
       style: { width: '229.390625px', height: '49px', borderTopWidth: '1px' },
-      offsetWidth: 229, offsetHeight: 49, scrollTop: 0, scrollLeft: 0,
+      offsetWidth: 229,
+      offsetHeight: 49,
+      scrollTop: 0,
+      scrollLeft: 0,
       getBoundingClientRect: () => ({ left: 0, top: 671, width: 229.390625, height: 49 }),
-      querySelector: () => selected ? {
-        style: { borderRadius: '8px' },
-        getBoundingClientRect: () => ({ left: 117.6875, top: 680, width: 101.703125, height: 32 }),
-      } : null,
-      prepend: vi.fn(), classList: { add: vi.fn(), remove: vi.fn() },
+      querySelector: () =>
+        selected
+          ? {
+              style: { borderRadius: '8px' },
+              getBoundingClientRect: () => ({ left: 117.6875, top: 680, width: 101.703125, height: 32 }),
+            }
+          : null,
+      prepend: vi.fn(),
+      classList: { add: vi.fn(), remove: vi.fn() },
     }
     motionNavigation.mounted(root, { arg: 'footer' })
     const indicator = root.prepend.mock.calls[0][0]
@@ -178,5 +185,4 @@ describe('bounded interface motion', () => {
     expect(indicator.animate).not.toHaveBeenCalled()
     motionNavigation.beforeUnmount(root)
   })
-
 })

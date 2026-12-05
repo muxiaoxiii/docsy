@@ -18,16 +18,19 @@ export function groupElementRowsByFile(rows, direction = 'ascending') {
     const comparison = naturalCompare(left.fileName, right.fileName) || naturalCompare(left.key, right.key)
     return direction === 'descending' ? -comparison : comparison
   })
-  return ordered.map(group => ({
+  return ordered.map((group) => ({
     ...group,
-    duplicateName: ordered.some(other => other.key !== group.key && other.fileName === group.fileName),
+    duplicateName: ordered.some((other) => other.key !== group.key && other.fileName === group.fileName),
   }))
 }
 
 export function sameSequenceRowKeys(rows, selectedRow) {
   const { kind, detectedText } = selectedRow.element
-  const matching = rows.filter(row => row.element.kind === kind && elementRowFileKey(row) === elementRowFileKey(selectedRow))
-  if (kind !== 'pageNumber') return matching.filter(row => row.element.detectedText === detectedText).map(row => row.key)
+  const matching = rows.filter(
+    (row) => row.element.kind === kind && elementRowFileKey(row) === elementRowFileKey(selectedRow),
+  )
+  if (kind !== 'pageNumber')
+    return matching.filter((row) => row.element.detectedText === detectedText).map((row) => row.key)
   const ordered = [...matching].sort((left, right) => left.element.pageStart - right.element.pageStart)
   const groups = []
   let current = []
@@ -42,7 +45,7 @@ export function sameSequenceRowKeys(rows, selectedRow) {
     end = Math.max(end, row.element.pageEnd)
   }
   if (current.length) groups.push(current)
-  return (groups.find(group => group.some(row => row.key === selectedRow.key)) || []).map(row => row.key)
+  return (groups.find((group) => group.some((row) => row.key === selectedRow.key)) || []).map((row) => row.key)
 }
 
 export function detectedElementFromCandidate(candidate, kind, index = 0, pages = []) {
@@ -52,16 +55,22 @@ export function detectedElementFromCandidate(candidate, kind, index = 0, pages =
   const source = candidate?.source || 'content-text'
   const pageStart = Number(range.start || candidate?.bbox?.page || 1)
   const pageEnd = Number(range.end || range.start || candidate?.bbox?.page || 1)
-  const center = bbox => [
+  const center = (bbox) => [
     (Number(bbox?.x0 || 0) + Number(bbox?.x1 || 0)) / 2 / Number(bbox?.width || 1),
     (Number(bbox?.y0 || 0) + Number(bbox?.y1 || 0)) / 2 / Number(bbox?.height || 1),
   ]
   const origin = center(candidate?.bbox)
-  const pageSamples = pages.filter(page => page.page >= pageStart && page.page <= pageEnd)
-    .flatMap(page => (candidate?.region === 'header' ? page.headers || [] : page.footers || [])
-      .filter(line => line.normalizedText === candidate?.normalizedText &&
-        center(line.bbox).every((value, axis) => Math.abs(value - origin[axis]) < 0.05))
-      .map(line => ({ page: page.page, text: line.text, bbox: line.bbox })))
+  const pageSamples = pages
+    .filter((page) => page.page >= pageStart && page.page <= pageEnd)
+    .flatMap((page) =>
+      (candidate?.region === 'header' ? page.headers || [] : page.footers || [])
+        .filter(
+          (line) =>
+            line.normalizedText === candidate?.normalizedText &&
+            center(line.bbox).every((value, axis) => Math.abs(value - origin[axis]) < 0.05),
+        )
+        .map((line) => ({ page: page.page, text: line.text, bbox: line.bbox })),
+    )
   // Low-confidence: either the score is below threshold, or this is a
   // single-page file where content-text heuristics have no repetition to
   // validate (page-number candidates from single pages are still useful for

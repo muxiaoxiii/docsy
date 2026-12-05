@@ -525,7 +525,7 @@ pub fn convert_with_media(
     let style = if markdown_input {
         md_to_docx::DocxStylePreset::parse(docx_style)?
     } else {
-        md_to_docx::DocxStylePreset::Professional
+        md_to_docx::DocxStylePreset::Legal
     };
     let output_extension = if markdown_input {
         target.extension()
@@ -695,7 +695,7 @@ fn text_file_stem(file_stem: Option<&str>) -> String {
     }
 }
 
-/// 最小 HTML 骨架：utf-8 meta + 简单排版样式。
+/// 最小 HTML 骨架：utf-8 meta + 清晰可读且兼顾打印的排版样式。
 fn wrap_html_fragment(title: &str, fragment: &str) -> String {
     let title = title
         .replace('&', "&amp;")
@@ -706,15 +706,25 @@ fn wrap_html_fragment(title: &str, fragment: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n\
 <title>{title}</title>\n<style>\n\
-body {{ max-width: 820px; margin: 2em auto; padding: 0 1em; \
+body {{ max-width: 820px; margin: 2em auto; padding: 0 1.25em; color: #1f2328; \
 font-family: -apple-system, \"Segoe UI\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif; \
-line-height: 1.7; }}\n\
-code {{ background: #f5f5f5; padding: 0.15em 0.35em; border-radius: 4px; \
-font-family: Consolas, Menlo, monospace; }}\n\
-pre code {{ display: block; padding: 0.8em; overflow-x: auto; }}\n\
-table {{ border-collapse: collapse; }}\n\
-th, td {{ border: 1px solid #ddd; padding: 0.35em 0.8em; }}\n\
-blockquote {{ margin: 0; padding-left: 1em; border-left: 4px solid #ddd; color: #666; }}\n\
+line-height: 1.75; word-wrap: break-word; }}\n\
+h1, h2, h3, h4 {{ color: #162820; line-height: 1.35; margin-top: 1.4em; margin-bottom: 0.55em; }}\n\
+h1 {{ font-size: 1.75em; padding-bottom: 0.35em; border-bottom: 1px solid #d8d2c7; }}\n\
+p {{ margin: 0.7em 0; }}\n\
+code {{ background: #f3efe6; color: #1f2328; padding: 0.15em 0.38em; border-radius: 4px; \
+font-family: Consolas, Menlo, monospace; font-size: 0.92em; }}\n\
+pre {{ background: #f3efe6; border-radius: 6px; padding: 0.85em 1em; overflow-x: auto; }}\n\
+pre code {{ display: block; padding: 0; background: transparent; }}\n\
+table {{ border-collapse: collapse; width: 100%; margin: 1em 0; }}\n\
+th, td {{ border: 1px solid #d8d2c7; padding: 0.45em 0.8em; text-align: left; vertical-align: top; }}\n\
+th {{ background: #f3efe6; font-weight: 600; }}\n\
+tr:nth-child(even) td {{ background: #faf8f4; }}\n\
+blockquote {{ margin: 0.9em 0; padding: 0.4em 0.9em; border-left: 4px solid #234236; \
+background: #faf8f4; color: #46534e; }}\n\
+img {{ max-width: 100%; height: auto; border-radius: 6px; }}\n\
+@media print {{ body {{ max-width: none; margin: 0; padding: 0; }} \
+pre, blockquote, table, img {{ break-inside: avoid; }} }}\n\
 </style>\n</head>\n<body>\n{fragment}</body>\n</html>\n"
     )
 }

@@ -101,7 +101,8 @@ describe('editing complete per-file headers', () => {
   })
   it('shows positional batch errors beside the originating filename without changing other headers', () => {
     const { state } = setup({ ...createDefaultHeaderGroup(), mode: 'custom', text: '原页眉' }, [
-      { path: '/a.pdf', name: '甲乙丙.pdf' }, { path: '/b.pdf', name: '丁.pdf' },
+      { path: '/a.pdf', name: '甲乙丙.pdf' },
+      { path: '/b.pdf', name: '丁.pdf' },
     ])
     const first = state.rows.value[0]
     state.toggleSelection(first)

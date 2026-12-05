@@ -20,7 +20,13 @@
           :data-reorder-index="index"
           :class="[itemClasses(index), { 'is-selected': selectable && selectedIndex === index }]"
         >
-          <slot name="before-item" :item="item" :index="index" :dragging="dragFrom >= 0" :group-drop-target="groupDropTarget" />
+          <slot
+            name="before-item"
+            :item="item"
+            :index="index"
+            :dragging="dragFrom >= 0"
+            :group-drop-target="groupDropTarget"
+          />
           <button
             v-if="sortable"
             :disabled="busy"
@@ -37,7 +43,16 @@
           </button>
           <slot name="leading" :item="item" :index="index" />
           <div class="queue-item-main">
-            <button v-if="selectable" type="button" class="queue-select-name" :disabled="busy" :title="itemLabel(item)" @click="$emit('select', index)">{{ itemLabel(item) }}</button>
+            <button
+              v-if="selectable"
+              type="button"
+              class="queue-select-name"
+              :disabled="busy"
+              :title="itemLabel(item)"
+              @click="$emit('select', index)"
+            >
+              {{ itemLabel(item) }}
+            </button>
             <div v-else class="queue-item-name" :title="itemLabel(item)">{{ itemLabel(item) }}</div>
             <div v-if="$slots.meta" class="queue-item-meta">
               <slot name="meta" :item="item" :index="index" />
@@ -45,7 +60,14 @@
           </div>
           <div class="queue-item-actions">
             <slot name="item-actions" :item="item" :index="index">
-              <el-button v-if="removable" :disabled="busy" link size="small" type="danger" @click="$emit('remove', index)">
+              <el-button
+                v-if="removable"
+                :disabled="busy"
+                link
+                size="small"
+                type="danger"
+                @click="$emit('remove', index)"
+              >
                 移除
               </el-button>
             </slot>
@@ -126,21 +148,42 @@ const emit = defineEmits(['clear', 'remove', 'reorder', 'empty-action', 'select'
 const groupDropTarget = ref('')
 const { start, move, finish, reset, itemClasses, dragFrom } = usePointerReorder({
   itemCount: () => props.items.length,
-  onReorder: (payload) => { if (!props.busy) emit('reorder', payload) },
+  onReorder: (payload) => {
+    if (!props.busy) emit('reorder', payload)
+  },
 })
 
 function dropTarget(event) {
   if (!props.groupDropAttribute || dragFrom.value < 0) return ''
-  return document.elementFromPoint(event.clientX, event.clientY)?.closest?.(`[${props.groupDropAttribute}]`)?.getAttribute(props.groupDropAttribute) || ''
+  return (
+    document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest?.(`[${props.groupDropAttribute}]`)
+      ?.getAttribute(props.groupDropAttribute) || ''
+  )
 }
-function handleMove(event) { groupDropTarget.value = dropTarget(event); emit('group-hover', groupDropTarget.value); if (!groupDropTarget.value) move(event); else event.preventDefault() }
+function handleMove(event) {
+  groupDropTarget.value = dropTarget(event)
+  emit('group-hover', groupDropTarget.value)
+  if (!groupDropTarget.value) move(event)
+  else event.preventDefault()
+}
 function handleFinish(event) {
-  const target = dropTarget(event), from = dragFrom.value
-  groupDropTarget.value = ''; emit('group-hover', '')
-  if (target && !props.busy) { reset(); emit('group-drop', { from, target }) } else finish(event)
+  const target = dropTarget(event),
+    from = dragFrom.value
+  groupDropTarget.value = ''
+  emit('group-hover', '')
+  if (target && !props.busy) {
+    reset()
+    emit('group-drop', { from, target })
+  } else finish(event)
 }
 
-function handleCancel() { groupDropTarget.value = ''; emit('group-hover', ''); reset() }
+function handleCancel() {
+  groupDropTarget.value = ''
+  emit('group-hover', '')
+  reset()
+}
 
 function itemLabel(item) {
   return String(item?.name || item?.path || '未知文件')
@@ -224,9 +267,29 @@ function itemKey(item, index) {
   transition: background 150ms var(--ease-out);
 }
 
-.queue-item.is-selected { background: var(--docsy-primary-soft); }
-.queue-select-name { display: block; width: 100%; padding: 0; border: 0; border-radius: var(--docsy-radius); background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.queue-select-name:focus-visible { outline: 2px solid var(--docsy-primary); outline-offset: 3px; }
+.queue-item.is-selected {
+  background: var(--docsy-primary-soft);
+}
+.queue-select-name {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--docsy-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.queue-select-name:focus-visible {
+  outline: 2px solid var(--docsy-primary);
+  outline-offset: 3px;
+}
 .queue-item:hover {
   background: color-mix(in srgb, var(--docsy-primary-soft) 44%, var(--docsy-surface-elevated));
 }
@@ -292,7 +355,9 @@ function itemKey(item, index) {
   align-items: center;
   gap: 8px;
 }
-.queue-item-actions > :deep(.el-button + .el-button) { margin-left: 0; }
+.queue-item-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 
 .queue-empty {
   margin: 10px;

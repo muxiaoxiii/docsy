@@ -158,7 +158,11 @@ export function layoutSlotNumbers(grid, mode = 'z', count = grid.rows * grid.col
     for (let i = 0; i < grid.rows * grid.cols; i += 1) traversal.push(i)
   }
   const slots = Array(count)
-  traversal.filter(slot => slot < count).forEach((slot, index) => { slots[slot] = index + 1 })
+  traversal
+    .filter((slot) => slot < count)
+    .forEach((slot, index) => {
+      slots[slot] = index + 1
+    })
   return slots
 }
 

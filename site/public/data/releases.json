@@ -1,8 +1,47 @@
 {
-  "generated_at": "2026-11-16T07:08:23Z",
+  "generated_at": "2026-12-05T16:55:16Z",
   "github_url": "https://github.com/muxiaoxiii/docsy/releases",
-  "latest": "1.1.6",
+  "latest": "1.1.7",
   "releases": [
+    {
+      "version": "1.1.7",
+      "tag": "v1.1.7",
+      "published_at": "2026-11-16T09:12:34Z",
+      "assets": [
+        {
+          "platform": "macos",
+          "name": "Docsy_1.1.7_aarch64.dmg",
+          "size": 57870184,
+          "sha256": "0cd52c0992725a96ace7deabcdf870a08c5b9ffea709e22151bb82743f32cce3",
+          "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_aarch64.dmg",
+          "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_aarch64.dmg"
+        },
+        {
+          "platform": "windows",
+          "name": "Docsy_1.1.7_x64-setup.exe",
+          "size": 53673033,
+          "sha256": "5d369c9b638feac0d6bee22f9fecf142e5d6a56f94d7cd97f21f57be282fe835",
+          "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64-setup.exe",
+          "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64-setup.exe"
+        },
+        {
+          "platform": "macos-intel",
+          "name": "Docsy_1.1.7_x64.dmg",
+          "size": 60581478,
+          "sha256": "0072aa0a07c028d1a199f5be92df90b71904a5ba3482f07f5fd3321e9fe747a3",
+          "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64.dmg",
+          "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64.dmg"
+        },
+        {
+          "platform": "windows-x86",
+          "name": "Docsy_1.1.7_x86-setup.exe",
+          "size": 52485913,
+          "sha256": "55613abf763a769264054e4d601b35c407d67f044eaf2fbf33029f38d06c7aaf",
+          "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x86-setup.exe",
+          "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x86-setup.exe"
+        }
+      ]
+    },
     {
       "version": "1.1.6",
       "tag": "v1.1.6",

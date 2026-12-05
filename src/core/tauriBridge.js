@@ -91,7 +91,10 @@ function readableError(err) {
       /* Plain text error. */
     }
   }
-  if (!hasDesktopRuntime() && /Cannot read properties of undefined.*(?:invoke|transformCallback)/i.test(String(message))) {
+  if (
+    !hasDesktopRuntime() &&
+    /Cannot read properties of undefined.*(?:invoke|transformCallback)/i.test(String(message))
+  ) {
     return DESKTOP_ONLY_MESSAGE
   }
   return String(message)
@@ -136,8 +139,12 @@ export async function confirmAppClose() {
   return invoke('confirm_app_close')
 }
 
-export function openPath(path) {
-  return tauriCallSafe('open_path', { path })
+export async function openPath(path) {
+  const result = await tauriCallQuiet('open_path', { path })
+  if (!result.ok) {
+    void logError('tauri.bridge', 'open_path failed', { error: result.error, path })
+  }
+  return result
 }
 
 export function openExternalUrl(url) {

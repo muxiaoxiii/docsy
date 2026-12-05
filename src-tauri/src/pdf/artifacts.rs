@@ -5,32 +5,22 @@ use lopdf::content::Content;
 use lopdf::{decode_text_string, Dictionary, Object, StringFormat};
 #[cfg(test)]
 use lopdf::Document;
-use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use super::same_path;
 use super::{
-    cmap::ToUnicodeCMap,
-    same_path, temp_named_path,
+    cmap::ToUnicodeCMap, temp_named_path,
     text_utils::{is_cjk_char, normalize_for_match},
 };
 
 #[path = "artifact_geometry.rs"]
 mod geometry;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteHeaderFooterArtifactsArgs {
-    #[serde(alias = "input")]
-    input_path: String,
-    #[serde(alias = "output")]
-    output_path: String,
-    #[serde(default)]
-    remove_header: bool,
-    #[serde(default)]
-    remove_footer: bool,
-}
-
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteHeaderFooterArtifactsResult {
@@ -724,19 +714,7 @@ impl HeaderFooterArtifactEditResult {
     }
 }
 
-pub fn delete_header_footer_artifacts(
-    args: &DeleteHeaderFooterArtifactsArgs,
-) -> Result<DeleteHeaderFooterArtifactsResult> {
-    delete_header_footer_artifacts_file(
-        &args.input_path,
-        &args.output_path,
-        HeaderFooterArtifactTargets {
-            header: args.remove_header,
-            footer: args.remove_footer,
-        },
-    )
-}
-
+#[cfg(test)]
 pub fn delete_header_footer_artifacts_file(
     input_path: &str,
     output_path: &str,

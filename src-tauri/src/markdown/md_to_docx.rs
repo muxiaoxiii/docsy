@@ -2,11 +2,12 @@
 
 use anyhow::Result;
 use docx_rs::{
-    AbstractNumbering, AlignmentType, BreakType, Docx, Hyperlink, HyperlinkType, IndentLevel,
-    Level, LevelJc, LevelText, LineSpacing, NumberFormat, Numbering, NumberingId, PageMargin,
-    Paragraph, ParagraphChild, Pic, Run, RunFonts, Shading, SpecialIndentType, Start, Style,
-    StyleType, Table, TableCell, TableCellBorder, TableCellBorderPosition, TableCellBorders,
-    TableCellMargins, TableLayoutType, TableRow, WidthType,
+    AbstractNumbering, AlignmentType, BorderType, BreakType, Docx, Hyperlink, HyperlinkType,
+    IndentLevel, Level, LevelJc, LevelText, LineSpacing, NumberFormat, Numbering, NumberingId,
+    PageMargin, Paragraph, ParagraphBorder, ParagraphBorderPosition, ParagraphChild, Pic, Run,
+    RunFonts, Shading, SpecialIndentType, Start, Style, StyleType, Table, TableCell,
+    TableCellBorder, TableCellBorderPosition, TableCellBorders, TableCellMargins, TableLayoutType,
+    TableRow, WidthType,
 };
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::io::{Cursor, Read};
@@ -15,16 +16,22 @@ use std::path::{Path, PathBuf};
 /// Markdown 生成 DOCX 的版式预设。只影响新生成文件，不会改写导入的文档。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocxStylePreset {
-    Professional,
     Legal,
+    Classic,
+    Professional,
+    Editorial,
+    Vibrant,
     Compact,
 }
 
 impl DocxStylePreset {
     pub fn parse(value: Option<&str>) -> Result<Self> {
-        match value.unwrap_or("professional") {
-            "professional" => Ok(Self::Professional),
+        match value.unwrap_or("legal") {
             "legal" => Ok(Self::Legal),
+            "classic" => Ok(Self::Classic),
+            "professional" => Ok(Self::Professional),
+            "editorial" => Ok(Self::Editorial),
+            "vibrant" => Ok(Self::Vibrant),
             "compact" => Ok(Self::Compact),
             other => anyhow::bail!("未知的 Word 文档样式: {other}"),
         }
@@ -32,23 +39,34 @@ impl DocxStylePreset {
 
     fn body_size(self) -> usize {
         match self {
-            Self::Professional => 22,
-            Self::Legal => 24,
+            Self::Legal | Self::Classic => 24,
+            Self::Professional | Self::Editorial | Self::Vibrant => 22,
             Self::Compact => 20,
         }
     }
 
     fn line_spacing(self) -> LineSpacing {
         match self {
-            Self::Professional => LineSpacing::new().line(360).after(120),
             Self::Legal => LineSpacing::new().line(420).after(0),
+            Self::Classic => LineSpacing::new().line(360).after(100),
+            Self::Professional | Self::Vibrant => LineSpacing::new().line(360).after(120),
+            Self::Editorial => LineSpacing::new().line(380).after(120),
             Self::Compact => LineSpacing::new().line(300).after(60),
         }
     }
 
     fn page_margin(self) -> PageMargin {
         match self {
-            Self::Professional => PageMargin {
+            Self::Legal => PageMargin {
+                top: 1440,
+                right: 1440,
+                bottom: 1440,
+                left: 1800,
+                header: 720,
+                footer: 720,
+                gutter: 0,
+            },
+            Self::Classic | Self::Professional => PageMargin {
                 top: 1440,
                 right: 1440,
                 bottom: 1440,
@@ -57,13 +75,22 @@ impl DocxStylePreset {
                 footer: 720,
                 gutter: 0,
             },
-            Self::Legal => PageMargin {
+            Self::Editorial => PageMargin {
                 top: 1440,
-                right: 1440,
+                right: 1560,
                 bottom: 1440,
-                left: 1800,
+                left: 1560,
                 header: 720,
                 footer: 720,
+                gutter: 0,
+            },
+            Self::Vibrant => PageMargin {
+                top: 1360,
+                right: 1360,
+                bottom: 1360,
+                left: 1360,
+                header: 680,
+                footer: 680,
                 gutter: 0,
             },
             Self::Compact => PageMargin {
@@ -78,27 +105,119 @@ impl DocxStylePreset {
         }
     }
 
-    fn heading_color(self) -> &'static str {
+    fn heading_color_for_level(self, level: usize) -> &'static str {
         match self {
+            Self::Legal | Self::Classic => "000000",
             Self::Professional => "1F4E79",
-            Self::Legal | Self::Compact => "000000",
+            Self::Editorial => match level {
+                1 => "234236",
+                2 | 3 => "9A532F",
+                _ => "2F4F43",
+            },
+            Self::Vibrant => match level {
+                1 => "1B4965",
+                2 => "C85A32",
+                3 => "2A7B6F",
+                4 => "3D5A80",
+                _ => "6D3B68",
+            },
+            Self::Compact => "2B3A42",
+        }
+    }
+
+    fn primary_heading_border_color(self) -> Option<&'static str> {
+        match self {
+            Self::Editorial => Some("234236"),
+            Self::Vibrant => Some("2A9D8F"),
+            Self::Legal | Self::Classic | Self::Professional | Self::Compact => None,
         }
     }
 
     fn table_header_color(self) -> &'static str {
         match self {
-            Self::Professional => "D9EAF7",
             Self::Legal => "E7E6E6",
+            Self::Classic => "EDEDED",
+            Self::Professional => "D9EAF7",
+            Self::Editorial => "E4ECE8",
+            Self::Vibrant => "DCEBFA",
             Self::Compact => "EAF1E8",
+        }
+    }
+
+    fn table_header_text_color(self) -> &'static str {
+        match self {
+            Self::Legal | Self::Classic => "1A1A1A",
+            Self::Professional => "1F4E79",
+            Self::Editorial => "234236",
+            Self::Vibrant => "1B4965",
+            Self::Compact => "243B2A",
+        }
+    }
+
+    fn table_border_color(self) -> &'static str {
+        match self {
+            Self::Legal => "BFBFBF",
+            Self::Classic => "B8B8B8",
+            Self::Professional => "B7C3D0",
+            Self::Editorial => "BCC8C1",
+            Self::Vibrant => "9BB8D6",
+            Self::Compact => "B8C7B6",
+        }
+    }
+
+    fn blockquote_border_color(self) -> &'static str {
+        match self {
+            Self::Legal => "A6A6A6",
+            Self::Classic => "8C8C8C",
+            Self::Professional => "1F4E79",
+            Self::Editorial => "B7693F",
+            Self::Vibrant => "2A9D8F",
+            Self::Compact => "6C8470",
+        }
+    }
+
+    fn blockquote_fill_color(self) -> &'static str {
+        match self {
+            Self::Legal => "F7F7F7",
+            Self::Classic => "F6F6F6",
+            Self::Professional => "F2F6FA",
+            Self::Editorial => "FAF5EE",
+            Self::Vibrant => "EEF7F6",
+            Self::Compact => "F4F8F4",
+        }
+    }
+
+    fn code_block_fill_color(self) -> &'static str {
+        match self {
+            Self::Legal | Self::Professional => "F5F5F5",
+            Self::Classic => "F4F4F4",
+            Self::Editorial => "F4F1EA",
+            Self::Vibrant => "F0F4F8",
+            Self::Compact => "F3F5F2",
+        }
+    }
+
+    fn inline_code_color(self) -> &'static str {
+        match self {
+            Self::Legal => "2F4F4F",
+            Self::Classic => "2B2B2B",
+            Self::Professional => "1F4E79",
+            Self::Editorial => "9A532F",
+            Self::Vibrant => "B84A27",
+            Self::Compact => "355843",
         }
     }
 }
 
-/// 正文字体：西文 Times New Roman；通用版式与紧凑版式使用宋体，法律文书使用仿宋。
+/// 正文字体：西文 Times New Roman；法律文书默认使用仿宋，其余模板正文均使用宋体。
 fn body_fonts(style: DocxStylePreset) -> RunFonts {
     let east_asia = match style {
-        DocxStylePreset::Professional | DocxStylePreset::Compact => "宋体",
         DocxStylePreset::Legal => "仿宋",
+        DocxStylePreset::Classic
+        | DocxStylePreset::Professional
+        | DocxStylePreset::Editorial
+        | DocxStylePreset::Vibrant
+        | DocxStylePreset::Compact => "宋体",
     };
     RunFonts::new()
         .ascii("Times New Roman")
@@ -171,15 +290,16 @@ struct Builder<'a> {
     has_primary_heading: bool,
 }
 
-fn table_borders() -> TableCellBorders {
+fn table_borders(style: DocxStylePreset) -> TableCellBorders {
     let mut borders = TableCellBorders::with_empty();
+    let color = style.table_border_color();
     for position in [
         TableCellBorderPosition::Top,
         TableCellBorderPosition::Left,
         TableCellBorderPosition::Bottom,
         TableCellBorderPosition::Right,
     ] {
-        borders = borders.set(TableCellBorder::new(position).size(4).color("B7C3D0"));
+        borders = borders.set(TableCellBorder::new(position).size(4).color(color));
     }
     borders
 }
@@ -224,7 +344,10 @@ impl<'a> Builder<'a> {
             Event::Text(text) => self.text(&text),
             Event::Code(code) => {
                 // 行内代码
-                let mut run = Run::new().add_text(code.as_ref()).fonts(mono_fonts());
+                let mut run = Run::new()
+                    .add_text(code.as_ref())
+                    .fonts(mono_fonts())
+                    .color(self.style.inline_code_color());
                 if self.inline.bold || self.header_cell_active() {
                     run = run.bold();
                 }
@@ -375,7 +498,7 @@ impl<'a> Builder<'a> {
                     }
                     let mut cell = TableCell::new()
                         .add_paragraph(para)
-                        .set_borders(table_borders());
+                        .set_borders(table_borders(self.style));
                     if t.in_header {
                         cell = cell.shading(Shading::new().fill(self.style.table_header_color()));
                     }
@@ -411,7 +534,9 @@ impl<'a> Builder<'a> {
             body_fonts(self.style)
         };
         let mut run = Run::new().add_text(text).fonts(fonts);
-        if self.inline.bold || self.header_cell_active() {
+        if self.header_cell_active() {
+            run = run.bold().color(self.style.table_header_text_color());
+        } else if self.inline.bold {
             run = run.bold();
         }
         if self.inline.italic {
@@ -437,12 +562,31 @@ impl<'a> Builder<'a> {
             para = para.keep_next(true);
             if level == 1 && !self.has_primary_heading {
                 para = para.align(AlignmentType::Center);
+                if let Some(border_color) = self.style.primary_heading_border_color() {
+                    para.property = para.property.set_border(
+                        ParagraphBorder::new(ParagraphBorderPosition::Bottom)
+                            .val(BorderType::Single)
+                            .size(12)
+                            .space(6)
+                            .color(border_color),
+                    );
+                }
                 self.has_primary_heading = true;
             }
         }
         if self.blockquote_depth > 0 {
-            // 引用块：整段左缩进
+            // 引用块：整段左缩进 + 左侧色条与浅底色
             para = para.indent(Some(420 * self.blockquote_depth as i32), None, None, None);
+            para.property = para
+                .property
+                .set_border(
+                    ParagraphBorder::new(ParagraphBorderPosition::Left)
+                        .val(BorderType::Single)
+                        .size(18)
+                        .space(8)
+                        .color(self.style.blockquote_border_color()),
+                )
+                .shading(Shading::new().fill(self.style.blockquote_fill_color()));
         } else if heading.is_none()
             && self.list_stack.is_empty()
             && self.style == DocxStylePreset::Legal
@@ -462,6 +606,7 @@ impl<'a> Builder<'a> {
 
     fn flush_code_block(&mut self) {
         let code = std::mem::take(&mut self.code_buf);
+        let fill = self.style.code_block_fill_color();
         let mut lines: Vec<&str> = code.lines().collect();
         if lines.is_empty() {
             lines.push("");
@@ -473,7 +618,7 @@ impl<'a> Builder<'a> {
                 .property
                 .line_spacing(LineSpacing::new().line(260).after(0))
                 .indent(Some(360), None, None, None)
-                .shading(Shading::new().fill("F5F5F5"));
+                .shading(Shading::new().fill(fill));
             self.docx = std::mem::take(&mut self.docx).add_paragraph(para);
         }
         self.in_code_block = false;
@@ -652,6 +797,22 @@ fn build_pic(path: &Path) -> Option<Pic> {
 fn heading_styles(style: DocxStylePreset) -> Vec<Style> {
     // (级别, 字号 half-points, 段前 twips, 段后 twips)
     let specs = match style {
+        DocxStylePreset::Legal => [
+            (1, 36, 240, 120),
+            (2, 32, 200, 100),
+            (3, 28, 160, 80),
+            (4, 24, 120, 60),
+            (5, 24, 100, 50),
+            (6, 24, 100, 50),
+        ],
+        DocxStylePreset::Classic => [
+            (1, 36, 240, 120),
+            (2, 30, 200, 100),
+            (3, 26, 160, 80),
+            (4, 24, 120, 60),
+            (5, 24, 100, 50),
+            (6, 24, 100, 50),
+        ],
         DocxStylePreset::Professional => [
             (1, 36, 240, 120),
             (2, 30, 200, 100),
@@ -660,13 +821,21 @@ fn heading_styles(style: DocxStylePreset) -> Vec<Style> {
             (5, 22, 100, 50),
             (6, 22, 100, 50),
         ],
-        DocxStylePreset::Legal => [
-            (1, 36, 240, 120),
+        DocxStylePreset::Editorial => [
+            (1, 38, 260, 140),
+            (2, 32, 220, 100),
+            (3, 28, 160, 80),
+            (4, 24, 120, 60),
+            (5, 22, 100, 50),
+            (6, 22, 100, 50),
+        ],
+        DocxStylePreset::Vibrant => [
+            (1, 38, 260, 140),
             (2, 32, 200, 100),
             (3, 28, 160, 80),
             (4, 24, 120, 60),
-            (5, 24, 100, 50),
-            (6, 24, 100, 50),
+            (5, 22, 100, 50),
+            (6, 22, 100, 50),
         ],
         DocxStylePreset::Compact => [
             (1, 30, 160, 80),
@@ -684,7 +853,7 @@ fn heading_styles(style: DocxStylePreset) -> Vec<Style> {
                 .name(format!("heading {level}"))
                 .bold()
                 .size(*size)
-                .color(style.heading_color())
+                .color(style.heading_color_for_level(*level))
                 .fonts(heading_fonts(style))
                 .line_spacing(LineSpacing::new().before(*before).after(*after))
                 .outline_lvl(level - 1)
@@ -749,7 +918,7 @@ pub fn build_docx_bytes_with_style(
 
 #[cfg(test)]
 pub fn build_docx_bytes(md: &str, base_dir: &Path) -> Result<Vec<u8>> {
-    build_docx_bytes_with_style(md, base_dir, DocxStylePreset::Professional)
+    build_docx_bytes_with_style(md, base_dir, DocxStylePreset::Legal)
 }
 
 #[cfg(test)]
@@ -871,13 +1040,20 @@ let x = 1;
 
     #[test]
     fn all_word_style_presets_emit_a4_and_distinct_typography() {
-        for (preset, east_asia_font, heading_color) in [
-            (DocxStylePreset::Professional, "宋体", "1F4E79"),
-            (DocxStylePreset::Legal, "仿宋", "000000"),
-            (DocxStylePreset::Compact, "宋体", "000000"),
+        assert_eq!(DocxStylePreset::parse(None).unwrap(), DocxStylePreset::Legal);
+        assert!(DocxStylePreset::parse(Some("unknown")).is_err());
+
+        for (preset, east_asia_font, h1_color, h2_color, expects_p_bdr) in [
+            (DocxStylePreset::Legal, "仿宋", "000000", "000000", false),
+            (DocxStylePreset::Classic, "宋体", "000000", "000000", false),
+            (DocxStylePreset::Professional, "宋体", "1F4E79", "1F4E79", false),
+            (DocxStylePreset::Editorial, "宋体", "234236", "9A532F", true),
+            (DocxStylePreset::Vibrant, "宋体", "1B4965", "C85A32", true),
+            (DocxStylePreset::Compact, "宋体", "2B3A42", "2B3A42", false),
         ] {
             let bytes =
-                build_docx_bytes_with_style("# 标题\n\n正文", Path::new("."), preset).unwrap();
+                build_docx_bytes_with_style("# 标题\n\n## 二级标题\n\n正文", Path::new("."), preset)
+                    .unwrap();
             let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
             let mut document_xml = String::new();
             archive
@@ -899,12 +1075,21 @@ let x = 1;
                 "font missing: {east_asia_font}"
             );
             assert!(
-                styles_xml.contains(heading_color),
-                "heading color missing: {heading_color}"
+                styles_xml.contains(h1_color),
+                "H1 color missing: {h1_color}"
+            );
+            assert!(
+                styles_xml.contains(h2_color),
+                "H2 color missing: {h2_color}"
             );
             assert!(
                 styles_xml.contains("黑体"),
                 "heading font 黑体 missing in styles"
+            );
+            assert_eq!(
+                document_xml.contains("<w:pBdr"),
+                expects_p_bdr,
+                "heading border mismatch for {preset:?}"
             );
         }
     }

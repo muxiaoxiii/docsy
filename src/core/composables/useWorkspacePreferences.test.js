@@ -26,13 +26,23 @@ describe('workspace preference bindings', () => {
   })
 })
 
-
 it('loads old manual width before defaults and preserves explicit new global scale', async () => {
   const settings = reactive({ size_mode: 'smart', scale_mode: 'fixed_width', fixed_width_mm: 160 })
   const pageScales = ref({})
   const globalScalePercent = ref(100)
-  tauriCallSafe.mockResolvedValue({ ok: true, data: { settings: { fixed_width_mm: 123, scale_mode: 'fixed_width' }, pageScales: { 0: 1.2 }, globalScalePercent: 90 } })
-  const preference = useWorkspacePreferences('image-paddler.workspace', { settings, pageScales, globalScalePercent }, { migrate: migratePaddlerPreferences })
+  tauriCallSafe.mockResolvedValue({
+    ok: true,
+    data: {
+      settings: { fixed_width_mm: 123, scale_mode: 'fixed_width' },
+      pageScales: { 0: 1.2 },
+      globalScalePercent: 90,
+    },
+  })
+  const preference = useWorkspacePreferences(
+    'image-paddler.workspace',
+    { settings, pageScales, globalScalePercent },
+    { migrate: migratePaddlerPreferences },
+  )
   await preference.start()
   expect(settings.size_mode).toBe('manual')
   expect(settings.fixed_width_mm).toBe(123)
@@ -49,9 +59,7 @@ it('does not overwrite backend preferences when the initial load fails', async (
   await preference.start()
   mode.value = 'local-edit'
   await preference.stop()
-  const commands = tauriCallSafe.mock.calls.map(call => call[0])
+  const commands = tauriCallSafe.mock.calls.map((call) => call[0])
   expect(commands).toContain('get_workspace_preference')
   expect(commands).not.toContain('set_workspace_preference')
 })
-
-

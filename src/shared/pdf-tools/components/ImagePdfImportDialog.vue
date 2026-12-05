@@ -575,7 +575,7 @@ async function draw() {
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, sheet.width, sheet.height)
   ctx.save()
-  ctx.strokeStyle = '#d8dce2'
+  ctx.strokeStyle = '#d5cec2'
   ctx.lineWidth = 0.25
   ctx.setLineDash([1.5, 1.5])
   ctx.strokeRect(
@@ -601,7 +601,7 @@ async function draw() {
       ctx.drawImage(source, x * sx, y * sy, w * sx, h * sy, -width / 2, -height / 2, width, height)
       ctx.restore()
       if (item.index === selected.value && images.value.length > 1) {
-        ctx.strokeStyle = '#5687af'
+        ctx.strokeStyle = '#264a3c'
         ctx.lineWidth = 0.4
         ctx.strokeRect(item.x, item.y, item.width, item.height)
       }
@@ -863,11 +863,9 @@ defineExpose({ open })
 .crop-title {
   display: flex;
   align-items: center;
+  gap: 8px;
   font-size: 12px;
   margin-bottom: 4px;
-}
-.crop-title {
-  gap: 8px;
 }
 .crop-title :deep(.el-button + .el-button) {
   margin-left: 0;

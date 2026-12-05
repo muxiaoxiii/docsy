@@ -1,21 +1,10 @@
 use anyhow::{Context, Result};
 use lopdf::{Dictionary, Document, Object, ObjectId};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use super::{same_path, temp_named_path};
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeleteAnnotationsArgs {
-    #[serde(alias = "input")]
-    input_path: String,
-    #[serde(alias = "output")]
-    output_path: String,
-    #[serde(default)]
-    kinds: Vec<String>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,10 +13,6 @@ pub struct DeleteAnnotationsResult {
     output_path: String,
     pub removed: usize,
     pub pages_touched: usize,
-}
-
-pub fn delete_annotations(args: &DeleteAnnotationsArgs) -> Result<DeleteAnnotationsResult> {
-    delete_annotations_file(&args.input_path, &args.output_path, &args.kinds)
 }
 
 pub fn delete_annotations_file(

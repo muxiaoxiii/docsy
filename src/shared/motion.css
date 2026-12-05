@@ -4,19 +4,21 @@
   --motion-fast: 140ms;
   --motion-normal: 220ms;
   --motion-enter: 300ms;
-  --motion-ease: cubic-bezier(.2, .75, .25, 1);
-  --motion-spring: cubic-bezier(.22, 1.25, .36, 1);
+  --motion-ease: cubic-bezier(0.2, 0.75, 0.25, 1);
+  --motion-spring: cubic-bezier(0.22, 1.25, 0.36, 1);
 }
 
 /* Controls across every workspace. Translate/scale keep existing transforms intact. */
 :where(.el-button, .sidebar-toggle, .footer-btn, .queue-drag-handle) {
-  transition: translate 320ms var(--motion-spring),
+  transition:
+    translate 320ms var(--motion-spring),
     scale 320ms var(--motion-spring),
-    background-color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
     color var(--motion-fast) ease;
 }
 :where(.el-button, .sidebar-toggle, .footer-btn):not(:disabled, .is-disabled, .is-loading):active {
-  scale: .95;
+  scale: 0.95;
   translate: 0 2px;
   transition-duration: 100ms;
   transition-timing-function: var(--motion-ease);
@@ -25,67 +27,160 @@
   transition: translate var(--motion-normal) var(--motion-spring);
 }
 @media (hover: hover) and (pointer: fine) {
-  .el-button:not(:disabled, .is-disabled, .is-loading):hover > .el-icon:not(.is-loading) { translate: 0 -1px; }
-  .sidebar-menu .el-menu-item:hover .menu-icon { translate: 0 -2px; rotate: -5deg; }
-  .queue-item:hover .queue-item-actions { translate: -2px 0; }
-  .el-upload-dragger:hover .el-icon { translate: 0 -4px; }
+  .el-button:not(:disabled, .is-disabled, .is-loading):hover > .el-icon:not(.is-loading) {
+    translate: 0 -1px;
+  }
+  .sidebar-menu .el-menu-item:hover .menu-icon {
+    translate: 0 -2px;
+    rotate: -5deg;
+  }
+  .queue-item:hover .queue-item-actions {
+    translate: -2px 0;
+  }
+  .el-upload-dragger:hover .el-icon {
+    translate: 0 -4px;
+  }
 }
 
 /* Navigation and headings. No view remounting: cached workspaces keep their state. */
-.app-aside { transition: width var(--motion-normal) var(--motion-ease); }
-.sidebar-menu .menu-icon { transition: translate var(--motion-normal) var(--motion-spring), rotate var(--motion-normal) ease; }
-.sidebar-menu .el-menu-item { transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease; }
-.sidebar-menu .el-menu-item.is-active::before { animation: docsy-nav-mark 240ms var(--motion-spring) both; transform-origin: center; }
-.page-title { display: inline-block; }
-.docsy-label-enter-active, .docsy-label-leave-active { transition: opacity 120ms ease, transform 120ms var(--motion-ease); }
-.docsy-label-enter-from { opacity: 0; transform: translateY(5px); }
-.docsy-label-leave-to { opacity: 0; transform: translateY(-4px); }
+.app-aside {
+  transition: width var(--motion-normal) var(--motion-ease);
+}
+.sidebar-menu .menu-icon {
+  transition:
+    translate var(--motion-normal) var(--motion-spring),
+    rotate var(--motion-normal) ease;
+}
+.sidebar-menu .el-menu-item {
+  transition:
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+.sidebar-menu .el-menu-item.is-active::before {
+  animation: docsy-nav-mark 240ms var(--motion-spring) both;
+  transform-origin: center;
+}
+.page-title {
+  display: inline-block;
+}
+.docsy-label-enter-active,
+.docsy-label-leave-active {
+  transition:
+    opacity 120ms ease,
+    transform 120ms var(--motion-ease);
+}
+.docsy-label-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+.docsy-label-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
 
 /* Feedback inside forms and toolbars. */
-.el-input__wrapper, .el-select__wrapper, .el-textarea__inner {
-  transition: box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  transition:
+    box-shadow var(--motion-fast) ease,
+    background-color var(--motion-fast) ease;
 }
-.el-switch__core .el-switch__action { transition: left 200ms var(--motion-spring), background-color 140ms ease; }
-.el-checkbox__inner { transition: background-color 140ms ease, border-color 140ms ease; }
-.el-checkbox__input.is-checked .el-checkbox__inner::after { animation: docsy-check-in 180ms var(--motion-ease) both; }
-.el-radio__input.is-checked .el-radio__inner::after { animation: docsy-radio-in 180ms var(--motion-spring) both; }
-.el-tabs__active-bar { transition: transform var(--motion-normal) var(--motion-ease), width var(--motion-normal) var(--motion-ease); }
-.el-progress-bar__inner { transition: width 300ms var(--motion-ease), background-color 200ms ease; }
-.el-tag { animation: docsy-tag-in 180ms var(--motion-ease) both; }
-.queue-item-actions, .el-upload-dragger .el-icon { transition: translate var(--motion-normal) var(--motion-spring); }
-.el-upload-dragger { transition: border-color 160ms ease, background-color 160ms ease; }
-.el-upload-dragger.is-dragover .el-icon { translate: 0 -5px; }
+.el-switch__core .el-switch__action {
+  transition:
+    left 200ms var(--motion-spring),
+    background-color 140ms ease;
+}
+.el-checkbox__inner {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+.el-checkbox__input.is-checked .el-checkbox__inner::after {
+  animation: docsy-check-in 180ms var(--motion-ease) both;
+}
+.el-radio__input.is-checked .el-radio__inner::after {
+  animation: docsy-radio-in 180ms var(--motion-spring) both;
+}
+.el-tabs__active-bar {
+  transition:
+    transform var(--motion-normal) var(--motion-ease),
+    width var(--motion-normal) var(--motion-ease);
+}
+.el-progress-bar__inner {
+  transition:
+    width 300ms var(--motion-ease),
+    background-color 200ms ease;
+}
+.el-tag {
+  animation: docsy-tag-in 180ms var(--motion-ease) both;
+}
+.queue-item-actions,
+.el-upload-dragger .el-icon {
+  transition: translate var(--motion-normal) var(--motion-spring);
+}
+.el-upload-dragger {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+.el-upload-dragger.is-dragover .el-icon {
+  translate: 0 -5px;
+}
 
 /* One moving selection surface; original radios keep keyboard and click behavior. */
-.docsy-motion-selection { position: relative; isolation: isolate; }
-.docsy-motion-navigation, .docsy-motion-tab-nav { position: relative; isolation: isolate; }
+.docsy-motion-selection {
+  position: relative;
+  isolation: isolate;
+}
+.docsy-motion-navigation,
+.docsy-motion-tab-nav {
+  position: relative;
+  isolation: isolate;
+}
 .docsy-motion-navigation > .docsy-selection-indicator {
-  background: rgba(255, 255, 255, .11);
-  border: 1px solid rgba(255, 255, 255, .08);
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .sidebar-menu.docsy-motion-navigation.docsy-selection-ready .el-menu-item.is-active,
 .sidebar-footer.docsy-motion-navigation.docsy-selection-ready .footer-btn.active {
   background: transparent;
 }
-.sidebar-menu.docsy-selection-ready .el-menu-item.is-active::before { display: none; }
+.sidebar-menu.docsy-selection-ready .el-menu-item.is-active::before {
+  display: none;
+}
 .sidebar-menu.docsy-motion-navigation > .docsy-selection-indicator::before {
-  content: ''; position: absolute; top: 8px; bottom: 8px; left: -10px; width: 3px;
-  border-radius: 0 3px 3px 0; background: var(--docsy-accent-light);
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: -10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--docsy-accent-light);
 }
 .docsy-motion-tab-nav > .docsy-selection-indicator {
   background: var(--docsy-surface-elevated);
   border: 1px solid var(--docsy-border-subtle);
 }
 .el-tabs--left > .el-tabs__header .docsy-motion-tab-nav.docsy-selection-ready .el-tabs__item.is-left.is-active {
-  background: transparent; box-shadow: none;
+  background: transparent;
+  box-shadow: none;
 }
 .docsy-selection-indicator {
-  position: absolute; top: 0; left: 0; z-index: -1; pointer-events: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
   border-radius: var(--docsy-radius);
-  background: var(--el-color-primary); border: 1px solid var(--el-color-primary);
+  background: var(--el-color-primary);
+  border: 1px solid var(--el-color-primary);
   box-sizing: border-box;
 }
-.docsy-selection-ready .el-radio-button__inner { background: transparent; }
+.docsy-selection-ready .el-radio-button__inner {
+  background: transparent;
+}
 .docsy-selection-ready .el-radio-button {
   --el-radio-button-checked-bg-color: transparent;
   --el-radio-button-checked-border-color: transparent;
@@ -100,30 +195,96 @@
   border-radius: var(--docsy-radius);
 }
 .docsy-selection-ready .el-radio-button.is-active .el-radio-button__inner {
-  background: transparent; border-color: transparent; box-shadow: none;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
-.docsy-selection-ready .el-radio-button.is-active.is-disabled .el-radio-button__inner { color: var(--el-color-white); opacity: .7; }
+.docsy-selection-ready .el-radio-button.is-active.is-disabled .el-radio-button__inner {
+  color: var(--el-color-white);
+  opacity: 0.7;
+}
 
 /* Queue animation is bounded to small lists by the component. */
-.queue-row-enter-active, .queue-row-leave-active { transition: opacity 180ms ease, transform 220ms var(--motion-ease); }
-.queue-row-enter-from { opacity: 0; transform: translateY(7px); }
-.queue-row-leave-to { opacity: 0; transform: translateX(12px); }
-.queue-list { position: relative; }
-.queue-row-leave-active { position: absolute; width: 100%; box-sizing: border-box; }
-.queue-row-move { transition: transform 240ms var(--motion-ease); }
+.queue-row-enter-active,
+.queue-row-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 220ms var(--motion-ease);
+}
+.queue-row-enter-from {
+  opacity: 0;
+  transform: translateY(7px);
+}
+.queue-row-leave-to {
+  opacity: 0;
+  transform: translateX(12px);
+}
+.queue-list {
+  position: relative;
+}
+.queue-row-leave-active {
+  position: absolute;
+  width: 100%;
+  box-sizing: border-box;
+}
+.queue-row-move {
+  transition: transform 240ms var(--motion-ease);
+}
 
 /* Visibility gate for SVGs, CSS animations, and cached surfaces. */
-.is-motion-paused, .is-motion-paused *, .is-motion-paused::before,
-.is-motion-paused::after, .is-motion-paused *::before, .is-motion-paused *::after {
+.is-motion-paused,
+.is-motion-paused *,
+.is-motion-paused::before,
+.is-motion-paused::after,
+.is-motion-paused *::before,
+.is-motion-paused *::after {
   animation-play-state: paused !important;
 }
-@keyframes docsy-nav-mark { from { transform: scaleY(.2); opacity: 0; } to { transform: scaleY(1); opacity: 1; } }
-@keyframes docsy-check-in { from { opacity: 0; scale: .5; } to { opacity: 1; scale: 1; } }
-@keyframes docsy-radio-in { from { opacity: 0; scale: .4; } to { opacity: 1; scale: 1; } }
-@keyframes docsy-tag-in { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
+@keyframes docsy-nav-mark {
+  from {
+    transform: scaleY(0.2);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+@keyframes docsy-check-in {
+  from {
+    opacity: 0;
+    scale: 0.5;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+@keyframes docsy-radio-in {
+  from {
+    opacity: 0;
+    scale: 0.4;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+@keyframes docsy-tag-in {
+  from {
+    opacity: 0;
+    translate: 0 3px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;

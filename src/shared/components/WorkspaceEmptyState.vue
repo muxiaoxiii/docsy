@@ -94,13 +94,14 @@ const route = useRoute()
 const effectiveScene = computed(() => {
   if (props.scene) return props.scene
   const path = route?.path || ''
-  if (path.includes('/pdf/unlock')) return 'pdf-unlock'
-  if (path.includes('/pdf/merge')) return 'pdf-merge'
-  if (path.includes('/pdf/compress')) return 'pdf-compress'
-  if (path.includes('/pdf/anticopy')) return 'pdf-anticopy'
-  if (path.includes('/pdf/extract')) return 'pdf-extract'
-  if (path.includes('/pdf/crop')) return 'pdf-crop'
-  if (path.includes('/pdf/long-slice')) return 'pdf-long-slice'
+  if (path.includes('/pdf-tools/unlock') || path.includes('/pdf/unlock')) return 'pdf-unlock'
+  if (path.includes('/pdf-tools/merge') || path.includes('/pdf/merge')) return 'pdf-merge'
+  if (path.includes('/pdf-tools/compress') || path.includes('/pdf/compress')) return 'pdf-compress'
+  if (path.includes('/pdf-tools/anti-ocr') || path.includes('/pdf/anticopy')) return 'pdf-anticopy'
+  if (path.includes('/pdf-tools/extract') || path.includes('/pdf/extract')) return 'pdf-extract'
+  if (path.includes('/pdf-tools/crop') || path.includes('/pdf/crop')) return 'pdf-crop'
+  if (path.includes('/pdf-tools/split') || path.includes('/pdf/split')) return 'pdf-split'
+  if (path.includes('/pdf-tools/long-slice') || path.includes('/pdf/long-slice')) return 'pdf-long-slice'
   if (path.includes('/evidence')) return 'evidence'
   if (path.includes('/template')) return 'template'
   if (path.includes('/image-paddler')) return 'image-paddler'
@@ -228,5 +229,9 @@ const resolvedTitle = computed(() => {
   justify-content: center;
   gap: 8px;
   margin-top: 16px;
+}
+
+.empty-state-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>

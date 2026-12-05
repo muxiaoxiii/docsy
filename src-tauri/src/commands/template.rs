@@ -145,6 +145,11 @@ pub async fn list_template_generation_runs(
     run_blocking(move || crate::template_history::list_generation_runs(limit.unwrap_or(200))).await
 }
 
+#[tauri::command]
+pub async fn delete_template_generation_run(run_id: i64) -> Result<bool, String> {
+    run_blocking(move || crate::template_history::delete_generation_run(run_id)).await
+}
+
 /// Clear the template history database (all recorded fill runs).
 #[tauri::command]
 pub async fn clear_template_history() -> Result<usize, String> {

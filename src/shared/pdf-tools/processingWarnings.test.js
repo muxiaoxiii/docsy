@@ -7,11 +7,13 @@ describe('annotationRemovalSummary', () => {
     expect(annotationRemovalSummary([{ annotationsRemoved: 0 }])).toContain('未发现可删除')
   })
   it('shows actual counts and files without targets without treating them as failures', () => {
-    expect(annotationRemovalSummary([
-      { annotationsRemoved: 6, annotationPagesTouched: 2 },
-      { annotationsRemoved: 0, annotationPagesTouched: 0 },
-      { annotationsRemoved: 3, annotationPagesTouched: 1 },
-    ])).toBe('已删除批注及关联对象 9 个，涉及 3 页；1 个文件未发现可删除的批注对象')
+    expect(
+      annotationRemovalSummary([
+        { annotationsRemoved: 6, annotationPagesTouched: 2 },
+        { annotationsRemoved: 0, annotationPagesTouched: 0 },
+        { annotationsRemoved: 3, annotationPagesTouched: 1 },
+      ]),
+    ).toBe('已删除批注及关联对象 9 个，涉及 3 页；1 个文件未发现可删除的批注对象')
   })
 })
 

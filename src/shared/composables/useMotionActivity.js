@@ -9,8 +9,12 @@ export function useMotionActivity(root) {
   const active = computed(() => inView.value && visible.value && activated.value && !reduced.value)
   let observer
   let media
-  const updateVisibility = () => { visible.value = !document.hidden }
-  const updatePreference = () => { reduced.value = media.matches }
+  const updateVisibility = () => {
+    visible.value = !document.hidden
+  }
+  const updatePreference = () => {
+    reduced.value = media.matches
+  }
 
   onMounted(() => {
     updateVisibility()
@@ -19,12 +23,18 @@ export function useMotionActivity(root) {
     media.addEventListener('change', updatePreference)
     document.addEventListener('visibilitychange', updateVisibility)
     if (window.IntersectionObserver) {
-      observer = new window.IntersectionObserver(([entry]) => { inView.value = entry.isIntersecting })
+      observer = new window.IntersectionObserver(([entry]) => {
+        inView.value = entry.isIntersecting
+      })
       observer.observe(root.value)
     } else inView.value = true
   })
-  onActivated(() => { activated.value = true })
-  onDeactivated(() => { activated.value = false })
+  onActivated(() => {
+    activated.value = true
+  })
+  onDeactivated(() => {
+    activated.value = false
+  })
   onBeforeUnmount(() => {
     observer?.disconnect()
     media?.removeEventListener('change', updatePreference)

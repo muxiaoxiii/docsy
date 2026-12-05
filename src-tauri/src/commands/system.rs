@@ -391,11 +391,6 @@ fn build_diagnostic_info() -> Result<serde_json::Value, DocsyError> {
     Ok(serde_json::Value::Object(info))
 }
 
-#[tauri::command]
-pub async fn list_system_fonts() -> Result<Vec<String>, String> {
-    crate::commands::run_blocking(crate::ffmpeg::detect::list_system_fonts).await
-}
-
 /// Respond to a conversion timeout event.
 /// `continue_waiting`: true = keep waiting, false = cancel the conversion.
 #[tauri::command]
@@ -504,4 +499,183 @@ pub async fn confirm_app_close(
         });
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub published_at: Option<String>,
+}
+
+fn parse_semver_version(raw: &str) -> Option<((u64, u64, u64), String)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_build = trimmed.split('+').next().unwrap_or("");
+    let (core_str, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, pre.to_string()),
+        None => (without_build, String::new()),
+    };
+    let mut parts = core_str.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().map_or(Ok(0), str::parse::<u64>).ok()?;
+    let patch = parts.next().map_or(Ok(0), str::parse::<u64>).ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(((major, minor, patch), pre_str))
+}
+
+fn is_newer_version(current: &str, candidate: &str) -> bool {
+    let Some((cur_core, cur_pre)) = parse_semver_version(current) else {
+        return false;
+    };
+    let Some((cand_core, cand_pre)) = parse_semver_version(candidate) else {
+        return false;
+    };
+    match cand_core.cmp(&cur_core) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => !cur_pre.is_empty() && cand_pre.is_empty(),
+    }
+}
+
+fn clean_version_tag(raw: &str) -> String {
+    raw.trim().trim_start_matches(['v', 'V']).to_string()
+}
+
+fn parse_site_update_json(
+    body: &str,
+    current_version: &str,
+) -> Option<AppUpdateCheckResult> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    let latest_raw = json.get("latest")?.as_str()?.trim();
+    if latest_raw.is_empty() {
+        return None;
+    }
+    let latest_version = clean_version_tag(latest_raw);
+    let release_url = json
+        .get("github_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://docsy.muxiaoxi.top")
+        .to_string();
+    let published_at = json
+        .get("releases")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("published_at"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Some(AppUpdateCheckResult {
+        current_version: current_version.to_string(),
+        has_update: is_newer_version(current_version, &latest_version),
+        latest_version,
+        release_url,
+        published_at,
+    })
+}
+
+fn parse_github_update_json(
+    body: &str,
+    current_version: &str,
+) -> Option<AppUpdateCheckResult> {
+    let json: serde_json::Value = serde_json::from_str(body).ok()?;
+    let latest_raw = json.get("tag_name")?.as_str()?.trim();
+    if latest_raw.is_empty() {
+        return None;
+    }
+    let latest_version = clean_version_tag(latest_raw);
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://github.com/muxiaoxiii/docsy/releases")
+        .to_string();
+    let published_at = json
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Some(AppUpdateCheckResult {
+        current_version: current_version.to_string(),
+        has_update: is_newer_version(current_version, &latest_version),
+        latest_version,
+        release_url,
+        published_at,
+    })
+}
+
+fn check_app_update_impl() -> anyhow::Result<AppUpdateCheckResult> {
+    let current = env!("CARGO_PKG_VERSION");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .user_agent(format!("Docsy/{current}"))
+        .build()?;
+
+    if let Ok(resp) = client
+        .get("https://docsy.muxiaoxi.top/data/releases.json")
+        .send()
+    {
+        if resp.status().is_success() {
+            if let Ok(text) = resp.text() {
+                if let Some(parsed) = parse_site_update_json(&text, current) {
+                    return Ok(parsed);
+                }
+            }
+        }
+    }
+
+    let resp = client
+        .get("https://api.github.com/repos/muxiaoxiii/docsy/releases/latest")
+        .send()?;
+    if !resp.status().is_success() {
+        anyhow::bail!("更新服务返回状态 {}", resp.status());
+    }
+    let text = resp.text()?;
+    parse_github_update_json(&text, current)
+        .ok_or_else(|| anyhow::anyhow!("无法解析最新版本信息"))
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<AppUpdateCheckResult, DocsyError> {
+    crate::commands::run_blocking(check_app_update_impl)
+        .await
+        .map_err(|message| DocsyError::Unknown { message })
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::{is_newer_version, parse_github_update_json, parse_site_update_json};
+
+    #[test]
+    fn semver_comparison_handles_stable_prerelease_and_v_prefix() {
+        assert!(!is_newer_version("1.1.7", "1.1.6"));
+        assert!(!is_newer_version("1.1.7", "1.1.7"));
+        assert!(is_newer_version("1.1.7", "v1.1.8"));
+        assert!(is_newer_version("1.1.7-beta.1", "1.1.7"));
+        assert!(is_newer_version("1.1.7", "1.1.8-beta.1"));
+        assert!(!is_newer_version("1.1.7", "1.1.7-beta.1"));
+        assert!(!is_newer_version("1.1.7", "invalid"));
+    }
+
+    #[test]
+    fn parses_site_and_github_release_feeds() {
+        let site = r#"{"latest":"1.1.8","github_url":"https://github.com/muxiaoxiii/docsy/releases","releases":[{"published_at":"2026-12-01T00:00:00Z"}]}"#;
+        let res = parse_site_update_json(site, "1.1.7").unwrap();
+        assert!(res.has_update);
+        assert_eq!(res.latest_version, "1.1.8");
+        assert_eq!(res.published_at.as_deref(), Some("2026-12-01T00:00:00Z"));
+
+        let gh = r#"{"tag_name":"v1.1.7","html_url":"https://github.com/muxiaoxiii/docsy/releases/tag/v1.1.7","published_at":"2026-11-20T00:00:00Z"}"#;
+        let res_gh = parse_github_update_json(gh, "1.1.7").unwrap();
+        assert!(!res_gh.has_update);
+        assert_eq!(res_gh.latest_version, "1.1.7");
+    }
 }

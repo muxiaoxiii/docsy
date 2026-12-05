@@ -8,19 +8,19 @@
    ============================================================ */
 
 :root {
-  --canvas: #f5efe5;
+  --canvas: #f7f3eb;
   --surface: #fffdf8;
-  --surface-muted: #f0e9de;
-  --ink: #1f2e2a;
-  --ink-soft: #46534e;
-  --ink-muted: #63706a;
-  --border: #ded4c5;
-  --border-strong: #cfc1b0;
-  --primary: #47776c;
-  --primary-hover: #365f56;
-  --primary-soft: #dce9e4;
-  --accent: #b6653b;
-  --accent-soft: #f7e8dc;
+  --surface-muted: #efe9dd;
+  --ink: #1b2a24;
+  --ink-soft: #43524c;
+  --ink-muted: #64726c;
+  --border: #ded5c7;
+  --border-strong: #cbbda9;
+  --primary: #264a3c;
+  --primary-hover: #1d392e;
+  --primary-soft: #dfeae5;
+  --accent: #b7693f;
+  --accent-soft: #f6e7db;
   --shadow-soft: 0 4px 14px rgba(48, 41, 32, 0.05);
   --shadow-card: 0 18px 50px rgba(48, 41, 32, 0.09);
   --radius: 14px;
@@ -180,6 +180,12 @@ a:hover {
   color: var(--ink);
 }
 
+.nav-links a[aria-current='page'] {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
 .nav-gh {
   margin-left: auto;
   display: inline-flex;
@@ -271,7 +277,35 @@ a:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
-  margin-top: 34px;
+  margin-top: 30px;
+}
+
+.hero-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.hero-highlights span {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+}
+
+.hero-card-badge {
+  margin-top: 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* 按钮 */
@@ -472,12 +506,46 @@ a:hover {
 
 .bento-cell {
   position: relative;
+  display: flex;
+  flex-direction: column;
   padding: 26px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
   transition: transform 0.25s, box-shadow 0.25s, border-color 0.25s;
+}
+
+.bento-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.bento-tag {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.bento-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding-top: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.bento-more:hover {
+  color: var(--accent);
 }
 
 .bento-cell:hover {
@@ -528,7 +596,12 @@ a:hover {
   border-radius: 12px;
   background: var(--primary-soft);
   color: var(--primary);
-  margin-bottom: 16px;
+  margin-bottom: 0;
+  transition: transform 0.25s var(--ease);
+}
+
+.bento-cell:hover .bento-icon {
+  transform: scale(1.06);
 }
 
 .bento-lg:nth-child(2) .bento-icon,
@@ -859,7 +932,24 @@ a:hover {
 
 .timeline > li {
   position: relative;
-  padding-bottom: 34px;
+  padding-bottom: 24px;
+}
+
+.tl-card {
+  padding: 18px 22px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-soft);
+}
+
+.tl-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 650;
 }
 
 .timeline > li::before {
@@ -1050,6 +1140,10 @@ a:hover {
   }
 
   .hero-cta {
+    justify-content: center;
+  }
+
+  .hero-highlights {
     justify-content: center;
   }
 
@@ -1552,7 +1646,165 @@ a:hover {
 }
 
 .release-page-link { display: block; width: fit-content; margin: 22px auto 0; font-size: 14px; }
+
+/* ============ 典型工作流场景 ============ */
+
+.workflows {
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 58%, var(--canvas));
+}
+
+.workflows-inner {
+  max-width: var(--maxw);
+  margin: 0 auto;
+  padding: 84px 24px;
+}
+
+.workflow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.workflow-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-soft);
+}
+
+.workflow-num {
+  display: inline-flex;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.workflow-card h3 {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.workflow-card p {
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.workflow-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.workflow-steps span {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+.brew-cmd-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ============ 截图灯箱 ============ */
+
+.shot-img img,
+.feature-detail > img,
+.utility-grid img {
+  cursor: zoom-in;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(20, 30, 26, 0.78);
+  backdrop-filter: blur(6px);
+}
+
+.lightbox.is-open {
+  display: flex;
+}
+
+.lightbox-dialog {
+  position: relative;
+  max-width: min(1160px, 94vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+}
+
+.lightbox-dialog img {
+  max-width: 100%;
+  max-height: calc(90vh - 82px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+  cursor: zoom-out;
+}
+
+.lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lightbox-caption {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.lightbox-close {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.lightbox-close:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
 @media (max-width: 900px) {
+  .workflow-grid {
+    grid-template-columns: 1fr;
+  }
   html { scroll-padding-top: 126px; }
   .nav-inner { height: auto; min-height: 60px; flex-wrap: wrap; gap: 4px 14px; padding: 10px 16px 6px; }
   .nav-links { display: flex; order: 3; flex: 0 0 100%; margin-left: 0; overflow-x: auto; white-space: nowrap; padding-bottom: 4px; }

@@ -27,8 +27,8 @@ describe('existingPdfElements', () => {
       ['e', '/a/证据2.pdf', '证据2.pdf'],
     ].map(([key, filePath, fileName]) => ({ key, filePath, fileName }))
     const groups = groupElementRowsByFile(rows)
-    expect(groups.map(group => group.rows.map(row => row.key))).toEqual([['c', 'e'], ['b'], ['a', 'd']])
-    expect(groups.map(group => group.duplicateName)).toEqual([true, true, false])
+    expect(groups.map((group) => group.rows.map((row) => row.key))).toEqual([['c', 'e'], ['b'], ['a', 'd']])
+    expect(groups.map((group) => group.duplicateName)).toEqual([true, true, false])
     expect(groups[0].rows[0]).toBe(rows[2])
   })
   it('keeps a top page number classified as a page number', () => {
@@ -80,7 +80,9 @@ describe('existingPdfElements', () => {
 
   it('isolates same-sequence selection for PDFs with the same basename', () => {
     const rows = ['/case-a/report.pdf', '/case-b/report.pdf'].map((path, index) => ({
-      key: String(index), file: { path }, fileName: 'report.pdf',
+      key: String(index),
+      file: { path },
+      fileName: 'report.pdf',
       element: { kind: 'header', detectedText: '证据1', pageStart: 1, pageEnd: 4 },
     }))
     expect(sameSequenceRowKeys(rows, rows[0])).toEqual(['0'])
@@ -89,8 +91,14 @@ describe('existingPdfElements', () => {
   })
 
   it('keeps connected page ranges together despite nested ranges', () => {
-    const rows = [[1, 10], [2, 3], [11, 20], [25, 30]].map(([pageStart, pageEnd], index) => ({
-      key: String(index), filePath: '/case/report.pdf',
+    const rows = [
+      [1, 10],
+      [2, 3],
+      [11, 20],
+      [25, 30],
+    ].map(([pageStart, pageEnd], index) => ({
+      key: String(index),
+      filePath: '/case/report.pdf',
       element: { kind: 'pageNumber', pageStart, pageEnd, detectedText: String(pageStart) },
     }))
     expect(sameSequenceRowKeys(rows, rows[1])).toEqual(['0', '1', '2'])
@@ -99,25 +107,41 @@ describe('existingPdfElements', () => {
 
   it('selects repeated text only within the same element type and file', () => {
     const rows = [
-      ['header', '证据1'], ['header', '证据2'], ['footerText', '证据1'], ['header', '证据1'],
+      ['header', '证据1'],
+      ['header', '证据2'],
+      ['footerText', '证据1'],
+      ['header', '证据1'],
     ].map(([kind, detectedText], index) => ({
-      key: String(index), filePath: '/case/report.pdf',
+      key: String(index),
+      filePath: '/case/report.pdf',
       element: { kind, detectedText, pageStart: index + 1, pageEnd: index + 1 },
     }))
     expect(sameSequenceRowKeys(rows, rows[0])).toEqual(['0', '3'])
   })
 })
 
-
 it('keeps per-page detected text and bounds for range summaries and current-page markers', () => {
   const box = { x0: 280, y0: 810, x1: 315, y1: 838, width: 595, height: 842 }
-  const page = (number, text) => ({ page: number, footers: [
-    { text, normalizedText: '{page}', bbox: { ...box, page: number } },
-    { text: '999', normalizedText: '{page}', bbox: { ...box, x0: 520, x1: 550, page: number } },
-  ] })
-  const element = detectedElementFromCandidate({ text: '492', normalizedText: '{page}', region: 'footer',
-    pageRange: { start: 1, end: 3 }, bbox: box, sequenceStable: true }, 'pageNumber', 0,
-  [page(1, '492'), page(2, '493'), page(3, '494'), page(4, '495')])
-  expect(element.pageSamples.map(sample => sample.text)).toEqual(['492', '493', '494'])
+  const page = (number, text) => ({
+    page: number,
+    footers: [
+      { text, normalizedText: '{page}', bbox: { ...box, page: number } },
+      { text: '999', normalizedText: '{page}', bbox: { ...box, x0: 520, x1: 550, page: number } },
+    ],
+  })
+  const element = detectedElementFromCandidate(
+    {
+      text: '492',
+      normalizedText: '{page}',
+      region: 'footer',
+      pageRange: { start: 1, end: 3 },
+      bbox: box,
+      sequenceStable: true,
+    },
+    'pageNumber',
+    0,
+    [page(1, '492'), page(2, '493'), page(3, '494'), page(4, '495')],
+  )
+  expect(element.pageSamples.map((sample) => sample.text)).toEqual(['492', '493', '494'])
   expect(element.pageSamples[2].bbox.page).toBe(3)
 })

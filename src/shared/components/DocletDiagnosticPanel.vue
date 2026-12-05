@@ -27,7 +27,9 @@ import {
   recordGazeDiagnostic,
   gazeDiagnosticReport,
 } from '../composables/docletGazeDiagnostics.js'
-const modeLetter = computed(() => gazeDiagnosticModes.find((entry) => entry.value === gazeDiagnosticMode.value).label.slice(0, 1))
+const modeLetter = computed(() =>
+  gazeDiagnosticModes.find((entry) => entry.value === gazeDiagnosticMode.value).label.slice(0, 1),
+)
 const expanded = ref(true)
 const status = ref('')
 const report = ref('')
@@ -58,11 +60,11 @@ async function copy() {
   bottom: 16px;
   width: 340px;
   max-width: calc(100vw - 36px);
-  color: #263c30;
-  background: #fffdf8;
-  border: 1px solid #b7c9b9;
-  border-radius: 10px;
-  box-shadow: 0 4px 20px #0002;
+  color: var(--docsy-text-strong);
+  background: var(--docsy-surface-elevated);
+  border: 1px solid var(--docsy-border-strong);
+  border-radius: var(--docsy-radius);
+  box-shadow: var(--docsy-shadow-panel);
   font-size: 13px;
 }
 .diagnostic-toggle {
@@ -78,10 +80,10 @@ textarea {
   width: 100%;
   box-sizing: border-box;
   margin-top: 6px;
-  border: 1px solid #b7c9b9;
-  border-radius: 8px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
   padding: 6px;
-  background: white;
+  background: var(--docsy-surface-elevated);
   color: inherit;
 }
 p {
@@ -89,9 +91,9 @@ p {
   margin: 8px 0;
 }
 button {
-  border: 1px solid #b7c9b9;
-  border-radius: 8px;
-  background: #f1f5ee;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
   color: inherit;
   cursor: pointer;
   padding: 7px 9px;

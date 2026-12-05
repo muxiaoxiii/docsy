@@ -38,10 +38,16 @@
             <button
               type="button"
               class="reorder-image-handle"
-              :class="{ 'is-disabled': filterMode !== 'all' }"
-              :title="filterMode !== 'all' ? '筛选模式下不可调整顺序，请切换至「全部」' : '拖动调整顺序'"
-              :disabled="filterMode !== 'all'"
-              @pointerdown.stop="filterMode === 'all' && reorder.start(globalIndex(localIndex), $event)"
+              :class="{ 'is-disabled': disabled || filterMode !== 'all' }"
+              :title="
+                disabled
+                  ? '正在处理中，暂不可调整顺序'
+                  : filterMode !== 'all'
+                    ? '筛选模式下不可调整顺序，请切换至「全部」'
+                    : '拖动调整顺序'
+              "
+              :disabled="disabled || filterMode !== 'all'"
+              @pointerdown.stop="!disabled && filterMode === 'all' && reorder.start(globalIndex(localIndex), $event)"
               @pointermove.stop="reorder.move"
               @pointerup.stop="reorder.finish"
               @pointercancel.stop="reorder.reset"
@@ -84,6 +90,7 @@
                 type="button"
                 class="reorder-image-decision"
                 :class="{ excluded: itemExcluded(item) }"
+                :disabled="disabled"
                 :title="itemExcluded(item) ? '恢复到排版结果' : '从排版结果中排除'"
                 @click.stop="toggleExcluded(item, globalIndex(localIndex))"
               >
@@ -173,8 +180,8 @@
           >+</el-button
         >
         <span class="reorder-image-detail-percent">{{ previewZoomPercent }}%</span>
-        <el-button size="small" @click="previewFit = true">适合窗口</el-button>
-        <el-button size="small" @click="setPreviewZoom(100)">100%</el-button>
+        <el-button size="small" :disabled="!previewSrc" @click="previewFit = true">适合窗口</el-button>
+        <el-button size="small" :disabled="!previewSrc" @click="setPreviewZoom(100)">100%</el-button>
         <el-button
           v-if="annotationResolver"
           size="small"
@@ -245,6 +252,8 @@
           <div class="reorder-image-dialog-buttons">
             <el-button
               v-if="excludedResolver"
+              plain
+              :disabled="disabled"
               :type="itemExcluded(previewItem) ? 'success' : 'danger'"
               @click="toggleExcluded(previewItem, previewIndex)"
             >
@@ -454,7 +463,9 @@ const filteredItems = computed(() => {
 
 const reorder = usePointerReorder({
   itemCount: () => props.items.length,
-  onReorder: (payload) => emit('reorder', payload),
+  onReorder: (payload) => {
+    if (!props.disabled) emit('reorder', payload)
+  },
 })
 
 const thumbSize = computed(() => Math.round((112 * zoom.value) / 100))
@@ -532,6 +543,7 @@ function itemExcluded(item) {
 }
 
 function toggleExcluded(item, index) {
+  if (props.disabled) return
   emit('toggle-excluded', { item, index, excluded: !itemExcluded(item) })
 }
 
@@ -646,12 +658,16 @@ watch(page, async () => {
 }
 .reorder-image-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   margin-bottom: 10px;
   color: var(--docsy-text);
   font-size: 12px;
+}
+.reorder-image-toolbar :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 .reorder-image-hint {
   margin-right: auto;
@@ -800,6 +816,23 @@ watch(page, async () => {
   background: transparent;
   cursor: pointer;
 }
+.reorder-image-decision:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.reorder-image-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  color: var(--docsy-text-muted);
+  font-size: 12px;
+}
+.reorder-image-pager :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .reorder-image-page-badge {
   position: absolute;
   top: 4px;
@@ -829,41 +862,41 @@ watch(page, async () => {
   color: var(--docsy-primary);
 }
 .badge-color-yellow {
-  border-color: rgba(183, 121, 52, 0.45);
-  color: #8a541c;
-  background: rgba(253, 246, 236, 0.95);
+  border-color: var(--docsy-conflict-yellow-border);
+  color: var(--docsy-conflict-yellow-fg);
+  background: var(--docsy-conflict-yellow-bg);
 }
 .badge-color-green {
-  border-color: rgba(79, 125, 90, 0.45);
-  color: #395c41;
-  background: rgba(234, 243, 222, 0.95);
+  border-color: var(--docsy-conflict-green-border);
+  color: var(--docsy-conflict-green-fg);
+  background: var(--docsy-conflict-green-bg);
 }
 .badge-color-red {
-  border-color: rgba(181, 82, 75, 0.45);
-  color: #943b35;
-  background: rgba(252, 235, 235, 0.95);
+  border-color: var(--docsy-conflict-red-border);
+  color: var(--docsy-conflict-red-fg);
+  background: var(--docsy-conflict-red-bg);
 }
 .badge-color-blue {
-  border-color: rgba(82, 121, 153, 0.45);
-  color: #2d5873;
-  background: rgba(237, 244, 248, 0.95);
+  border-color: var(--docsy-conflict-blue-border);
+  color: var(--docsy-conflict-blue-fg);
+  background: var(--docsy-conflict-blue-bg);
 }
 
 .card-conflict-yellow {
-  border-color: rgba(183, 121, 52, 0.65) !important;
-  box-shadow: 0 0 0 1px rgba(183, 121, 52, 0.16);
+  border-color: var(--docsy-conflict-yellow-border) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--docsy-conflict-yellow-border) 35%, transparent);
 }
 .card-conflict-green {
-  border-color: rgba(79, 125, 90, 0.65) !important;
-  box-shadow: 0 0 0 1px rgba(79, 125, 90, 0.16);
+  border-color: var(--docsy-conflict-green-border) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--docsy-conflict-green-border) 35%, transparent);
 }
 .card-conflict-red {
-  border-color: rgba(181, 82, 75, 0.7) !important;
-  box-shadow: 0 0 0 1px rgba(181, 82, 75, 0.2);
+  border-color: var(--docsy-conflict-red-border) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--docsy-conflict-red-border) 38%, transparent);
 }
 .card-conflict-blue {
-  border-color: rgba(82, 121, 153, 0.55) !important;
-  box-shadow: 0 0 0 1px rgba(82, 121, 153, 0.15);
+  border-color: var(--docsy-conflict-blue-border) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--docsy-conflict-blue-border) 35%, transparent);
 }
 
 .reorder-image-handle.is-disabled {
@@ -1000,7 +1033,11 @@ watch(page, async () => {
 
 .reorder-image-dialog-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.reorder-image-dialog-buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 </style>
 

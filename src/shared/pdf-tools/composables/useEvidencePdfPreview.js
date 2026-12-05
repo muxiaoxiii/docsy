@@ -4,10 +4,7 @@ import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { logWarn } from '../../../services/appLogger.js'
 import { bboxOverlayStyle, textOverlayStyle } from './pdfPreviewCoordinates.js'
 import { candidateKey } from './useEvidencePdfDetection.js'
-import {
-  buildHeaderFooterItems,
-  expandPlaceholders,
-} from './useEvidencePdfSession.js'
+import { buildHeaderFooterItems, expandPlaceholders } from './useEvidencePdfSession.js'
 import { renderPageNumberTemplate } from './pdfPageNumberRules.js'
 
 const TRUE_PREVIEW_DPI = 120
@@ -64,9 +61,13 @@ export function useEvidencePdfPreview({
   const activePreviewJob = computed(() => {
     const file = selectedOverlayFile.value
     if (!file) return null
-    if (resolvedHeaderFooter) return resolvedHeaderFooter.value.find(item => item.job.inputPath === file.path)?.job || null
-    return buildHeaderFooterItems(overlayRows.value, currentRules.value, overlayOutputDir.value)
-      .find(item => item.inputPath === file.path) || null
+    if (resolvedHeaderFooter)
+      return resolvedHeaderFooter.value.find((item) => item.job.inputPath === file.path)?.job || null
+    return (
+      buildHeaderFooterItems(overlayRows.value, currentRules.value, overlayOutputDir.value).find(
+        (item) => item.inputPath === file.path,
+      ) || null
+    )
   })
 
   // 页眉/页脚 overlay 定位用的页面尺寸（pt），回退顺序：
@@ -88,14 +89,28 @@ export function useEvidencePdfPreview({
     const job = activePreviewJob.value
     if (!job?.header || !isPageInDetectedRange(previewPage.value, job.header.pageStart, job.header.pageEnd)) return ''
     const file = selectedOverlayFile.value
-    return expandPlaceholders(job.header.text, job.pageStart + previewPage.value - 1, job.totalPages, file, selectedOverlayIndex.value, currentRules.value)
+    return expandPlaceholders(
+      job.header.text,
+      job.pageStart + previewPage.value - 1,
+      job.totalPages,
+      file,
+      selectedOverlayIndex.value,
+      currentRules.value,
+    )
   })
 
   const previewFooterText = computed(() => {
     const job = activePreviewJob.value
     if (!job?.footer || !isPageInDetectedRange(previewPage.value, job.footer.pageStart, job.footer.pageEnd)) return ''
     const file = selectedOverlayFile.value
-    return expandPlaceholders(job.footer.text, job.pageStart + previewPage.value - 1, job.totalPages, file, selectedOverlayIndex.value, currentRules.value)
+    return expandPlaceholders(
+      job.footer.text,
+      job.pageStart + previewPage.value - 1,
+      job.totalPages,
+      file,
+      selectedOverlayIndex.value,
+      currentRules.value,
+    )
   })
 
   const previewHeaderStyle = computed(() =>
@@ -158,11 +173,18 @@ export function useEvidencePdfPreview({
     if (file.existingElements?.length) {
       const labels = { header: '页眉', footerText: '页脚', pageNumber: '页码' }
       return file.existingElements
-        .filter(element => labels[element.kind] && ['delete', 'edit'].includes(element.decision) &&
-          isPageInDetectedRange(previewPage.value, element.pageStart, element.pageEnd || file.pages))
-        .map(element => ({
-          ...buildDeletionPreviewMarker(element.pageSamples?.find(sample => sample.page === previewPage.value)?.bbox || element.bbox, element.kind === 'header' ? 'header' : 'footer',
-            `${element.decision === 'delete' ? '删除' : '替换'}旧${labels[element.kind]}`),
+        .filter(
+          (element) =>
+            labels[element.kind] &&
+            ['delete', 'edit'].includes(element.decision) &&
+            isPageInDetectedRange(previewPage.value, element.pageStart, element.pageEnd || file.pages),
+        )
+        .map((element) => ({
+          ...buildDeletionPreviewMarker(
+            element.pageSamples?.find((sample) => sample.page === previewPage.value)?.bbox || element.bbox,
+            element.kind === 'header' ? 'header' : 'footer',
+            `${element.decision === 'delete' ? '删除' : '替换'}旧${labels[element.kind]}`,
+          ),
           key: element.id,
         }))
     }
@@ -209,19 +231,15 @@ export function useEvidencePdfPreview({
   })
 
   const convertedExistingPreviewOverlays = computed(() => {
-    if (
-      !showRulePreviewOverlays.value ||
-      !selectedOverlayFile.value ||
-      truePreview.value
-    )
-      return []
+    if (!showRulePreviewOverlays.value || !selectedOverlayFile.value || truePreview.value) return []
     const item = activePreviewJob.value
     return (item?.extraOverlays || [])
       .filter((overlay) => isPageInDetectedRange(previewPage.value, overlay.pageStart, overlay.pageEnd))
       .map((overlay, index) => {
         const region = overlay.region === 'header' ? 'header' : 'footer'
         const pageNumberOverlay = overlay.artifactKind === 'PageNumber'
-        const page = item.pageStart + previewPage.value - 1 + (pageNumberOverlay ? Number(overlay.numberOffset || 0) : 0)
+        const page =
+          item.pageStart + previewPage.value - 1 + (pageNumberOverlay ? Number(overlay.numberOffset || 0) : 0)
         const total = pageNumberOverlay
           ? Number(overlay.numberTotal || selectedOverlayFile.value.pages || 1)
           : item.totalPages || selectedOverlayFile.value.pages || 1
@@ -255,7 +273,8 @@ export function useEvidencePdfPreview({
     const widthPt = previewPageInfo.value?.widthPt || 595.28
     if (
       previewHeaderText.value &&
-      estimateTextWidthPt(previewHeaderText.value, activePreviewJob.value?.header?.fontSize ?? headerFontSize.value) > widthPt * 0.92
+      estimateTextWidthPt(previewHeaderText.value, activePreviewJob.value?.header?.fontSize ?? headerFontSize.value) >
+        widthPt * 0.92
     ) {
       warnings.push('当前页眉可能超出页面宽度，请缩短文本、调整位置或减小字号')
     }
@@ -353,7 +372,9 @@ export function useEvidencePdfPreview({
   function buildCandidatePreviewMarker(candidate) {
     return {
       label: candidate.text || candidate.normalizedText || '候选',
-      style: candidate.bbox ? bboxOverlayStyle(candidate.bbox, previewPageInfo.value) : fallbackDeletionMarkerStyle('footer'),
+      style: candidate.bbox
+        ? bboxOverlayStyle(candidate.bbox, previewPageInfo.value)
+        : fallbackDeletionMarkerStyle('footer'),
     }
   }
 

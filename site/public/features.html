@@ -9,10 +9,10 @@
     content="了解 Docsy 的 Markdown 转换、证据合并与拆分、文书模板、PDF 工具、图片排版和视频抽帧功能。"
   />
   <link rel="canonical" href="https://docsy.muxiaoxi.top/features.html" />
-  <meta property="og:image" content="https://docsy.muxiaoxi.top/assets/screenshots/shot-convert.png?v=1.1.2" />
+  <meta property="og:image" content="https://docsy.muxiaoxi.top/assets/screenshots/shot-convert.png?v=1.2.0" />
   <meta property="og:image:alt" content="Docsy Markdown 转换工作区" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
-  <link rel="stylesheet" href="css/style.css?v=1.1.2-site" />
+  <link rel="stylesheet" href="css/style.css?v=1.2.0-site" />
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -38,17 +38,73 @@
   </header>
 
   <main id="main">
-    <section class="page-head"><div class="page-head-inner"><h1>文档工作，顺手完成</h1><p class="page-head-sub">从转换一段文字，到整理一整套材料。</p></div></section>
+    <section class="page-head">
+      <div class="page-head-inner reveal">
+        <p class="hero-badge">六大核心工作台</p>
+        <h1>文档工作，顺手完成</h1>
+        <p class="page-head-sub">从转换一段文字，到整理一整套证据与批量文书，点击任意界面图片可放大查看。</p>
+      </div>
+    </section>
     <div class="feature-details container">
-      <section class="feature-detail" id="markdown"><div class="feature-copy"><h2>Markdown 转成能继续编辑的文档</h2><p>把 Markdown 粘贴进来，或批量添加文件，选择 Word、Excel、PowerPoint 或 HTML。标题、列表、表格和代码按输出格式组织。</p><ul><li>Word 提供通用、法律文书与紧凑版式；支持的数学公式生成可编辑公式，其余回退为图片。</li><li>Mermaid 图以图片嵌入；Excel 和 PowerPoint 中的公式也以图片呈现。</li><li>可复制富文本与纯文本，粘贴到邮件、聊天或编辑器；呈现效果取决于目标软件。</li></ul><p class="feature-limit">Office / HTML 可提取为 Markdown；PDF 仅提取已有文本层，不含 OCR、版面还原与表格识别。MD 转换页暂不导出 PDF。</p></div><img src="assets/screenshots/shot-convert.png?v=1.1.2" alt="Markdown 转换与粘贴转换工作区" width="1280" height="720" /></section>
-      <section class="feature-detail" id="evidence"><div class="feature-copy"><h2>把不同格式的材料，整理成一册证据</h2><p>添加 PDF、Word 和静态图片，调整顺序，统一纸张与页码后合并输出。也可以扫描整个文件夹，按子文件夹分别生成文件。</p><ul><li>图片默认一页一图；预览时可拖拽合页、旋转、缩放、手动裁剪与调整行列。</li><li>A4 规范化将小页面居中补白，超过 A4 的页面才等比缩小；页眉、页脚、页码分别配置。</li><li>文件夹内与文件夹间的双面补白分别设置；是否删除空白页由用户选择。</li><li>合并证据拆分支持检测页段、核对命名后输出，原文件保留。</li></ul><p class="feature-limit">Word 转 PDF 调用本机办公软件；转换失败时，可手动转成 PDF 后补充到队列。页段检测结果需核对。</p></div><img src="assets/screenshots/shot-evidence.png?v=1.1.2" alt="证据合并的页面处理与页码设置" width="1280" height="720" loading="lazy" /></section>
+      <section class="feature-detail reveal" id="markdown">
+        <div class="feature-copy">
+          <h2>Markdown 转成能继续编辑的文档</h2>
+          <p>把 Markdown 粘贴进来，或批量添加文件，导出为 Word、Excel、PowerPoint 或清朗易印的 HTML。标题、列表、表格和代码块均按目标格式组织。</p>
+          <ul>
+            <li>Word 提供「法律文书（仿宋，默认）」「经典正式（宋体）」「专业稳重」「温润刊物」「活力多彩」与「紧凑排版」6 套版式；支持的公式转为原生可编辑 OMML 公式。</li>
+            <li>粘贴 Markdown 区支持「编辑 / 预览」切换、剪贴板一键粘贴与自定义输出目录；Mermaid 图以高清图片嵌入。</li>
+            <li>支持一键复制富文本与纯文本到邮件、聊天或编辑器；呈现效果取决于目标软件。</li>
+          </ul>
+          <p class="feature-limit">Office / HTML 可提取为 Markdown；PDF 仅提取已有文本层，不含 OCR、版面还原与表格识别。MD 转换页暂不直接导出 PDF。</p>
+        </div>
+        <img src="assets/screenshots/shot-convert.png?v=1.1.2" alt="Markdown 转换与粘贴转换工作区" width="1280" height="720" />
+      </section>
+      <section class="feature-detail reveal" id="evidence">
+        <div class="feature-copy">
+          <h2>把不同格式的材料，整理成一册证据</h2>
+          <p>添加 PDF、Word 和静态图片，自动检测旧页眉旧页码，统一纸张、编号与双面打印分隔后合并输出；也能按文件夹扫描分别或统一合成。</p>
+          <ul>
+            <li>图片默认一页一图；预览时可拖拽合页、旋转、缩放、手动裁剪与调整行列，导出保留原始像素。</li>
+            <li>A4 规范化居中补白，按需导出黑体标题 + 小四仿宋 + 实线表格边框的可编辑 Word 证据目录。</li>
+            <li>证据扫描支持组内单文件移除、自定义输出文件夹，以及文件夹内/文件夹间独立双面补白。</li>
+            <li>合并证据拆分支持页段检测、批量分段、核对命名与按需移除空白页，处理在副本上进行，原件不动。</li>
+          </ul>
+          <p class="feature-limit">Word 转 PDF 调用本机办公软件；转换失败时，可手动转成 PDF 后补充到队列。页段检测结果需核对。</p>
+        </div>
+        <img src="assets/screenshots/shot-evidence.png?v=1.1.2" alt="证据合并的页面处理与页码设置" width="1280" height="720" loading="lazy" />
+      </section>
     </div>
-    <section class="more-features container"><h2>其他常用工具，也在这里</h2><div class="utility-grid">
-<article><img src="assets/screenshots/shot-template.png?v=1.1.2" alt="文书模板界面" width="1280" height="720" loading="lazy" /><h3>文书模板</h3><p>在 Word 中标黄变量即可建立模板。支持结构化填写、历史记录回填，以及 Excel 数据批量生成。</p></article>
-<article><img src="assets/screenshots/shot-pdf-tools.png?v=1.1.2" alt="PDF 工具界面" width="1280" height="720" loading="lazy" /><h3>PDF 工具</h3><p>合并、拆分、提取页面、压缩、长图切片 A4、移除编辑限制与防复制处理。基础合并拆分已内置，长图智能切刀防截断，复杂文件可调用 qpdf 兼容处理。</p></article>
-<article><img src="assets/screenshots/shot-image.png?v=1.1.2" alt="图片排版界面" width="1280" height="720" loading="lazy" /><h3>图片排版</h3><p>将照片、截图和扫描件排入 A4，调整每页行列、顺序、图注与边距，导出 PDF 或 DOCX。</p></article>
-<article><img src="assets/screenshots/shot-video.png?v=1.1.2" alt="视频抽帧界面" width="1280" height="720" loading="lazy" /><h3>视频抽帧</h3><p>选择时间范围、频率或间隔提取画面，筛选图片后导出。时间戳水印需 FFmpeg 对应滤镜支持。</p></article>
-</div></section><section class="feature-next container"><h2>在自己的电脑上开始</h2><p>文档在本机处理。需要的外部组件，可按功能在设置中安装。</p><a class="btn btn-primary" href="index.html#download">下载 Docsy</a><a class="btn btn-secondary" href="tools.html">查看组件说明</a></section>
+    <section class="more-features container">
+      <h2 class="reveal">其他常用工具，也在这里</h2>
+      <div class="utility-grid">
+        <article id="template" class="reveal">
+          <img src="assets/screenshots/shot-template.png?v=1.1.2" alt="文书模板界面" width="1280" height="720" loading="lazy" />
+          <h3>文书模板</h3>
+          <p>在 Word 中标黄变量即可建立模板，支持仅看未填必填、清空重填、填写历史关键词检索与单条清理，以及 Excel 数据批量生成。</p>
+        </article>
+        <article id="pdf-tools" class="reveal">
+          <img src="assets/screenshots/shot-pdf-tools.png?v=1.1.2" alt="PDF 工具界面" width="1280" height="720" loading="lazy" />
+          <h3>PDF 工具</h3>
+          <p>涵盖合并、批量分段拆分、翻页可视选页提取、四边百分比精确裁剪、无损压缩、长图智能防腰斩切片 A4、解除限制与防复制；批处理队列支持随时停止。</p>
+        </article>
+        <article id="image" class="reveal">
+          <img src="assets/screenshots/shot-image.png?v=1.1.2" alt="图片排版界面" width="1280" height="720" loading="lazy" />
+          <h3>图片排版</h3>
+          <p>将照片、截图与扫描件排入 A4，提供全局与本页缩放微调、冲突预警与图注间距控制，导出 PDF 或 DOCX 多文档逐一查看。</p>
+        </article>
+        <article id="video" class="reveal">
+          <img src="assets/screenshots/shot-video.png?v=1.1.2" alt="视频抽帧界面" width="1280" height="720" loading="lazy" />
+          <h3>视频抽帧</h3>
+          <p>校验时间范围并实时估算抽帧数量，支持一键填入片尾与时间戳水印，本地多信号分析去重选图并支持重置人工决定。</p>
+        </article>
+      </div>
+    </section>
+    <section class="feature-next container reveal">
+      <h2>在自己的电脑上开始</h2>
+      <p>所有文档处理在本机完成。PDF 预览与视频抽帧所需外部组件，可在应用设置或组件页按需安装。</p>
+      <a class="btn btn-primary" href="index.html#download">下载 Docsy</a>
+      <a class="btn btn-secondary" href="tools.html">查看组件说明</a>
+    </section>
   </main>
   <footer class="footer">
     <div class="footer-inner">
@@ -68,6 +124,6 @@
     </div>
   </footer>
 
-  <script src="js/main.js?v=1.1.2-site"></script>
+  <script src="js/main.js?v=1.2.0-site"></script>
 </body>
 </html>

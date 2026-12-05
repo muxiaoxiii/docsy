@@ -8,7 +8,9 @@ describe('Tauri Bridge', () => {
   it('explains missing browser runtime instead of exposing the invoke exception', async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'invoke')"))
     expect(await tauriCallQuiet('render_pdf_preview')).toEqual({ ok: false, error: DESKTOP_ONLY_MESSAGE })
-    expect(userFacingError("Cannot read properties of undefined (reading 'transformCallback')")).toBe(DESKTOP_ONLY_MESSAGE)
+    expect(userFacingError("Cannot read properties of undefined (reading 'transformCallback')")).toBe(
+      DESKTOP_ONLY_MESSAGE,
+    )
   })
   it('shows readable structured errors for quiet preview calls', async () => {
     for (const error of [

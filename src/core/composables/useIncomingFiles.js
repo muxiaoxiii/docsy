@@ -11,7 +11,8 @@ export function useIncomingFiles(routeName, receive, { ready = () => true, busy 
     receiving = ref(false),
     active = ref(true)
   const blocked = computed(() => !ready() || busy())
-  if (!getCurrentInstance()) return { pending: ref(null), error, receiving, blocked, retry: async () => {}, discard: () => {} }
+  if (!getCurrentInstance())
+    return { pending: ref(null), error, receiving, blocked, retry: async () => {}, discard: () => {} }
   const route = useRoute(),
     store = useWorkspaceStore()
   let attempted = ''

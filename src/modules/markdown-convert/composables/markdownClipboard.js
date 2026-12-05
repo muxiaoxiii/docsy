@@ -2,11 +2,7 @@ import { marked } from 'marked'
 import { copyPlainText, copyRichText } from '../../../shared/clipboard.js'
 
 function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
 function stripHtml(value) {
@@ -149,7 +145,10 @@ function styleHtml(html) {
       '<th style="border:1px solid #d8d2c7;padding:5px 8px;background:#f5efe5;text-align:left;font-weight:600;">',
     )
     .replace(/<td>/g, '<td style="border:1px solid #d8d2c7;padding:5px 8px;vertical-align:top;">')
-    .replace(/<pre>/g, '<pre style="margin:8px 0;padding:10px 12px;background:#f5efe5;border-radius:4px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px;">')
+    .replace(
+      /<pre>/g,
+      '<pre style="margin:8px 0;padding:10px 12px;background:#f5efe5;border-radius:4px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px;">',
+    )
     .replace(
       /<blockquote>/g,
       '<blockquote style="margin:8px 0;padding:2px 0 2px 12px;border-left:3px solid #cfc1b0;color:#46534e;">',
@@ -163,6 +162,12 @@ export function markdownToClipboardPayload(markdown) {
   renderer.html = ({ text }) => escapeHtml(text)
   // Local image paths would be broken in Foxmail/WeChat; keep a readable placeholder.
   renderer.image = ({ text }) => (text ? `[图片：${escapeHtml(text)}]` : '[图片]')
+  renderer.link = function ({ href, tokens }) {
+    const label = this.parser.parseInline(tokens || [])
+    const rawHref = String(href || '').trim()
+    if (!rawHref || /^(javascript|vbscript|data):/i.test(rawHref)) return label
+    return `<a href="${escapeHtml(rawHref)}">${label}</a>`
+  }
 
   const rendered = marked.parse(source, { gfm: true, breaks: false, renderer })
   const body = styleHtml(String(rendered || ''))

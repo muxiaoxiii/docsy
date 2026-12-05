@@ -140,4 +140,3 @@ export async function installToolsBatchViaTerminal(toolNames, onStarted) {
     return false
   }
 }
-

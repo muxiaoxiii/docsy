@@ -7,7 +7,14 @@
     @click.self="clearSelection"
   >
     <div class="decision-toolbar">
-      <el-select v-if="fileOptions.length > 1" v-model="fileFilter" size="small" placeholder="全部文件" clearable style="width: 200px">
+      <el-select
+        v-if="fileOptions.length > 1"
+        v-model="fileFilter"
+        size="small"
+        placeholder="全部文件"
+        clearable
+        style="width: 200px"
+      >
         <el-option v-for="file in fileOptions" :key="file.key" :label="file.label" :value="file.key" />
       </el-select>
       <el-button size="small" @click="selectAll">全选</el-button>
@@ -15,100 +22,137 @@
       <el-button v-if="!cleanupOnly" size="small" @click="selectUndecided">选择未确认项</el-button>
       <el-button size="small" :disabled="!selectedKeys.length" @click="clearSelection">取消选择</el-button>
       <el-button size="small" :disabled="!selectedKeys.length" @click="applyDecision('keep')">保留</el-button>
-      <el-button v-if="!cleanupOnly" size="small" :disabled="!selectedKeys.length" @click="applyDecision('ignore')">忽略识别</el-button>
-      <el-button size="small" :disabled="!selectedKeys.length" type="danger" @click="applyDecision('delete')"
+      <el-button v-if="!cleanupOnly" size="small" :disabled="!selectedKeys.length" @click="applyDecision('ignore')"
+        >忽略识别</el-button
+      >
+      <el-button size="small" :disabled="!selectedKeys.length" type="danger" plain @click="applyDecision('delete')"
         >标记删除</el-button
       >
-      <el-button v-if="!cleanupOnly" size="small" :disabled="!selectedKeys.length" type="primary" @click="applyDecision('edit')"
+      <el-button
+        v-if="!cleanupOnly"
+        size="small"
+        :disabled="!selectedKeys.length"
+        type="primary"
+        plain
+        @click="applyDecision('edit')"
         >标记编辑</el-button
       >
     </div>
     <div class="element-groups">
-    <section v-for="group in fileGroups" :key="group.key" class="element-file-group" :aria-label="group.duplicateName ? group.key : group.fileName">
-    <div v-if="fileOptions.length > 1" class="file-group-header">
-      <div class="file-group-title">
-        <strong :title="group.key">{{ group.fileName }}</strong>
-        <span>{{ group.rows.length }} 项</span>
-        <small v-if="group.duplicateName" :title="group.key">{{ group.key }}</small>
-      </div>
-      <el-button size="small" @click="selectFileGroup(group)">选择本文件</el-button>
-    </div>
-    <el-table
-      :data="group.rows"
-      border
-      size="small"
-      row-key="key"
-      :row-class-name="rowClassName"
-      @row-click="handleRowClick"
-      @sort-change="handleSortChange"
-      @mousemove="handleMouseMove"
-      @cell-mouse-enter="handleRowMouseEnter"
-      @cell-mouse-leave="handleRowMouseLeave"
-    >
-      <el-table-column width="44" align="center">
-        <template #header>
-          <el-checkbox :model-value="isGroupSelected(group)" :indeterminate="isGroupPartlySelected(group)" :aria-label="'选择 ' + group.fileName + ' 中的全部元素'" @change="value => toggleFileGroup(group, value)" />
-        </template>
-        <template #default="{ row }">
-          <el-checkbox
-            :model-value="selectedKeys.includes(row.key)"
-            @click.stop.prevent="handleCheckboxClick(row, $event)"
-          />
-        </template>
-      </el-table-column>
-      <el-table-column column-key="kind" prop="kind" label="类型" width="86" sortable="custom">
-        <template #default="{ row }">{{ elementKindText(row.element.kind) }}</template>
-      </el-table-column>
-      <el-table-column
-        column-key="detectedText"
-        prop="detectedText"
-        label="检测文字"
-        min-width="220"
-        sortable="custom"
-        show-overflow-tooltip
-        :tooltip-props="{ placement: 'right' }"
+      <section
+        v-for="group in fileGroups"
+        :key="group.key"
+        class="element-file-group"
+        :aria-label="group.duplicateName ? group.key : group.fileName"
       >
-        <template #default="{ row }">{{ row.element.detectedText || '-' }}</template>
-      </el-table-column>
-      <el-table-column column-key="pageStart" prop="pageStart" label="出现页段" width="96" sortable="custom">
-        <template #default="{ row }">{{ row.element.pageStart }}-{{ row.element.pageEnd }}</template>
-      </el-table-column>
-      <el-table-column column-key="count" prop="count" label="出现次数" width="96" sortable="custom">
-        <template #default="{ row }">{{ row.element.count > 0 ? row.element.count : '—' }}</template>
-      </el-table-column>
-      <el-table-column column-key="decision" prop="decision" label="处理" width="90" sortable="custom">
-        <template #default="{ row }">
-          <el-tag :type="decisionTagType(row.element.decision)" size="small">
-            {{ elementDecisionText(row.element.decision) }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="!cleanupOnly && filteredRows.some(row => row.element.decision === 'edit')" label="编辑后" min-width="180">
-        <template #default="{ row }">
-          <el-input
-            v-if="row.element.decision === 'edit'"
-            v-model="row.element.editedText"
-            size="small"
-            @change="emitChange(row)"
-          />
-          <span v-else>-</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="fileOptions.length <= 1" column-key="fileName" prop="fileName" label="来源文件" min-width="130" sortable="custom" show-overflow-tooltip>
-        <template #default="{ row }"><span :title="elementRowFileKey(row)">{{ row.fileName }}</span></template>
-      </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
-        <template #default="{ row }">
-          <el-button link size="small" type="primary" @click.stop="previewRow(row)">预览</el-button>
-          <el-button link size="small" @click.stop="selectBySequence(row)">同序列</el-button>
-          <el-button v-if="row.element.decision !== 'keep'" link size="small" @click.stop="setDecision(row, 'keep')">
-            取消
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    </section>
-    <el-empty v-if="!fileGroups.length" description="没有匹配的元素" :image-size="64" />
+        <div v-if="fileOptions.length > 1" class="file-group-header">
+          <div class="file-group-title">
+            <strong :title="group.key">{{ group.fileName }}</strong>
+            <span>{{ group.rows.length }} 项</span>
+            <small v-if="group.duplicateName" :title="group.key">{{ group.key }}</small>
+          </div>
+          <el-button size="small" @click="selectFileGroup(group)">选择本文件</el-button>
+        </div>
+        <el-table
+          :data="group.rows"
+          border
+          size="small"
+          row-key="key"
+          :row-class-name="rowClassName"
+          @row-click="handleRowClick"
+          @sort-change="handleSortChange"
+          @mousemove="handleMouseMove"
+          @cell-mouse-enter="handleRowMouseEnter"
+          @cell-mouse-leave="handleRowMouseLeave"
+        >
+          <el-table-column width="44" align="center">
+            <template #header>
+              <el-checkbox
+                :model-value="isGroupSelected(group)"
+                :indeterminate="isGroupPartlySelected(group)"
+                :aria-label="'选择 ' + group.fileName + ' 中的全部元素'"
+                @change="(value) => toggleFileGroup(group, value)"
+              />
+            </template>
+            <template #default="{ row }">
+              <el-checkbox
+                :model-value="selectedKeys.includes(row.key)"
+                @click.stop.prevent="handleCheckboxClick(row, $event)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column column-key="kind" prop="kind" label="类型" width="86" sortable="custom">
+            <template #default="{ row }">{{ elementKindText(row.element.kind) }}</template>
+          </el-table-column>
+          <el-table-column
+            column-key="detectedText"
+            prop="detectedText"
+            label="检测文字"
+            min-width="220"
+            sortable="custom"
+            show-overflow-tooltip
+            :tooltip-props="{ placement: 'right' }"
+          >
+            <template #default="{ row }">{{ row.element.detectedText || '-' }}</template>
+          </el-table-column>
+          <el-table-column column-key="pageStart" prop="pageStart" label="出现页段" width="96" sortable="custom">
+            <template #default="{ row }">{{ row.element.pageStart }}-{{ row.element.pageEnd }}</template>
+          </el-table-column>
+          <el-table-column column-key="count" prop="count" label="出现次数" width="96" sortable="custom">
+            <template #default="{ row }">{{ row.element.count > 0 ? row.element.count : '—' }}</template>
+          </el-table-column>
+          <el-table-column column-key="decision" prop="decision" label="处理" width="90" sortable="custom">
+            <template #default="{ row }">
+              <el-tag :type="decisionTagType(row.element.decision)" size="small">
+                {{ elementDecisionText(row.element.decision) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column
+            v-if="!cleanupOnly && filteredRows.some((row) => row.element.decision === 'edit')"
+            label="编辑后"
+            min-width="180"
+          >
+            <template #default="{ row }">
+              <el-input
+                v-if="row.element.decision === 'edit'"
+                v-model="row.element.editedText"
+                size="small"
+                @change="emitChange(row)"
+              />
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+          <el-table-column
+            v-if="fileOptions.length <= 1"
+            column-key="fileName"
+            prop="fileName"
+            label="来源文件"
+            min-width="130"
+            sortable="custom"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }"
+              ><span :title="elementRowFileKey(row)">{{ row.fileName }}</span></template
+            >
+          </el-table-column>
+          <el-table-column label="操作" width="150" fixed="right">
+            <template #default="{ row }">
+              <el-button link size="small" type="primary" @click.stop="previewRow(row)">预览</el-button>
+              <el-button link size="small" @click.stop="selectBySequence(row)">同序列</el-button>
+              <el-button
+                v-if="row.element.decision !== 'keep'"
+                link
+                size="small"
+                @click.stop="setDecision(row, 'keep')"
+              >
+                取消
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+      <el-empty v-if="!fileGroups.length" description="没有匹配的元素" :image-size="64" />
     </div>
     <div
       v-if="shiftHeld && hoverRowIndex >= 0"
@@ -117,9 +161,13 @@
     >
       选取到这
     </div>
-    <p class="hint-text">已选 {{ selectedKeys.length }} 项<span v-if="cleanupOnly"> · 选择后点击“标记删除”，仅在拆分输出时生效，原件不变</span><span v-else> · 点击行或勾选框切换选中，点击表格外取消全部选择</span></p>
+    <p class="hint-text">
+      已选 {{ selectedKeys.length }} 项<span v-if="cleanupOnly">
+        · 选择后点击“标记删除”，仅在拆分输出时生效，原件不变</span
+      ><span v-else> · 点击行或勾选框切换选中，点击表格外取消全部选择</span>
+    </p>
     <template #footer>
-      <el-button @click="visibleModel = false">完成</el-button>
+      <el-button type="primary" @click="visibleModel = false">完成</el-button>
     </template>
   </el-dialog>
 </template>
@@ -168,10 +216,10 @@ onUnmounted(() => {
   window.removeEventListener('keyup', onKeyUp)
 })
 const fileOptions = computed(() => {
-  const unique = [...new Map(props.rows.map(row => [elementRowFileKey(row), row])).values()]
-  return unique.map(row => ({
+  const unique = [...new Map(props.rows.map((row) => [elementRowFileKey(row), row])).values()]
+  return unique.map((row) => ({
     key: elementRowFileKey(row),
-    label: unique.filter(other => other.fileName === row.fileName).length > 1 ? elementRowFileKey(row) : row.fileName,
+    label: unique.filter((other) => other.fileName === row.fileName).length > 1 ? elementRowFileKey(row) : row.fileName,
   }))
 })
 const KIND_ORDER = { header: 0, footerText: 1, pageNumber: 2 }
@@ -233,23 +281,27 @@ const sortedRows = computed(() => {
     const pa = decisionSortPriority(a),
       pb = decisionSortPriority(b)
     if (pa !== pb) return pa - pb
-    return compareDetectedTextRows(a, b) || elementRowFileKey(a).localeCompare(elementRowFileKey(b)) || (a.element.pageStart || 0) - (b.element.pageStart || 0)
+    return (
+      compareDetectedTextRows(a, b) ||
+      elementRowFileKey(a).localeCompare(elementRowFileKey(b)) ||
+      (a.element.pageStart || 0) - (b.element.pageStart || 0)
+    )
   })
 })
 const fileGroups = computed(() => {
   const groups = groupElementRowsByFile(sortedRows.value)
-  return groups.map(group => ({
+  return groups.map((group) => ({
     ...group,
-    duplicateName: fileOptions.value.some(file => file.key === group.key && file.label !== group.fileName),
+    duplicateName: fileOptions.value.some((file) => file.key === group.key && file.label !== group.fileName),
   }))
 })
-const filteredRows = computed(() => fileGroups.value.flatMap(group => group.rows))
+const filteredRows = computed(() => fileGroups.value.flatMap((group) => group.rows))
 
 function isGroupSelected(group) {
-  return group.rows.every(row => selectedKeys.value.includes(row.key))
+  return group.rows.every((row) => selectedKeys.value.includes(row.key))
 }
 function isGroupPartlySelected(group) {
-  return !isGroupSelected(group) && group.rows.some(row => selectedKeys.value.includes(row.key))
+  return !isGroupSelected(group) && group.rows.some((row) => selectedKeys.value.includes(row.key))
 }
 function toggleFileGroup(group, value) {
   const selected = new Set(selectedKeys.value)
@@ -261,7 +313,7 @@ function toggleFileGroup(group, value) {
   lastClickedIndex.value = -1
 }
 function selectFileGroup(group) {
-  selectedKeys.value = group.rows.filter(row => !row.lowConfidence).map(row => row.key)
+  selectedKeys.value = group.rows.filter((row) => !row.lowConfidence).map((row) => row.key)
   lastClickedIndex.value = -1
 }
 
@@ -273,8 +325,8 @@ watch(
   },
 )
 
-watch(fileOptions, options => {
-  if (!options.some(file => file.key === fileFilter.value)) fileFilter.value = ''
+watch(fileOptions, (options) => {
+  if (!options.some((file) => file.key === fileFilter.value)) fileFilter.value = ''
 })
 
 function rowClassName({ row }) {
@@ -451,16 +503,16 @@ function decisionTagType(decision) {
 .hint-text {
   margin: 8px 0 0;
   font-size: 12px;
-  color: var(--docsy-text-muted, #999);
+  color: var(--docsy-text-muted);
 }
 :deep(.low-confidence-row) {
-  background: var(--docsy-surface-muted, #fafafa);
+  background: var(--docsy-surface-muted);
 }
 :deep(.low-confidence-row td:first-child) {
-  border-left: 3px solid var(--docsy-text-muted, #c0c4cc);
+  border-left: 3px solid var(--docsy-border-strong);
 }
 :deep(.low-confidence-row:hover) {
-  background: var(--docsy-surface-muted-hover, #f0f0f0);
+  background: var(--docsy-surface-muted-hover);
 }
 :deep(.el-table td) {
   user-select: none;
@@ -471,8 +523,8 @@ function decisionTagType(decision) {
 .shift-range-tooltip {
   position: fixed;
   z-index: 99999;
-  background: var(--docsy-primary, #409eff);
-  color: white;
+  background: var(--docsy-primary);
+  color: var(--docsy-surface-elevated);
   padding: 3px 10px;
   border-radius: var(--docsy-radius);
   font-size: 12px;

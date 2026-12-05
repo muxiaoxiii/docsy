@@ -424,6 +424,19 @@ pub fn mark_template_trashed(template_id: &str, trashed: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn delete_generation_run_in_conn(conn: &mut Connection, run_id: i64) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("DELETE FROM field_history WHERE run_id = ?1", params![run_id])?;
+    let deleted = tx.execute("DELETE FROM generation_runs WHERE id = ?1", params![run_id])?;
+    tx.commit()?;
+    Ok(deleted > 0)
+}
+
+pub fn delete_generation_run(run_id: i64) -> Result<bool> {
+    let mut conn = open_db()?;
+    delete_generation_run_in_conn(&mut conn, run_id)
+}
+
 pub fn delete_template_data(template_id: &str) -> Result<()> {
     let mut conn = open_db()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -923,6 +936,41 @@ mod tests {
         };
         assert!(serde_json::to_value(context).is_ok());
         assert_eq!(manifest.template.id, "tpl");
+    }
+
+    #[test]
+    fn delete_generation_run_removes_only_target_run_and_its_fields() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        init_db(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO generation_runs (id, template_id, template_name, template_path, output_path, generated_at, field_values, source)
+             VALUES (1, 't1', '模板A', '/t1.docsytpl', '/out1.docx', '2026-12-05T10:00:00Z', '{\"a\":\"1\"}', 'single'),
+                    (2, 't1', '模板A', '/t1.docsytpl', '/out2.docx', '2026-12-05T10:05:00Z', '{\"a\":\"2\"}', 'single')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO field_history (run_id, template_id, field_id, field_name, field_label, semantic_key, value_json, display_value, generated_at)
+             VALUES (1, 't1', 'fld_a', '原告', '原告', '当事人', '\"甲\"', '甲', '2026-12-05T10:00:00Z'),
+                    (2, 't1', 'fld_a', '原告', '原告', '当事人', '\"乙\"', '乙', '2026-12-05T10:05:00Z')",
+            [],
+        )
+        .unwrap();
+
+        assert!(delete_generation_run_in_conn(&mut conn, 1).unwrap());
+        assert!(!delete_generation_run_in_conn(&mut conn, 1).unwrap());
+
+        let remaining_runs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM generation_runs", [], |r| r.get(0))
+            .unwrap();
+        let remaining_fields: i64 = conn
+            .query_row("SELECT COUNT(*) FROM field_history", [], |r| r.get(0))
+            .unwrap();
+        let last = query_last_values(&conn, "t1").unwrap();
+
+        assert_eq!(remaining_runs, 1);
+        assert_eq!(remaining_fields, 1);
+        assert_eq!(last.get("a"), Some(&json!("2")));
     }
 
     #[test]

@@ -5,93 +5,118 @@
 }
 
 :root {
-  --docsy-canvas: #f5efe5;
-  --docsy-surface: #fbf7ef;
-  --docsy-surface-elevated: #fffdf8;
-  --docsy-surface-muted: #f0e9de;
-  --docsy-surface-hover: #f4ecdf;
-  --docsy-surface-active: #e9dfd1;
-  --docsy-surface-muted-hover: var(--docsy-surface-hover);
-  --docsy-sidebar: #2d5149;
+  --docsy-canvas: #f7f3eb;
+  --docsy-surface: #fffdf8;
+  --docsy-surface-elevated: #fffefb;
+  --docsy-surface-muted: #f1ece2;
+  --docsy-surface-hover: #eae2d5;
+  --docsy-surface-active: #e3ece7;
+  --docsy-surface-muted-hover: #e8e1d4;
+  --docsy-sidebar: #234236;
   --docsy-sidebar-hover: #e5ddd1;
   --docsy-border-subtle: #ded4c5;
-  --docsy-border-strong: #cfc1b0;
+  --docsy-border-strong: #c9bbab;
   --docsy-preview-paper: #ffffff;
-  --docsy-text-strong: #1f2e2a;
-  --docsy-text: #46534e;
-  --docsy-text-muted: #5b6862;
-  --docsy-primary: #47776c;
-  --docsy-primary-hover: #365f56;
-  --docsy-primary-soft: #dce9e4;
-  --docsy-accent: #a35430;
-  --docsy-accent-light: #dda47f;
-  --docsy-accent-soft: #f7e8dc;
+  --docsy-text-strong: #1c2b25;
+  --docsy-text: #404e48;
+  --docsy-text-muted: #5d6a64;
+  --docsy-primary: #264a3c;
+  --docsy-primary-hover: #1b382d;
+  --docsy-primary-soft: #e4ede8;
+  --docsy-accent: #b7693f;
+  --docsy-accent-hover: #9f5832;
+  --docsy-accent-light: #e5a985;
+  --docsy-accent-soft: #f6ebe3;
   --docsy-accent-subtle: var(--docsy-accent-soft);
-  --docsy-success: #4f7d5a;
-  --docsy-warning: #8a5a1f;
+  --docsy-success: #467855;
+  --docsy-warning: #8f5e20;
   --docsy-danger: #b5524b;
+  --docsy-font-sans:
+    'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+  --docsy-font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
   --docsy-shadow: 0 18px 50px rgba(48, 41, 32, 0.1);
   --docsy-shadow-panel: 0 8px 24px rgba(48, 41, 32, 0.045);
   --docsy-shadow-soft: 0 4px 14px rgba(48, 41, 32, 0.032);
   --docsy-radius: 8px;
   --docsy-radius-sm: var(--docsy-radius);
   --docsy-panel-radius: var(--docsy-radius);
-  --docsy-focus-ring: rgba(71, 119, 108, 0.42);
+  --docsy-focus-ring: rgba(38, 74, 60, 0.36);
 
   /* Soft semantic colours for backgrounds and borders */
-  --docsy-danger-soft: #fcebeb;
-  --docsy-danger-border: #f5c6c6;
-  --docsy-success-soft: #eaf3de;
-  --docsy-info: #3b82f6;
-  --docsy-info-soft: #eef4ff;
+  --docsy-danger-soft: #fceceb;
+  --docsy-danger-border: #efc5c3;
+  --docsy-success-soft: #eaf2e4;
+  --docsy-info: #3d6b66;
+  --docsy-info-soft: #e6efed;
+
+  /* Shared conflict & match indicator palette */
+  --docsy-conflict-yellow-fg: #87551c;
+  --docsy-conflict-yellow-bg: #fcf2df;
+  --docsy-conflict-yellow-border: rgba(183, 121, 52, 0.45);
+  --docsy-conflict-green-fg: #345c40;
+  --docsy-conflict-green-bg: #edf4ea;
+  --docsy-conflict-green-border: rgba(70, 120, 85, 0.42);
+  --docsy-conflict-red-fg: #943b35;
+  --docsy-conflict-red-bg: #fceceb;
+  --docsy-conflict-red-border: rgba(181, 82, 75, 0.44);
+  --docsy-conflict-blue-fg: #2c5752;
+  --docsy-conflict-blue-bg: #e8f0ee;
+  --docsy-conflict-blue-border: rgba(61, 107, 102, 0.42);
 
   /* Token colours for FilenameTokenInput / TemplateBuildTab */
-  --docsy-token-green: #d1fae5;
-  --docsy-token-green-text: #065f46;
-  --docsy-token-green-border: #a7f3d0;
-  --docsy-token-amber: #fef3c7;
-  --docsy-token-amber-text: #92400e;
-  --docsy-token-amber-border: #fde68a;
-  --docsy-token-purple: #ede9fe;
-  --docsy-token-purple-text: #5b21b6;
-  --docsy-token-purple-border: #ddd6fe;
-  --docsy-token-blue: #dbeafe;
-  --docsy-token-blue-text: #1e40af;
-  --docsy-token-pink: #fce7f3;
-  --docsy-token-pink-text: #9d174d;
+  --docsy-token-green: #e3efe6;
+  --docsy-token-green-text: #255138;
+  --docsy-token-green-border: #bdd6c5;
+  --docsy-token-amber: #fbf0da;
+  --docsy-token-amber-text: #7e4b16;
+  --docsy-token-amber-border: #ead3a6;
+  --docsy-token-purple: #efe9f2;
+  --docsy-token-purple-text: #5f456c;
+  --docsy-token-purple-border: #d8cbe0;
+  --docsy-token-blue: #e4eeec;
+  --docsy-token-blue-text: #29504b;
+  --docsy-token-pink: #f8e8e6;
+  --docsy-token-pink-text: #8b3c3b;
 
   /* Preview colours for TemplateBuildTab */
-  --docsy-preview-date: #f3e8ff;
-  --docsy-preview-date-text: #6b2fa0;
-  --docsy-preview-select: #e6fffb;
-  --docsy-preview-select-text: #0f766e;
-  --docsy-preview-party: #f0f9eb;
-  --docsy-preview-party-text: #2f6f1f;
-  --docsy-preview-reference: #edf2ff;
-  --docsy-preview-reference-text: #364fc7;
-  --docsy-preview-checkbox: #fff7e6;
-  --docsy-preview-checkbox-text: #9a5b13;
-  --docsy-preview-radio: #fff1f0;
-  --docsy-preview-radio-text: #b42318;
-  --docsy-preview-checkbox-group: #eef2ff;
-  --docsy-preview-checkbox-group-text: #4338ca;
-  --docsy-preview-prefix: #fdf6ec;
-  --docsy-preview-prefix-text: #9a5b13;
-  --docsy-preview-suffix: #f6f6f6;
-  --docsy-preview-delete: #fef0f0;
-  --docsy-preview-delete-text: #c45656;
+  --docsy-preview-date: #f1eaf4;
+  --docsy-preview-date-text: #654574;
+  --docsy-preview-select: #e4efec;
+  --docsy-preview-select-text: #275851;
+  --docsy-preview-party: #e8f1e6;
+  --docsy-preview-party-text: #2f613b;
+  --docsy-preview-reference: #e8eeec;
+  --docsy-preview-reference-text: #2d554d;
+  --docsy-preview-checkbox: #fbf1df;
+  --docsy-preview-checkbox-text: #855219;
+  --docsy-preview-radio: #fbeceb;
+  --docsy-preview-radio-text: #9c3b36;
+  --docsy-preview-checkbox-group: #eaeef0;
+  --docsy-preview-checkbox-group-text: #3a525e;
+  --docsy-preview-prefix: #f9f0e2;
+  --docsy-preview-prefix-text: #87551c;
+  --docsy-preview-suffix: #f1ece2;
+  --docsy-preview-delete: #fceceb;
+  --docsy-preview-delete-text: #a9443e;
 
   --el-color-primary: var(--docsy-primary);
   --el-color-white: var(--docsy-surface-elevated);
-  --el-color-primary-light-3: #6d928a;
-  --el-color-primary-light-5: #94afa9;
-  --el-color-primary-light-7: #bdcfca;
-  --el-color-primary-light-8: #d4e1dd;
+  --el-color-primary-light-3: color-mix(in srgb, var(--docsy-primary) 70%, #ffffff);
+  --el-color-primary-light-5: color-mix(in srgb, var(--docsy-primary) 50%, #ffffff);
+  --el-color-primary-light-7: color-mix(in srgb, var(--docsy-primary) 30%, #ffffff);
+  --el-color-primary-light-8: color-mix(in srgb, var(--docsy-primary) 20%, #ffffff);
   --el-color-primary-light-9: var(--docsy-primary-soft);
   --el-color-primary-dark-2: var(--docsy-primary-hover);
   --el-color-success: var(--docsy-success);
   --el-color-warning: var(--docsy-warning);
   --el-color-danger: var(--docsy-danger);
+  --el-color-info: #5d645c;
+  --el-color-info-light-3: color-mix(in srgb, #5d645c 70%, #ffffff);
+  --el-color-info-light-5: color-mix(in srgb, #5d645c 50%, #ffffff);
+  --el-color-info-light-7: color-mix(in srgb, #5d645c 30%, #ffffff);
+  --el-color-info-light-8: color-mix(in srgb, #5d645c 20%, #ffffff);
+  --el-color-info-light-9: var(--docsy-surface-muted);
+  --el-color-info-dark-2: #434942;
   --el-color-success-light-3: color-mix(in srgb, var(--docsy-success) 70%, var(--docsy-surface-elevated));
   --el-color-success-light-5: color-mix(in srgb, var(--docsy-success) 50%, var(--docsy-surface-elevated));
   --el-color-success-light-7: color-mix(in srgb, var(--docsy-success) 30%, var(--docsy-surface-elevated));
@@ -137,7 +162,7 @@ body,
 #app {
   height: 100%;
   overflow: hidden;
-  font-family: -apple-system, 'SF Pro Text', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-family: var(--docsy-font-sans);
   color: var(--docsy-text-strong);
   background: var(--docsy-canvas);
 }
@@ -187,8 +212,34 @@ select {
   font-weight: 500;
 }
 
-:where(.workspace-toolbar, .workspace-actions, .workspace-header-actions, .section-actions, .plan-actions, .block-actions, .toolbar) > .el-button + .el-button {
+:where(
+    .workspace-toolbar,
+    .workspace-actions,
+    .workspace-header-actions,
+    .section-actions,
+    .plan-actions,
+    .block-actions,
+    .toolbar,
+    .el-dialog__footer
+  )
+  > :where(.el-button + .el-button) {
   margin-left: 0;
+}
+
+.el-dialog__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.el-dialog__footer .el-button + .el-button {
+  margin-left: 0;
+}
+
+.el-button-group > .el-button + .el-button {
+  margin-left: -1px;
 }
 
 .el-switch {
@@ -316,7 +367,7 @@ select {
   margin-right: 0;
   padding: 18px 10px;
   border-right: 1px solid var(--docsy-border-subtle);
-  background: #eee6da;
+  background: rgba(241, 236, 226, 0.92);
 }
 
 .el-tabs--left > .el-tabs__header .el-tabs__nav-wrap::after {
@@ -354,24 +405,7 @@ select {
   min-width: 0;
 }
 
-/* ===== UI-1: Button active feedback (emil-design-eng) ===== */
-.el-button {
-  transition:
-    transform 120ms var(--ease-out),
-    background-color 0.15s,
-    border-color 0.15s,
-    color 0.15s;
-}
-
-.el-button:not(.is-disabled):active {
-  transform: scale(0.97);
-}
-
 /* ===== UI-2: Material — backdrop-filter (macOS only, zero cost on Windows) ===== */
-.el-tabs--left > .el-tabs__header.is-left {
-  background: rgba(241, 232, 220, 0.92);
-}
-
 [data-os='macos'] .el-tabs--left > .el-tabs__header.is-left {
   background: rgba(241, 232, 220, 0.7);
   backdrop-filter: blur(20px) saturate(180%);
@@ -412,19 +446,7 @@ select {
   transition-timing-function: var(--ease-out);
 }
 
-/* ===== UI-5: Global prefers-reduced-motion ===== */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-
-/* ===== UI-6: Touch device hover protection ===== */
+/* ===== UI-5: Touch device hover protection ===== */
 @media (hover: hover) and (pointer: fine) {
   .el-tabs--left > .el-tabs__header .el-tabs__item.is-left:hover {
     background: var(--docsy-sidebar-hover);

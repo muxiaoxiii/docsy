@@ -4,9 +4,14 @@ import { buildOutputPlan, migratePaddlerPreferences } from './outputPlan.js'
 describe('output plan and preference migration', () => {
   it('groups interleaved directories in first-seen order', () => {
     const paths = ['/A/1.png', '/B/1.png', '/A/2.png', '/B/2.png']
-    const plan = buildOutputPlan(paths.map(path => ({ path })), 2, 'per_folder')
-    expect(plan.map(f => f.pages.map(p => p.images.map(i => i.path)))).toEqual([
-      [['/A/1.png', '/A/2.png']], [['/B/1.png', '/B/2.png']],
+    const plan = buildOutputPlan(
+      paths.map((path) => ({ path })),
+      2,
+      'per_folder',
+    )
+    expect(plan.map((f) => f.pages.map((p) => p.images.map((i) => i.path)))).toEqual([
+      [['/A/1.png', '/A/2.png']],
+      [['/B/1.png', '/B/2.png']],
     ])
     expect(plan[1].pages[0].pageIndex).toBe(1)
   })

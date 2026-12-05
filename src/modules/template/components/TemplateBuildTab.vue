@@ -6,7 +6,9 @@
           <h3>导入标黄 Word</h3>
           <p>在 Word 里把可替换文字或勾选符号标黄，再导入确认字段。</p>
         </div>
-        <el-button v-if="sourceDocx" type="primary" plain :disabled="saving" :loading="scanning" @click="$emit('select-source-docx')">选择 Word</el-button>
+        <el-button v-if="sourceDocx" :disabled="saving" :loading="scanning" @click="$emit('select-source-docx')"
+          >选择 Word</el-button
+        >
       </div>
 
       <el-descriptions v-if="sourceDocx" :column="2" size="small" border>
@@ -92,8 +94,7 @@
                   <span>{{ item.description }}</span>
                   <div v-if="item.subTypes" class="type-help-sub">
                     <div v-for="sub in item.subTypes" :key="sub.value" class="type-help-sub-item">
-                      <strong>{{ sub.label }}</strong
-                      >：{{ sub.description }}
+                      <strong>{{ sub.label }}</strong>：{{ sub.description }}
                     </div>
                   </div>
                 </div>
@@ -129,34 +130,39 @@
           <span>{{ requiredBuildFieldCount }} 个必填 · {{ specialFieldCount }} 个特殊类型</span>
         </div>
         <div class="template-build-actions action-row">
-<div class="control-cluster" role="group" aria-label="全文与模板预览">
-<el-button-group>
-<el-button :disabled="!documentText" @click="$emit('update:showDocumentText', !showDocumentText)">
-            {{ showDocumentText ? '收起全文' : '查看全文' }}
-          </el-button><el-button :disabled="!documentText" @click="$emit('update:showTemplatePreview', !showTemplatePreview)">
-            {{ showTemplatePreview ? '收起预览' : '模板预览' }}
-          </el-button>
-</el-button-group>
-</div><div class="control-cluster" role="group" aria-label="编辑历史">
-<el-button :disabled="!undoStack.length" @click="$emit('undo-last-action')">撤销</el-button>
-</div><div class="control-cluster" role="group" aria-label="保存模板">
-<el-button
-            v-if="editingLibraryTemplatePath"
-            :disabled="!fieldRows.length"
-            type="warning"
-            :loading="saving"
-            @click="$emit('save-template', true)"
-          >
-            覆盖保存
-          </el-button><el-button
-            :disabled="!fieldRows.length"
-            :type="editingLibraryTemplatePath ? 'primary' : 'success'"
-            :loading="saving"
-            @click="$emit('save-template', false)"
-          >
-            {{ editingLibraryTemplatePath ? '另存为' : '保存模板' }}
-          </el-button>
-</div>
+          <div class="control-cluster" role="group" aria-label="全文与模板预览">
+            <el-button-group>
+              <el-button :disabled="!documentText" @click="$emit('update:showDocumentText', !showDocumentText)">
+                {{ showDocumentText ? '收起全文' : '查看全文' }} </el-button><el-button
+                :disabled="!documentText"
+                @click="$emit('update:showTemplatePreview', !showTemplatePreview)"
+              >
+                {{ showTemplatePreview ? '收起预览' : '模板预览' }}
+              </el-button>
+            </el-button-group>
+          </div>
+          <div class="control-cluster" role="group" aria-label="编辑历史">
+            <el-button :disabled="!undoStack.length" @click="$emit('undo-last-action')">撤销</el-button>
+          </div>
+          <div class="control-cluster" role="group" aria-label="保存模板">
+            <el-button
+              v-if="editingLibraryTemplatePath"
+              :disabled="!fieldRows.length"
+              type="primary"
+              :loading="saving"
+              @click="$emit('save-template', true)"
+            >
+              覆盖保存
+            </el-button>
+            <el-button
+              :disabled="!fieldRows.length"
+              :type="editingLibraryTemplatePath ? undefined : 'primary'"
+              :loading="saving"
+              @click="$emit('save-template', false)"
+            >
+              {{ editingLibraryTemplatePath ? '另存为' : '保存模板' }}
+            </el-button>
+          </div>
         </div>
       </div>
 
@@ -819,8 +825,7 @@ const typeGroupOptions = FIELD_TYPE_GROUPS
 
 function onTypeGroupChange(row, group) {
   const actual = typeActualOf(group, null)
-  row.type = actual
-  emit('row-type-change', row)
+  emit('row-type-change', row, actual)
 }
 
 const checkboxLikeCount = computed(() => props.marks.filter((mark) => mark.checkboxLike).length)
@@ -981,8 +986,9 @@ defineExpose({ fieldTableRef, sourcePreviewRef, documentPreviewRef })
 
 .panel-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
 }
 
 .help-button {
@@ -1564,7 +1570,7 @@ p {
 }
 
 .grouped-field-row-3 td {
-  background: #fff8ed;
+  background: var(--docsy-warning-soft);
 }
 
 .grouped-field-row-3 td:first-child {
@@ -1572,7 +1578,7 @@ p {
 }
 
 .grouped-field-row-4 td {
-  background: #fff2f2;
+  background: var(--docsy-danger-soft);
 }
 
 .grouped-field-row-4 td:first-child {
@@ -1580,7 +1586,7 @@ p {
 }
 
 .grouped-field-row-5 td {
-  background: #f0fbff;
+  background: var(--docsy-token-teal, #ebf3f0);
 }
 
 .grouped-field-row-5 td:first-child {
@@ -1660,11 +1666,15 @@ p {
     max-width: none;
   }
 }
-</style>
 
-<style scoped>
-.template-build-actions { gap: 8px 16px; justify-content: flex-end; }
+.template-build-actions {
+  gap: 8px 16px;
+  justify-content: flex-end;
+}
+
 .selection-tools :deep(.el-button + .el-button),
 .panel-actions :deep(.el-button + .el-button),
-.reference-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.reference-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 </style>

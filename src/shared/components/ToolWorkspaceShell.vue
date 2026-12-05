@@ -76,15 +76,10 @@ defineProps({
 .workspace-heading h2 {
   margin: 0;
   color: var(--docsy-text-strong);
-  font-family:
-    ui-rounded,
-    'SF Pro Rounded',
-    -apple-system,
-    'PingFang SC',
-    sans-serif;
+  font-family: var(--docsy-font-sans);
   font-size: 20px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
   line-height: 1.35;
 }
 
@@ -195,7 +190,12 @@ defineProps({
 <style scoped>
 .workspace-toolbar :deep(.el-button + .el-button),
 .workspace-header-actions :deep(.el-button + .el-button),
-.workspace-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.workspace-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 .workspace-toolbar :deep(.el-button-group .el-button + .el-button),
-.workspace-actions :deep(.el-button-group .el-button + .el-button) { margin-left: -1px; }
+.workspace-header-actions :deep(.el-button-group .el-button + .el-button),
+.workspace-actions :deep(.el-button-group .el-button + .el-button) {
+  margin-left: -1px;
+}
 </style>

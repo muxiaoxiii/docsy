@@ -5,7 +5,8 @@ import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { fileName, parentDir, stripExtension } from '../../../core/filePath.js'
-import { openPath, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
+import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { ensureExtension } from './fieldRowUtils.js'
 
 export function useBatchFill(
@@ -17,6 +18,7 @@ export function useBatchFill(
   loadTemplateHistoryRuns,
 ) {
   const batchProcessing = ref(false)
+  const batchSaving = ref(false)
   const batchSaveVisible = ref(false)
   const batchSaveRows = ref([])
   const batchSaveSelected = ref([])
@@ -56,10 +58,7 @@ export function useBatchFill(
     }
     ElMessage.success('字段表已导出')
     ElMessage.info('第 2 行是填写说明，第 3 行是表头；若有历史，第 4 行是不会生成文件的示例。多项可按记录编号纵向续行')
-    const openResult = await openPath(result.data)
-    if (!openResult.ok) {
-      ElMessage.warning('字段表已导出但无法自动打开，请到保存目录查看')
-    }
+    await openPathWithFeedback(result.data, '字段表已导出但无法自动打开，请到保存目录查看')
   }
 
   async function importAndBatchRender() {
@@ -69,13 +68,13 @@ export function useBatchFill(
     const itemSeparator = itemSeparatorSetting.value || '、'
     batchProcessing.value = true
     try {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }],
-    })
-    if (!selected) return
+      const selected = await open({
+        multiple: false,
+        filters: [{ name: 'Excel 文件', extensions: ['xlsx'] }],
+      })
+      if (!selected) return
 
-    const xlsxPath = selected
+      const xlsxPath = selected
 
       const validation = await tauriCallSafe('validate_batch_import', {
         templatePath: sourceTemplatePath,
@@ -135,10 +134,7 @@ export function useBatchFill(
   async function openBatchOutputDir() {
     const outputDir = batchCompleteResult.value.outputDir
     if (!outputDir) return
-    const openResult = await openPath(outputDir)
-    if (!openResult.ok) {
-      ElMessage.warning('无法打开输出目录，请手动查看')
-    }
+    await openPathWithFeedback(outputDir, '无法打开输出目录，请手动查看')
   }
 
   function openBatchSaveFromCompletion() {
@@ -200,24 +196,30 @@ export function useBatchFill(
   }
 
   async function submitBatchSave() {
+    if (batchSaving.value) return
     const rows = batchSaveRows.value.filter((row) => batchSaveSelected.value.includes(row.key))
     if (!rows.length) {
       ElMessage.warning('请至少选择一行')
       return
     }
-    const payload = rows.map((row) => ({
-      templatePath: batchSaveTemplatePath.value,
-      outputPath: row.outputPath,
-      values: row.values,
-    }))
-    const result = await tauriCallSafe('save_batch_history_rows', { rows: payload })
-    if (result.ok) {
-      ElMessage.success(`已保存 ${result.data} 行填写记录到模板历史`)
-      batchSaveVisible.value = false
-      batchCompleteDataSaved.value = true
-      if (loadTemplateHistoryRuns) loadTemplateHistoryRuns()
-    } else {
-      ElMessage.error(userFacingError(result.error, '保存填写记录失败'))
+    batchSaving.value = true
+    try {
+      const payload = rows.map((row) => ({
+        templatePath: batchSaveTemplatePath.value,
+        outputPath: row.outputPath,
+        values: row.values,
+      }))
+      const result = await tauriCallSafe('save_batch_history_rows', { rows: payload })
+      if (result.ok) {
+        ElMessage.success(`已保存 ${result.data} 行填写记录到模板历史`)
+        batchSaveVisible.value = false
+        batchCompleteDataSaved.value = true
+        if (loadTemplateHistoryRuns) loadTemplateHistoryRuns()
+      } else {
+        ElMessage.error(userFacingError(result.error, '保存填写记录失败'))
+      }
+    } finally {
+      batchSaving.value = false
     }
   }
 
@@ -300,6 +302,7 @@ export function useBatchFill(
 
   return {
     batchProcessing,
+    batchSaving,
     batchSaveVisible,
     batchSaveRows,
     batchSaveSelected,

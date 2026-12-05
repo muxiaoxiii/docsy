@@ -24,17 +24,28 @@
           <el-radio-button value="extract">按分隔符截取</el-radio-button>
         </el-radio-group>
         <template v-if="batch.mode === 'extract'">
-          <el-select v-model="batch.source" aria-label="批量整理来源" class="batch-source">
+          <el-select v-model="batch.source" size="small" aria-label="批量整理来源" class="batch-source">
             <el-option label="当前页眉" value="header" />
             <el-option label="文件名" value="filename" />
           </el-select>
           <label
             >分隔符
-            <el-input v-model="batch.separator" aria-label="分隔符" placeholder="例如 -" class="batch-separator"
+            <el-input
+              v-model="batch.separator"
+              size="small"
+              aria-label="分隔符"
+              placeholder="例如 -"
+              class="batch-separator"
           /></label>
           <label
             >第
-            <SplitRangeBoundaryInput :value="batch.start" :max="99" label="起始片段" @commit="batch.start = $event" />
+            <SplitRangeBoundaryInput
+              :value="batch.start"
+              size="small"
+              :max="99"
+              label="起始片段"
+              @commit="batch.start = $event"
+            />
             段</label
           >
           <label
@@ -42,23 +53,24 @@
             <SplitRangeBoundaryInput
               v-if="!batch.throughEnd"
               :value="batch.end"
+              size="small"
               :max="99"
               label="结束片段"
               @commit="batch.end = $event"
             /><span v-else>最后</span> 段</label
           >
-          <el-checkbox v-model="batch.throughEnd">取到末尾</el-checkbox>
-          <el-checkbox v-model="batch.removeOrder">去掉开头排序号（如 9.）</el-checkbox>
+          <el-checkbox v-model="batch.throughEnd" size="small">取到末尾</el-checkbox>
+          <el-checkbox v-model="batch.removeOrder" size="small">去掉开头排序号（如 9.）</el-checkbox>
         </template>
       </div>
       <div class="batch-line">
-        <label>查找 <el-input v-model="batch.find" aria-label="查找文字" placeholder="要替换的文字" /></label>
-        <label>替换为 <el-input v-model="batch.replace" aria-label="替换文字" placeholder="留空则删除" /></label>
-        <el-button
-          size="small"
-          @click="useComparisonNames"
-          >证据文件 → 对比文件</el-button
-        >
+        <label
+          >查找 <el-input v-model="batch.find" size="small" aria-label="查找文字" placeholder="要替换的文字"
+        /></label>
+        <label
+          >替换为 <el-input v-model="batch.replace" size="small" aria-label="替换文字" placeholder="留空则删除"
+        /></label>
+        <el-button size="small" @click="useComparisonNames">证据文件 → 对比文件</el-button>
         <el-button
           type="primary"
           size="small"
@@ -108,13 +120,13 @@
             <span>选择文件名中的文字，选中内容将替换当前页眉</span>
             <el-tooltip content="切换拆分方式会清空选择，已编辑的页眉保持不变。" placement="top">
               <el-radio-group
-              :model-value="row.granularity"
-              size="small"
-              :aria-label="`${row.name} 的拆分方式`"
-              @update:model-value="setGranularity(row, $event)"
-            >
-              <el-radio-button value="word">按词</el-radio-button
-              ><el-radio-button value="character">逐字</el-radio-button>
+                :model-value="row.granularity"
+                size="small"
+                :aria-label="`${row.name} 的拆分方式`"
+                @update:model-value="setGranularity(row, $event)"
+              >
+                <el-radio-button value="word">按词</el-radio-button
+                ><el-radio-button value="character">逐字</el-radio-button>
               </el-radio-group>
             </el-tooltip>
             <el-button size="small" text @click="selectAll(row)">全选</el-button>
@@ -469,7 +481,8 @@ defineExpose({ open })
   min-width: 0;
 }
 .header-editor-input :deep(.el-button + .el-button),
-.token-toolbar :deep(.el-button + .el-button) {
+.token-toolbar :deep(.el-button + .el-button),
+.batch-line :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 .token-picker {

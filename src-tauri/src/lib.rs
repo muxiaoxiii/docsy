@@ -48,20 +48,29 @@ impl SubprocessRegistry {
         }
     }
 
-    /// Kill a subprocess by operation ID. Returns true if the process was found and killed.
+    /// Kill subprocess(es) matching an operation ID (exact or `"{operation_id}:{pid}"`).
+    /// Returns true if at least one process was found and killed.
     pub fn cancel(&self, operation_id: &str) -> bool {
-        let pid = {
+        let prefix = format!("{operation_id}:");
+        let pids: Vec<u32> = {
             if let Ok(mut map) = self.pids.lock() {
-                map.remove(operation_id)
+                let keys: Vec<String> = map
+                    .keys()
+                    .filter(|k| *k == operation_id || k.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                keys.into_iter().filter_map(|k| map.remove(&k)).collect()
             } else {
                 return false;
             }
         };
-        if let Some(pid) = pid {
-            kill_pid(pid);
-            return true;
+        if pids.is_empty() {
+            return false;
         }
-        false
+        for pid in pids {
+            kill_pid(pid);
+        }
+        true
     }
 
 
@@ -345,6 +354,30 @@ mod close_request_tests {
         assert_eq!(output.stdout, b"7");
         assert_eq!(output.stderr, b"diagnostic");
         assert!(!registry.has_active());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cancel_matches_pid_suffixed_registrations() {
+        let registry = Arc::new(SubprocessRegistry::new());
+        let worker_registry = Arc::clone(&registry);
+        let handle = std::thread::spawn(move || {
+            let mut command = std::process::Command::new("sh");
+            command.args(["-c", "sleep 5"]);
+            worker_registry.spawn_and_wait("test_op", command)
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !registry.has_active() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(registry.has_active());
+        assert!(!registry.cancel("test"));
+        assert!(registry.cancel("test_op"));
+        assert!(!registry.has_active());
+
+        let result = handle.join().unwrap().unwrap();
+        assert!(!result.status.success());
     }
 }
 

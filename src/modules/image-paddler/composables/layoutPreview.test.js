@@ -404,8 +404,6 @@ describe('image layout preview', () => {
   })
 })
 
-
-
 it('smart-width placement matches fixed_width export geometry within 0.05mm', () => {
   // Same numbers as production layout-aware recommendation + detectPageConflicts.
   const images = [
@@ -442,8 +440,14 @@ it('marks both the encroaching portrait and the landscape whose caption is cover
       { path: 'landscape.png', width: 1920, height: 1080, captionHeightMm: 5 },
       { path: 'portrait.png', width: 1080, height: 1920, captionHeightMm: 5 },
     ],
-    grid: { rows: 2, cols: 1 }, cellWidth: 186, imageCellHeight: 129,
-    fixedWidthMm: 160, pageScale: 0.8, captionPosition: 'below', captionReserveMm: 7.5, captionGapMm: 2,
+    grid: { rows: 2, cols: 1 },
+    cellWidth: 186,
+    imageCellHeight: 129,
+    fixedWidthMm: 160,
+    pageScale: 0.8,
+    captionPosition: 'below',
+    captionReserveMm: 7.5,
+    captionGapMm: 2,
   })
   expect(report.items[0].captionOverlap).toBe(true)
   expect(report.items[1].captionOverlap).toBe(true)

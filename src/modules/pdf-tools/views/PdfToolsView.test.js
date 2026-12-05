@@ -1,17 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('vue', async importOriginal => ({
-  ...(await importOriginal()), onMounted: vi.fn(), onBeforeUnmount: vi.fn(),
+vi.mock('vue', async (importOriginal) => ({
+  ...(await importOriginal()),
+  onMounted: vi.fn(),
+  onBeforeUnmount: vi.fn(),
+  onActivated: vi.fn(),
+  onDeactivated: vi.fn(),
   useSSRContext: () => ({ modules: new Set() }),
 }))
 vi.mock('../../../core/composables/useWindowFileDrop.js', () => ({ useWindowFileDrop: vi.fn() }))
-vi.mock('../../../core/composables/useWorkspacePreferences.js', () => ({ useWorkspacePreferences: () => ({ start: vi.fn(), stop: vi.fn() }) }))
-vi.mock('../../../core/tauriBridge.js', () => ({
-  tauriCallSafe: vi.fn(), getPdfPageCount: vi.fn(), openPath: vi.fn(), userFacingError: error => String(error),
+vi.mock('../../../core/composables/useWorkspacePreferences.js', () => ({
+  useWorkspacePreferences: vi.fn(() => ({ start: vi.fn(), stop: vi.fn() })),
 }))
-vi.mock('element-plus', () => ({ ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() }, ElNotification: vi.fn() }))
+vi.mock('../../../core/tauriBridge.js', () => ({
+  tauriCallSafe: vi.fn(),
+  getPdfPageCount: vi.fn(),
+  openPath: vi.fn(),
+  userFacingError: (error) => String(error),
+}))
+vi.mock('element-plus', () => ({
+  ElMessage: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
+  ElNotification: vi.fn(),
+}))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }))
 import { open } from '@tauri-apps/plugin-dialog'
+import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
 import { getPdfPageCount, tauriCallSafe } from '../../../core/tauriBridge.js'
 import PdfToolsView from './PdfToolsView.vue'
 
@@ -20,12 +33,18 @@ describe('接收新文件保留已有工作', () => {
   it('clearing the split list invalidates a pending file read and resets its results', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     let finish
-    getPdfPageCount.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    getPdfPageCount.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
     const pending = state.loadSplitFile('/slow.pdf')
     state.splitRanges.value = [{ name: 'old', pageStart: 1, pageEnd: 5 }]
     state.splitResultPaths.value = ['/old-output.pdf']
     state.clearSplitFile()
-    finish({ ok: true, data: 10 }); await pending
+    finish({ ok: true, data: 10 })
+    await pending
     expect(state.splitFile.value).toBe('')
     expect(state.splitRanges.value).toEqual([])
     expect(state.splitResultPaths.value).toEqual([])
@@ -48,13 +67,53 @@ describe('接收新文件保留已有工作', () => {
   it('慢请求不能覆盖后来选择的文件', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     let finish
-    getPdfPageCount.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    getPdfPageCount
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
       .mockResolvedValueOnce({ ok: true, data: 8 })
     const first = state.loadExtractFile('/slow.pdf')
     await state.loadExtractFile('/new.pdf')
-    finish({ ok: true, data: 10 }); await first
+    finish({ ok: true, data: 10 })
+    await first
     expect(state.extractFile.value).toBe('/new.pdf')
     expect(state.extractTotalPages.value).toBe(8)
+  })
+
+  it('清空提取源文件会取消未完成的页数读取并复位状态', async () => {
+    const state = PdfToolsView.setup({}, { expose: vi.fn() })
+    let finish
+    getPdfPageCount.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const pending = state.loadExtractFile('/slow.pdf')
+    state.extractPageText.value = '1-3'
+    state.extractResultPath.value = '/old_extract.pdf'
+    state.clearExtractFile()
+    finish({ ok: true, data: 12 })
+    expect(await pending).toBe(false)
+    expect(state.extractFile.value).toBe('')
+    expect(state.extractTotalPages.value).toBe(0)
+    expect(state.extractPageText.value).toBe('')
+    expect(state.extractResultPath.value).toBe('')
+  })
+
+  it('恢复工作区偏好时优先保留显式路由标签页，不被旧偏好覆盖', () => {
+    const state = PdfToolsView.setup({}, { expose: vi.fn() })
+    expect(useWorkspacePreferences).toHaveBeenCalledWith(
+      'pdf-tools.workspace',
+      expect.any(Object),
+      expect.objectContaining({ migrate: state.migratePdfToolsPreference }),
+    )
+    expect(state.migratePdfToolsPreference({ activeTab: 'unlock' }, 'split').activeTab).toBe('split')
+    expect(state.migratePdfToolsPreference({ activeTab: 'compress' }, undefined).activeTab).toBe('compress')
+    expect(state.migratePdfToolsPreference({ activeTab: 'nonexistent' }, undefined).activeTab).toBe('unlock')
   })
 })
 
@@ -65,7 +124,10 @@ describe('PDF 防复制界面链路', () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     state.antiOcrFiles.value = [{ path: '/a.pdf', name: 'a.pdf', hasAntiOcr: null }]
     expect(state.antiOcrReadyCount.value).toBe(0)
-    tauriCallSafe.mockResolvedValue({ ok: true, data: { has_protection: true, has_backup: true, total_fonts: 4, protected_fonts: 2 } })
+    tauriCallSafe.mockResolvedValue({
+      ok: true,
+      data: { has_protection: true, has_backup: true, total_fonts: 4, protected_fonts: 2 },
+    })
     await state.inspectAntiOcrFiles(['/a.pdf'])
     expect(state.antiOcrProtectedCount.value).toBe(1)
     expect(state.antiOcrFiles.value[0].statusText).toContain('2/4 个字体')
@@ -74,11 +136,20 @@ describe('PDF 防复制界面链路', () => {
   it('移除操作使用刚生成的副本，不再错误地处理原件', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     state.antiOcrFiles.value = [{ path: '/a.pdf', name: 'a.pdf', hasAntiOcr: false }]
-    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { output_path: '/a_anti_copy-2.pdf', detection: { has_protection: true, has_backup: true } } })
+    tauriCallSafe.mockResolvedValueOnce({
+      ok: true,
+      data: { output_path: '/a_anti_copy-2.pdf', detection: { has_protection: true, has_backup: true } },
+    })
     await state.batchAntiOcrApply()
-    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { output_path: '/a_restored.pdf', detection: { has_protection: false, has_backup: false } } })
+    tauriCallSafe.mockResolvedValueOnce({
+      ok: true,
+      data: { output_path: '/a_restored.pdf', detection: { has_protection: false, has_backup: false } },
+    })
     await state.batchAntiOcrRemove()
-    expect(tauriCallSafe).toHaveBeenLastCalledWith('remove_anti_copy', { input: '/a_anti_copy-2.pdf', output: '/a_restored.pdf' })
+    expect(tauriCallSafe).toHaveBeenLastCalledWith('remove_anti_copy', {
+      input: '/a_anti_copy-2.pdf',
+      output: '/a_restored.pdf',
+    })
     expect(state.antiOcrFiles.value[0].path).toBe('/a.pdf')
     expect(state.antiOcrFiles.value[0].outputPath).toBe('/a_restored.pdf')
     expect(state.antiOcrProtectedCount.value).toBe(0)
@@ -114,7 +185,10 @@ describe('PDF 队列的统一执行方式', () => {
     expect(tauriCallSafe).not.toHaveBeenCalled()
     state.compressImageReencode.value = true
     state.compressLevel.value = 2
-    tauriCallSafe.mockResolvedValue({ ok: true, data: { output_path: '/a_small.pdf', input_size: 100, output_size: 70 } })
+    tauriCallSafe.mockResolvedValue({
+      ok: true,
+      data: { output_path: '/a_small.pdf', input_size: 100, output_size: 70 },
+    })
     await state.runCompressQueue()
     expect(tauriCallSafe).toHaveBeenCalledWith('compress_pdf', { input: '/a.pdf', outputDir: null, level: 2 })
     state.compressLevel.value = 3
@@ -129,19 +203,25 @@ describe('PDF 队列的统一执行方式', () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     state.loadCompressFiles(['/a.pdf', '/b.pdf'])
     let resolve
-    tauriCallSafe.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    tauriCallSafe
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolve = r
+          }),
+      )
       .mockResolvedValue({ ok: true, data: { output_path: '/b_small.pdf' } })
     const running = state.runCompressQueue()
     state.clearCompressFiles()
     state.removeCompressFile(1)
     state.loadCompressFiles(['/c.pdf'])
-    expect(state.compressFiles.value.map(f => f.path)).toEqual(['/a.pdf', '/b.pdf'])
+    expect(state.compressFiles.value.map((f) => f.path)).toEqual(['/a.pdf', '/b.pdf'])
     resolve({ ok: false, error: '读取失败' })
     await running
     expect(state.compressFiles.value[0].status).toBe('failed')
     tauriCallSafe.mockResolvedValue({ ok: true, data: { output_path: '/a_small.pdf' } })
     await state.runCompressQueue()
-    expect(state.compressFiles.value.map(f => f.status)).toEqual(['done', 'done'])
+    expect(state.compressFiles.value.map((f) => f.status)).toEqual(['done', 'done'])
     expect(tauriCallSafe.mock.calls.filter(([cmd]) => cmd === 'compress_pdf')).toHaveLength(3)
   })
 })
@@ -153,7 +233,7 @@ describe('PDF 合并支持 DOCX 与 DOC 文档', () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     state.addMergeFiles(['/docs/a.docx', '/docs/b.doc', '/docs/c.pdf'])
     expect(state.mergeFiles.value).toHaveLength(3)
-    expect(state.mergeFiles.value.map(f => f.path)).toEqual(['/docs/a.docx', '/docs/b.doc', '/docs/c.pdf'])
+    expect(state.mergeFiles.value.map((f) => f.path)).toEqual(['/docs/a.docx', '/docs/b.doc', '/docs/c.pdf'])
     expect(state.isWordPath('/docs/a.docx')).toBe(true)
     expect(state.isWordPath('/docs/b.doc')).toBe(true)
     expect(state.isWordPath('/docs/c.pdf')).toBe(false)
@@ -192,10 +272,15 @@ describe('PDF 合并支持 DOCX 与 DOC 文档', () => {
     state.addMergeFiles(['/docs/cover.docx', '/docs/page.pdf', '/docs/appendix.doc'])
     open.mockResolvedValueOnce('/out')
     await state.selectMergeOutputDir()
-    tauriCallSafe.mockImplementation(async (command, args) => ({ ok: true, data: { output_path: command === 'merge_pdfs' ? '/out/merged.pdf' : args.input.replace(/\.(docx|doc)$/, '.pdf') } }))
+    tauriCallSafe.mockImplementation(async (command, args) => ({
+      ok: true,
+      data: { output_path: command === 'merge_pdfs' ? '/out/merged.pdf' : args.input.replace(/\.(docx|doc)$/, '.pdf') },
+    }))
     await state.doMerge()
     expect(tauriCallSafe).toHaveBeenCalledWith('merge_pdfs', {
-      inputs: ['/docs/cover.pdf', '/docs/page.pdf', '/docs/appendix.pdf'], output: '/out/合并文件.pdf', duplexSeparate: false,
+      inputs: ['/docs/cover.pdf', '/docs/page.pdf', '/docs/appendix.pdf'],
+      output: '/out/合并文件.pdf',
+      duplexSeparate: false,
     })
     expect(state.mergeOutputPath.value).toBe('/out/merged.pdf')
   })
@@ -207,14 +292,18 @@ describe('PDF 合并支持 DOCX 与 DOC 文档', () => {
     await state.selectMergeOutputDir()
     tauriCallSafe.mockResolvedValue({ ok: false, error: 'Word / WPS 转换失败' })
     await state.doMerge()
-    expect(state.mergeFiles.value.map(item => item.path)).toEqual(['/docs/fail.docx', '/docs/page.pdf'])
+    expect(state.mergeFiles.value.map((item) => item.path)).toEqual(['/docs/fail.docx', '/docs/page.pdf'])
     expect(state.mergeFiles.value[0].conversionError).toContain('另存为 PDF')
     expect(tauriCallSafe.mock.calls.some(([command]) => command === 'merge_pdfs')).toBe(false)
     open.mockResolvedValueOnce('/manual/fail.pdf')
     await state.selectManualMergePdf(state.mergeFiles.value[0])
     tauriCallSafe.mockResolvedValue({ ok: true, data: '/out/merged.pdf' })
     await state.doMerge()
-    expect(tauriCallSafe).toHaveBeenLastCalledWith('merge_pdfs', { inputs: ['/manual/fail.pdf', '/docs/page.pdf'], output: '/out/合并文件.pdf', duplexSeparate: false })
+    expect(tauriCallSafe).toHaveBeenLastCalledWith('merge_pdfs', {
+      inputs: ['/manual/fail.pdf', '/docs/page.pdf'],
+      output: '/out/合并文件.pdf',
+      duplexSeparate: false,
+    })
     expect(tauriCallSafe.mock.calls.filter(([command]) => command === 'convert_word_to_pdf')).toHaveLength(1)
     expect(state.mergeOutputDir.value).toBe('/out')
     expect(open).toHaveBeenCalledTimes(2)
@@ -226,7 +315,11 @@ describe('PDF 合并支持 DOCX 与 DOC 文档', () => {
     state.imageImportDialog.value = { open: review }
     await state.addMergeFiles(['/docs/before.pdf', '/docs/a.png', '/docs/b.jpg', '/docs/after.docx'])
     expect(review).toHaveBeenCalledWith(['/docs/a.png', '/docs/b.jpg'])
-    expect(state.mergeFiles.value.map(item => item.path)).toEqual(['/docs/before.pdf', '/docs/images_A4.pdf', '/docs/after.docx'])
+    expect(state.mergeFiles.value.map((item) => item.path)).toEqual([
+      '/docs/before.pdf',
+      '/docs/images_A4.pdf',
+      '/docs/after.docx',
+    ])
     await state.addMergeFiles(['/docs/c.png'])
     expect(state.mergeFiles.value).toHaveLength(3)
   })
@@ -237,31 +330,31 @@ describe('PDF 合并支持 DOCX 与 DOC 文档', () => {
 
     await state.handleDroppedPdfPaths(['/test/a.docx', '/test/b.doc', '/test/c.txt', '/test/d.pdf'])
 
-    expect(state.mergeFiles.value.map(f => f.path)).toEqual([
-      '/test/a.docx',
-      '/test/b.doc',
-      '/test/d.pdf',
-    ])
+    expect(state.mergeFiles.value.map((f) => f.path)).toEqual(['/test/a.docx', '/test/b.doc', '/test/d.pdf'])
   })
 })
 
 it('uses the common input folder and a custom filename without asking for a directory', async () => {
   vi.clearAllMocks()
   const state = PdfToolsView.setup({}, { expose: vi.fn() })
-  await state.addMergeFiles(['/case/a.pdf','/case/b.pdf'])
+  await state.addMergeFiles(['/case/a.pdf', '/case/b.pdf'])
   expect(state.mergeOutputDir.value).toBe('/case')
   state.mergeFileName.value = '提交材料'
-  tauriCallSafe.mockResolvedValue({ok:true,data:'/case/提交材料-2.pdf'})
+  tauriCallSafe.mockResolvedValue({ ok: true, data: '/case/提交材料-2.pdf' })
   await state.doMerge()
   expect(open).not.toHaveBeenCalled()
-  expect(tauriCallSafe).toHaveBeenLastCalledWith('merge_pdfs',{inputs:['/case/a.pdf','/case/b.pdf'],output:'/case/提交材料.pdf',duplexSeparate:false})
+  expect(tauriCallSafe).toHaveBeenLastCalledWith('merge_pdfs', {
+    inputs: ['/case/a.pdf', '/case/b.pdf'],
+    output: '/case/提交材料.pdf',
+    duplexSeparate: false,
+  })
   expect(state.mergeOutputPath.value).toBe('/case/提交材料-2.pdf')
 })
 
 it('recalculates automatic directories but preserves an explicit choice while adding and removing files', async () => {
   vi.clearAllMocks()
   const state = PdfToolsView.setup({}, { expose: vi.fn() })
-  await state.addMergeFiles(['/case/a.pdf','/case/b.pdf'])
+  await state.addMergeFiles(['/case/a.pdf', '/case/b.pdf'])
   await state.addMergeFiles(['/other/c.pdf'])
   expect(state.mergeOutputDir.value).toBe('')
   state.removeMergeFile(2)
@@ -272,7 +365,7 @@ it('recalculates automatic directories but preserves an explicit choice while ad
   state.removeMergeFile(2)
   expect(state.mergeOutputDir.value).toBe('/chosen')
   state.clearMergeFiles()
-  await state.addMergeFiles(['/new/a.pdf','/new/b.pdf'])
+  await state.addMergeFiles(['/new/a.pdf', '/new/b.pdf'])
   expect(state.mergeOutputDir.value).toBe('/new')
 })
 
@@ -311,24 +404,25 @@ describe('长图处理界面链路', () => {
     state.addLongSliceFiles(['/photos/long_screen.png'])
     expect(state.longSliceFiles.value.length).toBe(1)
     await state.refreshPreview()
-    expect(tauriCallSafe).toHaveBeenCalledWith('preview_long_slice', expect.objectContaining({
-      args: expect.objectContaining({
-        inputPath: '/photos/long_screen.png',
-        orientation: 'portrait',
-        marginMm: 5,
-        contentWidthMode: 'fit',
+    expect(tauriCallSafe).toHaveBeenCalledWith(
+      'preview_long_slice',
+      expect.objectContaining({
+        args: expect.objectContaining({
+          inputPath: '/photos/long_screen.png',
+          orientation: 'portrait',
+          marginMm: 5,
+          contentWidthMode: 'fit',
+        }),
+        previewPage: 1,
       }),
-      previewPage: 1,
-    }))
+    )
     expect(state.longSliceFiles.value[0].dimText).toBe('1080 × 7500')
     expect(state.longSliceFiles.value[0].statusText).toBe('预计 4 页')
   })
 
   it('批量执行长图切片并输出对应 A4 文件路径', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
-    state.longSliceFiles.value = [
-      { path: '/screen.png', name: 'screen.png', statusText: '待处理', statusType: 'info' },
-    ]
+    state.longSliceFiles.value = [{ path: '/screen.png', name: 'screen.png', statusText: '待处理', statusType: 'info' }]
     tauriCallSafe.mockResolvedValueOnce({
       ok: true,
       data: {
@@ -339,11 +433,14 @@ describe('长图处理界面链路', () => {
       },
     })
     await state.batchProcessLongSlice()
-    expect(tauriCallSafe).toHaveBeenCalledWith('process_long_slice', expect.objectContaining({
-      args: expect.objectContaining({
-        inputPath: '/screen.png',
+    expect(tauriCallSafe).toHaveBeenCalledWith(
+      'process_long_slice',
+      expect.objectContaining({
+        args: expect.objectContaining({
+          inputPath: '/screen.png',
+        }),
       }),
-    }))
+    )
     expect(state.longSliceFiles.value[0].outputPath).toBe('/screen_A4.pdf')
     expect(state.longSliceFiles.value[0].statusText).toBe('已生成 4 页')
     expect(state.longSliceFiles.value[0].statusType).toBe('success')
@@ -354,8 +451,18 @@ describe('长图处理界面链路', () => {
     let resolveFirst
     let resolveSecond
     tauriCallSafe
-      .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve }))
-      .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
     state.addLongSliceFiles(['/first.png', '/second.png'])
     state.onSelectLongSliceItem(1)
 
@@ -461,5 +568,49 @@ describe('长图处理界面链路', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('页面提取支持可视翻页勾选、快捷奇偶页及失效范围识别，拆分支持批量分段', async () => {
+    const state = PdfToolsView.setup({}, { expose: vi.fn() })
+    getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 6 })
+    await state.loadExtractFile('/docs/six.pdf')
+    expect(state.extractPreviewPage.value).toBe(1)
+
+    state.toggleExtractPreviewPage()
+    state.extractPreviewPage.value = 3
+    state.toggleExtractPreviewPage()
+    state.extractPreviewPage.value = 4
+    state.toggleExtractPreviewPage()
+    expect(state.extractPageText.value).toBe('1,3-4')
+    expect(state.extractSelectedPages.value).toEqual([1, 3, 4])
+
+    state.toggleExtractPreviewPage()
+    expect(state.extractPageText.value).toBe('1,3')
+
+    state.applyExtractQuickPages('odd')
+    expect(state.extractSelectedPages.value).toEqual([1, 3, 5])
+    state.applyExtractQuickPages('even')
+    expect(state.extractSelectedPages.value).toEqual([2, 4, 6])
+    state.applyExtractQuickPages('clear')
+    expect(state.extractPageText.value).toBe('')
+
+    state.extractPageText.value = '10-12'
+    expect(state.extractSelectedPages.value).toEqual([])
+
+    getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 10 })
+    await state.loadSplitFile('/docs/ten.pdf')
+    state.openSplitBatchDialog()
+    expect(state.splitBatchDialogVisible.value).toBe(true)
+    state.applyBatchSplitToRanges({
+      items: [
+        { name: '上卷', pageStart: 1, pageEnd: 4 },
+        { name: '下卷', pageStart: 5, pageEnd: 10 },
+      ],
+    })
+    expect(state.splitBatchDialogVisible.value).toBe(false)
+    expect(state.splitRanges.value).toEqual([
+      { name: '上卷', pageStart: 1, pageEnd: 4 },
+      { name: '下卷', pageStart: 5, pageEnd: 10 },
+    ])
   })
 })

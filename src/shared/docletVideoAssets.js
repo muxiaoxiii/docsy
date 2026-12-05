@@ -5,7 +5,19 @@ const files = import.meta.glob(['../assets/doclet-video/*.webp', '!../assets/doc
   query: '?url',
   import: 'default',
 })
-export const DOCLET_MOTIONS = ['idle', 'greet', 'celebrate', 'error', 'waiting', 'working', 'review', 'look', 'stretch', 'wink', 'yawn']
+export const DOCLET_MOTIONS = [
+  'idle',
+  'greet',
+  'celebrate',
+  'error',
+  'waiting',
+  'working',
+  'review',
+  'look',
+  'stretch',
+  'wink',
+  'yawn',
+]
 export function docletVideoAsset(motion) {
   const name = DOCLET_MOTIONS.includes(motion) ? motion : 'idle'
   return {
@@ -15,5 +27,5 @@ export function docletVideoAsset(motion) {
 }
 
 export function docletMotionDuration(motion) {
-  return Math.round((manifest.clips[motion]?.frames || 24) / manifest.fps * 1000)
+  return Math.round(((manifest.clips[motion]?.frames || 24) / manifest.fps) * 1000)
 }

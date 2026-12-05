@@ -9,7 +9,12 @@ export function useDocletClickAction() {
     window.clearTimeout(timer)
     previous = randomDocletMotion(previous)
     motion.value = previous
-    timer = window.setTimeout(() => { motion.value = '' }, docletMotionDuration(previous) + 180)
+    timer = window.setTimeout(
+      () => {
+        motion.value = ''
+      },
+      docletMotionDuration(previous) + 180,
+    )
   }
   onBeforeUnmount(() => window.clearTimeout(timer))
   return { motion, play }

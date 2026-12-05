@@ -53,7 +53,11 @@ export async function copyRichText(html, plainText) {
   const safePlain = String(plainText || '')
   const safeHtml = String(html || safePlain)
 
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.write && typeof globalThis.ClipboardItem !== 'undefined') {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard?.write &&
+    typeof globalThis.ClipboardItem !== 'undefined'
+  ) {
     try {
       await navigator.clipboard.write([
         new globalThis.ClipboardItem({

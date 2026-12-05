@@ -298,20 +298,30 @@ export function pageRangeText(file, sequence) {
 export function buildFileContentRows(file, index = 0, rules = {}, allFiles = [], resolved = null) {
   if (!file) return []
   const files = allFiles.length ? allFiles : [file]
-  const entry = resolved || resolveHeaderFooterItems(files, rules, '', allFiles.length ? 0 : index)
-    .find(item => item.job.inputPath === file.path)
+  const entry =
+    resolved ||
+    resolveHeaderFooterItems(files, rules, '', allFiles.length ? 0 : index).find(
+      (item) => item.job.inputPath === file.path,
+    )
   const rows = []
   for (const kind of ['header', 'footerText', 'pageNumber']) {
-    const records = (entry?.records || []).filter(item => item.kind === kind).sort((a, b) => Number(b.primary) - Number(a.primary))
+    const records = (entry?.records || [])
+      .filter((item) => item.kind === kind)
+      .sort((a, b) => Number(b.primary) - Number(a.primary))
     for (const item of records) {
       const group = item.group
       rows.push({
-        kind, source: 'new', status: item.primary ? 'pending-write' : 'pending-add',
-        id: `${kind}-${group.id}`, text: item.text, group,
+        kind,
+        source: 'new',
+        status: item.primary ? 'pending-write' : 'pending-add',
+        id: `${kind}-${group.id}`,
+        text: item.text,
+        group,
         region: kind === 'header' ? 'header' : group.region || 'footer',
         numberOverlays: kind === 'pageNumber' ? item.overlays : undefined,
         sequence: kind === 'pageNumber' ? effectivePageNumbering(group).sequence : undefined,
-        pageStart: group.pageStart || 1, pageEnd: group.pageEnd || 0,
+        pageStart: group.pageStart || 1,
+        pageEnd: group.pageEnd || 0,
         textSegments: item.segmented ? item.overlays : null,
       })
     }
@@ -319,10 +329,19 @@ export function buildFileContentRows(file, index = 0, rules = {}, allFiles = [],
       if (element.kind !== kind || element.decision === 'ignore') continue
       const statuses = { keep: 'confirmed', edit: 'pending-edit', delete: 'pending-delete' }
       rows.push({
-        kind, source: 'existing', status: statuses[element.decision] || 'existing',
+        kind,
+        source: 'existing',
+        status: statuses[element.decision] || 'existing',
         id: `existing-${element.id || element.detectedText}`,
-        text: element.editedText || element.detectedText || '', originalText: element.detectedText || '',
-        region: element.bbox && element.bbox.y0 < element.bbox.height / 2 ? 'header' : kind === 'header' ? 'header' : 'footer', element,
+        text: element.editedText || element.detectedText || '',
+        originalText: element.detectedText || '',
+        region:
+          element.bbox && element.bbox.y0 < element.bbox.height / 2
+            ? 'header'
+            : kind === 'header'
+              ? 'header'
+              : 'footer',
+        element,
       })
     }
   }
@@ -341,13 +360,21 @@ export function buildHeaderText(file, index, rules) {
     if (!mode || mode === 'none') return ''
     return buildHeaderTextForGroup(file, index, { mode, text: rules.headerText, prefix: rules.headerPrefix }, rules)
   }
-  const resolved = rules._globalApply !== undefined ? group : {
-    ...group,
-    mode: rules.headerMode ?? group.mode,
-    prefix: rules.headerPrefix ?? group.prefix,
-    text: rules.headerText ?? group.text,
-  }
-  return buildHeaderTextForGroup(file, index, { ...resolved, perFileSeqStart: effectiveHeaderNumbering(resolved, rules.numberingDefaults).evidenceStart }, rules)
+  const resolved =
+    rules._globalApply !== undefined
+      ? group
+      : {
+          ...group,
+          mode: rules.headerMode ?? group.mode,
+          prefix: rules.headerPrefix ?? group.prefix,
+          text: rules.headerText ?? group.text,
+        }
+  return buildHeaderTextForGroup(
+    file,
+    index,
+    { ...resolved, perFileSeqStart: effectiveHeaderNumbering(resolved, rules.numberingDefaults).evidenceStart },
+    rules,
+  )
 }
 
 export function buildHeaderTextForGroup(file, index, group, rules) {
@@ -387,7 +414,8 @@ function headerBaseTextForGroup(file, index, group, _rules) {
     const seq = group.perFileSeqType === 'chinese' ? toChineseNumber(index + start) : String(index + start)
     return `${prefix}${seq}`
   }
-  if (group.mode === 'custom' || group.mode === 'template') return group.text ?? (_rules._globalApply === undefined ? _rules.headerText : '') ?? ''
+  if (group.mode === 'custom' || group.mode === 'template')
+    return group.text ?? (_rules._globalApply === undefined ? _rules.headerText : '') ?? ''
   if (group.mode === 'seq') return `证据${index + 1}`
   if (group.mode === 'seq_cn') return `证据${toChineseNumber(index + 1)}`
   if (group.mode === 'prefix_seq') return `${group.text || ''}证据${index + 1}`
@@ -541,7 +569,7 @@ export function expandPlaceholders(template, page, total, file, index, rules) {
 }
 
 export function buildHeaderFooterItems(files, rules, outputDir = '') {
-  return resolveHeaderFooterItems(files, rules, outputDir).map(entry => entry.job)
+  return resolveHeaderFooterItems(files, rules, outputDir).map((entry) => entry.job)
 }
 
 // Keep edit metadata beside the exact overlays, never inside the backend payload.
@@ -598,7 +626,8 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
       pageNumberGroup = inheritIfDefault(pageNumberGroup, ['fontFamily'])
     }
     // Legacy callers may still pass a mode outside the group; current UI uses groups.
-    const headerModeValue = rules._globalApply === undefined ? (rules.headerMode ?? headerGroup?.mode) : headerGroup?.mode
+    const headerModeValue =
+      rules._globalApply === undefined ? (rules.headerMode ?? headerGroup?.mode) : headerGroup?.mode
     const headerInsertEnabled = rules.insertHeaderFooterEnabled !== false && rules.headerInsertEnabled !== false
     const footerInsertEnabled = rules.insertHeaderFooterEnabled !== false && rules.footerInsertEnabled !== false
     const stillKeepsHeader = fileStillKeepsRegion(file, 'header')
@@ -611,18 +640,24 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
       ? { ...headerGroup, perFileSeqStart: effectiveHeaderNumbering(headerGroup, numberingDefaults).evidenceStart }
       : headerGroup
     const header =
-      !suppressHeader && headerInsertEnabled && headerGroup && headerGroup.enabled !== false && headerModeValue !== 'none'
+      !suppressHeader &&
+      headerInsertEnabled &&
+      headerGroup &&
+      headerGroup.enabled !== false &&
+      headerModeValue !== 'none'
         ? buildHeaderTextForGroup(file, index, { ...effectiveHeaderGroup, mode: headerModeValue }, rules)
         : ''
     const outputPath = buildOverlayOutputPath(file.path, outputDir, {
       suffixEnabled: rules.fileSuffixEnabled !== false,
       suffixText: rules.fileSuffixText || 'processed',
     })
-    const pageNumberEnabled = rules.insertHeaderFooterEnabled !== false && (rules._globalApply
-      ? (rules.pageNumberEnabled ?? rules.footerEnabled ?? true)
-      : legacyFooterMode
-        ? false
-        : (rules.pageNumberEnabled ?? rules.footerEnabled ?? true))
+    const pageNumberEnabled =
+      rules.insertHeaderFooterEnabled !== false &&
+      (rules._globalApply
+        ? (rules.pageNumberEnabled ?? rules.footerEnabled ?? true)
+        : legacyFooterMode
+          ? false
+          : (rules.pageNumberEnabled ?? rules.footerEnabled ?? true))
     // The backend receives the document's real global page coordinate for every
     // overlay. Each page-number rule carries its own numberOffset/numberTotal,
     // so continuous and per-file rules can coexist without changing this base.
@@ -635,7 +670,18 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
         ? pageNumberConfigsForGroup(file, rangedFiles, pageNumberGroup, rules)
         : []
     if (!suppressPageNumber && pageNumberEnabled && pageNumberGroup && pageNumberGroup.enabled !== false)
-      record('pageNumber', availablePageNumberGroups.find(group => group.id === pageNumberGroup.id) || pageNumberGroup, mainPageNumberOverlays, pageNumberTemplateWithShowTotal(pageNumberGroup.filePageNumberOverrides?.[filenameHeaderKey(file)] ?? pageNumberGroup.template ?? '{page}/{total}', rules.pageNumberShowTotal), true)
+      record(
+        'pageNumber',
+        availablePageNumberGroups.find((group) => group.id === pageNumberGroup.id) || pageNumberGroup,
+        mainPageNumberOverlays,
+        pageNumberTemplateWithShowTotal(
+          pageNumberGroup.filePageNumberOverrides?.[filenameHeaderKey(file)] ??
+            pageNumberGroup.template ??
+            '{page}/{total}',
+          rules.pageNumberShowTotal,
+        ),
+        true,
+      )
     const extraOverlays = [...convertedExistingOverlays(file, rules), ...mainPageNumberOverlays]
     // Header groups: every enabled group except the main (selected) one
     if (headerInsertEnabled && !suppressHeader) {
@@ -683,7 +729,16 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
       for (const g of availablePageNumberGroups) {
         if (g.id === pageNumberGroup?.id || g.enabled === false || !groupAppliesToFile(g, file)) continue
         const overlays = pageNumberConfigsForGroup(file, rangedFiles, g, rules)
-        record('pageNumber', g, overlays, pageNumberTemplateWithShowTotal(g.filePageNumberOverrides?.[filenameHeaderKey(file)] ?? g.template ?? '{page}/{total}', rules.pageNumberShowTotal), false)
+        record(
+          'pageNumber',
+          g,
+          overlays,
+          pageNumberTemplateWithShowTotal(
+            g.filePageNumberOverrides?.[filenameHeaderKey(file)] ?? g.template ?? '{page}/{total}',
+            rules.pageNumberShowTotal,
+          ),
+          false,
+        )
         extraOverlays.push(...overlays)
       }
     }
@@ -694,8 +749,17 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
         ? textOverlaySegmentsForFile(file, index, mainHeaderConfig, headerGroup, headerExceptions, rules)
         : null
     if (mainHeaderSegments) extraOverlays.push(...mainHeaderSegments)
-    if (mainHeaderConfig) record('header', availableHeaderGroups.find(group => group.id === headerGroup.id) || headerGroup, mainHeaderSegments || [mainHeaderConfig], header, true, Boolean(mainHeaderSegments))
-    const mainFooterText = footerTextGroup?.fileFooterOverrides?.[filenameHeaderKey(file)] ??
+    if (mainHeaderConfig)
+      record(
+        'header',
+        availableHeaderGroups.find((group) => group.id === headerGroup.id) || headerGroup,
+        mainHeaderSegments || [mainHeaderConfig],
+        header,
+        true,
+        Boolean(mainHeaderSegments),
+      )
+    const mainFooterText =
+      footerTextGroup?.fileFooterOverrides?.[filenameHeaderKey(file)] ??
       (footerTextGroup?.text || (rules._globalApply === undefined ? rules.footerTextContent : '') || '')
     const mainFooterConfig =
       !suppressFooter &&
@@ -703,10 +767,7 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
         ? footerInsertEnabled
           ? overlayConfigForFile(file, 'footer', file.footer ?? rules.footerText, rules)
           : null
-        : footerInsertEnabled &&
-            footerTextGroup &&
-            footerTextGroup.enabled !== false &&
-            mainFooterText
+        : footerInsertEnabled && footerTextGroup && footerTextGroup.enabled !== false && mainFooterText
           ? footerTextOverlayConfigForGroup(
               resolveTextTemplate(mainFooterText, file, index, rules),
               footerTextGroup,
@@ -719,7 +780,15 @@ export function resolveHeaderFooterItems(files, rules, outputDir = '', indexOffs
         ? textOverlaySegmentsForFile(file, index, mainFooterConfig, footerTextGroup, footerTextExceptions, rules)
         : null
     if (mainFooterSegments) extraOverlays.push(...mainFooterSegments)
-    if (mainFooterConfig && footerTextGroup) record('footerText', availableFooterGroups.find(group => group.id === footerTextGroup.id) || footerTextGroup, mainFooterSegments || [mainFooterConfig], mainFooterConfig.text, true, Boolean(mainFooterSegments))
+    if (mainFooterConfig && footerTextGroup)
+      record(
+        'footerText',
+        availableFooterGroups.find((group) => group.id === footerTextGroup.id) || footerTextGroup,
+        mainFooterSegments || [mainFooterConfig],
+        mainFooterConfig.text,
+        true,
+        Boolean(mainFooterSegments),
+      )
     file.outputPath = outputPath
     const job = {
       inputPath: file.path,
@@ -767,11 +836,19 @@ function pageNumberConfigsForGroup(file, files, group, rules) {
   const numbering = effectivePageNumbering(group, { ...createDefaultNumberingDefaults(), ...rules.numberingDefaults })
   return pageNumberOverlaysForFile(file, {
     enabled: true,
-    totalPages: totalPages(files), allFiles: files,
-    countDuplexBlanks: rules.outputMode !== 'files_only' && rules.duplexSeparate === true && rules.duplexCountBlankPages === true,
-    pageNumberStart: numbering.pageStart, totalMode: numbering.totalMode, sequence: numbering.sequence,
-    template: pageNumberTemplateWithShowTotal(group.filePageNumberOverrides?.[filenameHeaderKey(file)] ?? group.template ?? '{page}/{total}', rules.pageNumberShowTotal),
-    style: group.style || 'arabic', region: group.region || 'footer',
+    totalPages: totalPages(files),
+    allFiles: files,
+    countDuplexBlanks:
+      rules.outputMode !== 'files_only' && rules.duplexSeparate === true && rules.duplexCountBlankPages === true,
+    pageNumberStart: numbering.pageStart,
+    totalMode: numbering.totalMode,
+    sequence: numbering.sequence,
+    template: pageNumberTemplateWithShowTotal(
+      group.filePageNumberOverrides?.[filenameHeaderKey(file)] ?? group.template ?? '{page}/{total}',
+      rules.pageNumberShowTotal,
+    ),
+    style: group.style || 'arabic',
+    region: group.region || 'footer',
     align: group.align || rules.footerAlign || 'center',
     fontSize: group.fontSize || rules.footerFontSize || 9,
     fontFamily: group.fontFamily || rules.footerFontFamily || 'auto',
@@ -779,7 +856,10 @@ function pageNumberConfigsForGroup(file, files, group, rules) {
     offsetXMm: group.offsetXMm ?? rules.footerOffsetXMm ?? 0,
     color: group.color || rules.footerColor || '#000000',
     duplexMode: group.duplexMode || rules.pageNumberDuplexMode || 'none',
-    exceptions: [...(group.exceptions || group.overrides || []), ...exceptionsForKind(rules.insertExceptions || [], 'pageNumber')],
+    exceptions: [
+      ...(group.exceptions || group.overrides || []),
+      ...exceptionsForKind(rules.insertExceptions || [], 'pageNumber'),
+    ],
   })
 }
 
@@ -788,7 +868,8 @@ export function existingContentRange(row, text = row.text) {
   if (row.kind !== 'pageNumber' || text !== element?.detectedText) return text || '—'
   const samples = element.pageSamples || []
   if (samples.length > 1) {
-    const first = samples[0].text, last = samples[samples.length - 1].text
+    const first = samples[0].text,
+      last = samples[samples.length - 1].text
     return first === last ? first : `${first}–${last}`
   }
   const count = Number(element.pageEnd || 1) - Number(element.pageStart || 1)
@@ -803,24 +884,30 @@ export function existingContentRange(row, text = row.text) {
 export function contentRowDisplayText(row, file) {
   if (row.source !== 'new') return row.text || ''
   if (row.kind !== 'pageNumber') {
-    return row.textSegments ? row.textSegments.map(segment =>
-      `${segment.text} [${segment.pageStart}–${segment.pageEnd}页]`).join('；') :
-      (row.pageStart > 1 || row.pageEnd > 0) ? `${row.text || ''} [${row.pageStart || 1}–${row.pageEnd || file.pages || '?'}页]` : row.text || ''
+    return row.textSegments
+      ? row.textSegments.map((segment) => `${segment.text} [${segment.pageStart}–${segment.pageEnd}页]`).join('；')
+      : row.pageStart > 1 || row.pageEnd > 0
+        ? `${row.text || ''} [${row.pageStart || 1}–${row.pageEnd || file.pages || '?'}页]`
+        : row.text || ''
   }
-  return (row.numberOverlays || []).map(overlay => {
-    const start = Number(file.pageStart || 1) + overlay.pageStart - 1 + overlay.numberOffset
-    const end = Number(file.pageStart || 1) + overlay.pageEnd - 1 + overlay.numberOffset
-    const render = n => renderPageNumberTemplate(overlay.text, n, overlay.numberTotal, overlay.numberStyle)
-    return start === end ? render(start) : `${render(start)}–${render(end)}`
-  }).join('；')
+  return (row.numberOverlays || [])
+    .map((overlay) => {
+      const start = Number(file.pageStart || 1) + overlay.pageStart - 1 + overlay.numberOffset
+      const end = Number(file.pageStart || 1) + overlay.pageEnd - 1 + overlay.numberOffset
+      const render = (n) => renderPageNumberTemplate(overlay.text, n, overlay.numberTotal, overlay.numberStyle)
+      return start === end ? render(start) : `${render(start)}–${render(end)}`
+    })
+    .join('；')
 }
 
 export function contentRowNumberRange(row, file) {
-  return (row.numberOverlays || []).map(overlay => {
-    const start = Number(file.pageStart || 1) + overlay.pageStart - 1 + overlay.numberOffset
-    const end = Number(file.pageStart || 1) + overlay.pageEnd - 1 + overlay.numberOffset
-    return start === end ? String(start) : `${start}–${end}`
-  }).join('；')
+  return (row.numberOverlays || [])
+    .map((overlay) => {
+      const start = Number(file.pageStart || 1) + overlay.pageStart - 1 + overlay.numberOffset
+      const end = Number(file.pageStart || 1) + overlay.pageEnd - 1 + overlay.numberOffset
+      return start === end ? String(start) : `${start}–${end}`
+    })
+    .join('；')
 }
 
 function footerTextOverlayConfigForGroup(text, group, rules = {}, pages = 1) {
@@ -1177,7 +1264,11 @@ export function buildEvidencePdfRulePayload(files, rules, outputDir = '') {
   const items = buildHeaderFooterItems(rangedFiles, rules, outputDir)
   const total = totalPages(rangedFiles)
   const outputMode = rules.outputMode || (rules.mergeAfterProcessing ? 'files_and_merge' : 'files_only')
-  const mergeOutputPath = buildMergeOutputPath(rangedFiles, outputDir, outputMode === 'files_only' ? '' : rules.mergeFileName)
+  const mergeOutputPath = buildMergeOutputPath(
+    rangedFiles,
+    outputDir,
+    outputMode === 'files_only' ? '' : rules.mergeFileName,
+  )
   return {
     session: {
       items: rangedFiles.map((file, index) => ({
@@ -1277,7 +1368,8 @@ export function filenameHeaderErrors(files, rules) {
     const groups = rules._globalApply ? rules.headerGroups || [] : groupsFor(file, 'header')
     const selected = rules._globalHeaderGroup || selectedGroupFor(file, 'header')
     for (const group of groups) {
-      const mode = rules._globalApply === undefined && group.id === selected?.id ? rules.headerMode ?? group.mode : group.mode
+      const mode =
+        rules._globalApply === undefined && group.id === selected?.id ? (rules.headerMode ?? group.mode) : group.mode
       if (mode === 'none' || group.enabled === false || !groupAppliesToFile(group, file)) continue
       const overrides = group.fileHeaderOverrides || {}
       const key = filenameHeaderKey(file)
@@ -1321,7 +1413,6 @@ export function buildOutputDir(files, outputDir = '') {
   const first = files[0]
   return `${parentDir(first?.sourcePath || first?.path || '.')}/_docsy_pdf_processed`
 }
-
 
 const KEEP_REGION_LEGACY = {
   header: { legacy: 'Header', elementKind: 'header' },
@@ -1368,16 +1459,23 @@ export function detectKeepInsertConflicts(files, rules) {
     const records = resolved[index].records
     const keptRanges = (region) => {
       const kind = region === 'footer' ? 'footerText' : region
-      const matches = (file.existingElements || []).filter(element => element.kind === kind && element.decision === 'keep')
-      return matches.length ? matches : [{ pageStart: existingPageStart(file, region), pageEnd: existingPageEnd(file, region) }]
+      const matches = (file.existingElements || []).filter(
+        (element) => element.kind === kind && element.decision === 'keep',
+      )
+      return matches.length
+        ? matches
+        : [{ pageStart: existingPageStart(file, region), pageEnd: existingPageEnd(file, region) }]
     }
-    const overlapsKept = (overlay, region) => keptRanges(region).some(range =>
-      Math.max(Number(overlay.pageStart || 1), Number(range.pageStart || 1)) <=
-      Math.min(Number(overlay.pageEnd || file.pages || 1), Number(range.pageEnd || file.pages || 1)))
-    const overlaysFor = kind => records.filter(item => item.kind === kind).flatMap(item => item.overlays)
-    const headerOverlay = overlaysFor('header').find(item => overlapsKept(item, 'header'))
-    const footerOverlay = overlaysFor('footerText').find(item => overlapsKept(item, 'footer'))
-    const pageOverlay = overlaysFor('pageNumber').find(item => overlapsKept(item, 'pageNumber'))
+    const overlapsKept = (overlay, region) =>
+      keptRanges(region).some(
+        (range) =>
+          Math.max(Number(overlay.pageStart || 1), Number(range.pageStart || 1)) <=
+          Math.min(Number(overlay.pageEnd || file.pages || 1), Number(range.pageEnd || file.pages || 1)),
+      )
+    const overlaysFor = (kind) => records.filter((item) => item.kind === kind).flatMap((item) => item.overlays)
+    const headerOverlay = overlaysFor('header').find((item) => overlapsKept(item, 'header'))
+    const footerOverlay = overlaysFor('footerText').find((item) => overlapsKept(item, 'footer'))
+    const pageOverlay = overlaysFor('pageNumber').find((item) => overlapsKept(item, 'pageNumber'))
     if (fileStillKeepsRegion(file, 'header')) {
       const existingText =
         file.existingHeaderText ||

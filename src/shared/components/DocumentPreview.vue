@@ -76,8 +76,8 @@ function onOverlayClick(overlay) {
   line-height: 1.8;
   word-break: break-all;
   padding: 22px 26px;
-  background: var(--docsy-preview-paper, #fff);
-  border: 1px solid var(--docsy-border-subtle, #e4e7ed);
+  background: var(--docsy-preview-paper);
+  border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
   box-shadow: 0 12px 32px rgba(48, 41, 32, 0.08);
   max-height: 500px;
@@ -103,34 +103,34 @@ function onOverlayClick(overlay) {
 }
 
 .overlay-text {
-  background: rgba(64, 158, 255, 0.15);
-  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--docsy-primary) 13%, transparent);
+  color: var(--docsy-primary);
 }
 
 .overlay-date {
-  background: rgba(103, 194, 58, 0.15);
-  color: var(--el-color-success);
+  background: color-mix(in srgb, var(--docsy-success) 15%, transparent);
+  color: var(--docsy-success);
 }
 
 .overlay-list,
 .overlay-party_list {
-  background: rgba(230, 162, 60, 0.15);
-  color: var(--el-color-warning);
+  background: color-mix(in srgb, var(--docsy-warning) 14%, transparent);
+  color: var(--docsy-warning);
 }
 
 .overlay-reference {
-  background: rgba(144, 147, 153, 0.15);
-  color: var(--el-color-info);
+  background: var(--docsy-info-soft);
+  color: var(--docsy-info);
 }
 
 .overlay-checkbox {
-  background: rgba(245, 108, 108, 0.15);
-  color: var(--el-color-danger);
+  background: color-mix(in srgb, var(--docsy-accent) 15%, transparent);
+  color: var(--docsy-accent);
 }
 
 .preview-overlay.filled {
-  background: rgba(103, 194, 58, 0.2);
-  color: var(--el-color-success);
+  background: color-mix(in srgb, var(--docsy-success) 18%, transparent);
+  color: var(--docsy-success);
 }
 
 .fmt-bold {

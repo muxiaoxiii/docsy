@@ -166,8 +166,8 @@ fn utf16le(ascii: &str) -> Vec<u8> {
 fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
     let limit = timeout();
     let limit_ms = limit.as_millis() as u64;
-    let mut child = Command::new(bin)
-        .arg(input)
+    let mut cmd = Command::new(bin);
+    cmd.arg(input)
         .arg("-o")
         .arg(output)
         .arg("-v")
@@ -175,7 +175,13 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
         .current_dir(input.parent().unwrap_or(Path::new(".")))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("无法启动 doc2x 转换器：{}", bin.display()))?;
 
@@ -222,9 +228,8 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
 
     let stdout_buf = stdout_reader.join().unwrap_or_default();
     let stderr_buf = stderr_reader.join().unwrap_or_default();
-    let _ = status;
 
-    if killed || stdout_buf.contains("[E]") || stderr_buf.contains("[E]") {
+    if killed || !status.success() || stdout_buf.contains("[E]") || stderr_buf.contains("[E]") {
         bail!(
             "doc2x 转换失败：{}",
             describe_output(&stdout_buf, &stderr_buf, killed, limit_ms)

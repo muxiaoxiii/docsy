@@ -38,7 +38,13 @@ describe('workspace session persistence', () => {
   })
   it('待导入文档保留完整路径，旧确认不能清除新任务', () => {
     const values = new Map()
-    vi.stubGlobal('window', { sessionStorage: { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) } })
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (key) => values.get(key) || null,
+        setItem: (key, value) => values.set(key, value),
+        removeItem: (key) => values.delete(key),
+      },
+    })
     const store = useWorkspaceStore()
     const first = store.sendFiles(['/输出/裁剪 1.pdf'], 'pdf-merge', '裁剪')
     const next = store.sendFiles(['/输出/裁剪 2.pdf'], 'evidence-merge', '裁剪')

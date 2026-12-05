@@ -5,10 +5,28 @@
     :hide-toolbar="!file"
   >
     <template #toolbar>
-      <el-button type="primary" plain :disabled="busy" @click="selectFile">选择 PDF 文件</el-button>
+      <el-button :disabled="busy" @click="selectFile">选择 PDF 文件</el-button>
       <el-button :disabled="!file || busy" @click="selectDirectory">{{
         outputDir ? '更改输出目录' : '选择输出目录'
       }}</el-button>
+      <el-button
+        v-if="outputDir"
+        text
+        class="crop-directory"
+        :title="outputDir"
+        :disabled="busy"
+        @click="selectDirectory"
+        >{{ outputDir }}</el-button
+      >
+      <ClearFileListButton
+        v-if="file"
+        :link="false"
+        plain
+        size="default"
+        label="清除文件"
+        :disabled="busy"
+        @clear="clearFile"
+      />
     </template>
     <WorkspaceEmptyState
       v-if="!file"
@@ -31,7 +49,73 @@
           <el-input-number v-model="page" :disabled="busy" :min="1" :max="total || 1" controls-position="right" /><span
             >/ {{ total }} 页</span
           >
-          <el-button :disabled="busy" @click="box = [0, 0, 1, 1]">恢复整页</el-button>
+          <el-button :disabled="busy || cropMetrics.isFullPage" @click="box = [0, 0, 1, 1]">恢复整页</el-button>
+        </div>
+        <div class="crop-metrics-card">
+          <div>保留区域：宽 {{ cropMetrics.widthPct }}% × 高 {{ cropMetrics.heightPct }}%</div>
+          <div class="crop-margins-detail">
+            裁去边距：上 {{ cropMetrics.topPct }}% · 下 {{ cropMetrics.bottomPct }}% · 左 {{ cropMetrics.leftPct }}% ·
+            右 {{ cropMetrics.rightPct }}%
+          </div>
+        </div>
+        <div class="crop-margin-grid">
+          <label class="crop-margin-field">
+            <span>上 %</span>
+            <el-input-number
+              :model-value="cropMetrics.topPct"
+              :disabled="busy"
+              :min="0"
+              :max="95"
+              :step="1"
+              size="small"
+              controls-position="right"
+              @update:model-value="(val) => setMarginPct('top', val)"
+            />
+          </label>
+          <label class="crop-margin-field">
+            <span>下 %</span>
+            <el-input-number
+              :model-value="cropMetrics.bottomPct"
+              :disabled="busy"
+              :min="0"
+              :max="95"
+              :step="1"
+              size="small"
+              controls-position="right"
+              @update:model-value="(val) => setMarginPct('bottom', val)"
+            />
+          </label>
+          <label class="crop-margin-field">
+            <span>左 %</span>
+            <el-input-number
+              :model-value="cropMetrics.leftPct"
+              :disabled="busy"
+              :min="0"
+              :max="95"
+              :step="1"
+              size="small"
+              controls-position="right"
+              @update:model-value="(val) => setMarginPct('left', val)"
+            />
+          </label>
+          <label class="crop-margin-field">
+            <span>右 %</span>
+            <el-input-number
+              :model-value="cropMetrics.rightPct"
+              :disabled="busy"
+              :min="0"
+              :max="95"
+              :step="1"
+              size="small"
+              controls-position="right"
+              @update:model-value="(val) => setMarginPct('right', val)"
+            />
+          </label>
+        </div>
+        <div class="crop-controls">
+          <el-button size="small" :disabled="busy" @click="applyCropPreset('all-5')">裁四周 5%</el-button>
+          <el-button size="small" :disabled="busy" @click="applyCropPreset('header-8')">去页眉 8%</el-button>
+          <el-button size="small" :disabled="busy" @click="applyCropPreset('footer-8')">去页脚 8%</el-button>
         </div>
         <div class="crop-controls">
           <span>应用到</span
@@ -49,7 +133,9 @@
             style="width: 200px"
           />
         </div>
-        <p>多页按各自页面比例裁剪，请翻页核对。裁剪仅隐藏框外内容，不用于删除敏感信息；修改后数字签名可能失效。</p>
+        <div class="crop-safety-note">
+          多页按各自页面比例裁剪，请翻页核对。裁剪仅隐藏框外内容，不用于删除敏感信息；修改后数字签名可能失效。
+        </div>
       </div>
       <div class="crop-preview">
         <PdfJsPreview :file-path="file" :page="page" compact
@@ -70,9 +156,10 @@
       </div>
     </div>
     <template #actions>
-      <el-button type="success" :loading="busy" :disabled="!file || !total" @click="exportPdf">导出裁剪 PDF</el-button>
-      <el-button v-if="output" @click="openPath(output)">打开文件</el-button>
-      <FileContinueMenu v-if="output" :paths="[output]" source="PDF 页面裁剪" exclude="pdf-crop" />
+      <el-button type="primary" :loading="busy" :disabled="!file || !total" @click="exportPdf">导出裁剪 PDF</el-button>
+      <el-button v-if="output" @click="openOutputFile">打开文件</el-button>
+      <el-button v-if="output" @click="openOutputFolder">打开文件夹</el-button>
+      <FileContinueMenu v-if="output" :paths="[output]" source="PDF 页面裁剪" exclude="pdf-crop" :disabled="busy" />
     </template>
   </ToolWorkspaceShell>
 </template>
@@ -80,6 +167,7 @@
 import { computed, ref, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage } from 'element-plus'
+import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
 import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import WorkspaceEmptyState from '../../../shared/components/WorkspaceEmptyState.vue'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
@@ -87,7 +175,8 @@ import PdfJsPreview from '../../../shared/pdf-tools/components/PdfJsPreview.vue'
 import { dragCrop } from '../../../shared/pdf-tools/imageCrop.js'
 import { parsePageSelection } from '../../../core/pdfUtils.js'
 import { fileName, parentDir } from '../../../core/filePath.js'
-import { getPdfPageCount, openPath, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
+import { getPdfPageCount, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 
 const file = ref(''),
   outputDir = ref(''),
@@ -116,11 +205,35 @@ const selectionStyle = computed(() => ({
   width: `${(box.value[2] - box.value[0]) * 100}%`,
   height: `${(box.value[3] - box.value[1]) * 100}%`,
 }))
+const cropMetrics = computed(() => {
+  const [l, t, r, b] = box.value
+  return {
+    widthPct: Math.round((r - l) * 100),
+    heightPct: Math.round((b - t) * 100),
+    leftPct: Math.round(l * 100),
+    topPct: Math.round(t * 100),
+    rightPct: Math.round((1 - r) * 100),
+    bottomPct: Math.round((1 - b) * 100),
+    isFullPage: l === 0 && t === 0 && r === 1 && b === 1,
+  }
+})
 let drag = null
 watch([box, scope, pageText, page], () => {
   output.value = ''
 })
 let loadRequest = 0
+function clearFile() {
+  if (busy.value) return
+  loadRequest += 1
+  file.value = ''
+  output.value = ''
+  outputDir.value = ''
+  total.value = 0
+  page.value = 1
+  scope.value = 'current'
+  pageText.value = ''
+  box.value = [0, 0, 1, 1]
+}
 async function loadFile(path) {
   if (!path || busy.value) return false
   const request = ++loadRequest
@@ -204,7 +317,42 @@ async function exportPdf() {
     busy.value = false
   }
 }
-defineExpose({ loadFile, getPath: () => file.value, isBusy: () => busy.value })
+async function openOutputFile() {
+  if (output.value) await openPathWithFeedback(output.value, '无法打开裁剪后的 PDF')
+}
+async function openOutputFolder() {
+  if (output.value) await openPathWithFeedback(parentDir(output.value), '无法打开输出文件夹')
+}
+const MIN_CROP_SPAN = 0.05
+function setMarginPct(edge, rawPct) {
+  if (busy.value) return
+  const pct = Math.max(0, Math.min(95, Math.round(Number(rawPct) || 0)))
+  const frac = pct / 100
+  let [l, t, r, b] = box.value
+  if (edge === 'left') l = Math.min(frac, r - MIN_CROP_SPAN)
+  else if (edge === 'top') t = Math.min(frac, b - MIN_CROP_SPAN)
+  else if (edge === 'right') r = Math.max(1 - frac, l + MIN_CROP_SPAN)
+  else if (edge === 'bottom') b = Math.max(1 - frac, t + MIN_CROP_SPAN)
+  box.value = [Number(l.toFixed(4)), Number(t.toFixed(4)), Number(r.toFixed(4)), Number(b.toFixed(4))]
+}
+function applyCropPreset(preset) {
+  if (busy.value) return
+  const [l, t, r, b] = box.value
+  if (preset === 'all-5') box.value = [0.05, 0.05, 0.95, 0.95]
+  else if (preset === 'header-8') box.value = [l, 0.08, r, Math.max(0.08 + MIN_CROP_SPAN, b)]
+  else if (preset === 'footer-8') box.value = [l, Math.min(0.92 - MIN_CROP_SPAN, t), r, 0.92]
+}
+defineExpose({
+  loadFile,
+  clearFile,
+  getPath: () => file.value,
+  isBusy: () => busy.value,
+  box,
+  cropMetrics,
+  setMarginPct,
+  applyCropPreset,
+  exportPdf,
+})
 </script>
 <style scoped>
 .crop-empty {
@@ -238,9 +386,58 @@ defineExpose({ loadFile, getPath: () => file.value, isBusy: () => busy.value })
 .crop-controls :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-.crop-options p {
+.crop-controls :deep(.el-button-group .el-button + .el-button) {
+  margin-left: -1px;
+}
+.crop-directory {
+  max-width: min(420px, 45vw);
+  color: var(--docsy-text-muted);
   font-size: 12px;
-  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crop-metrics-card {
+  margin-top: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-elevated);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--docsy-text-strong);
+  line-height: 1.5;
+}
+.crop-margins-detail {
+  margin-top: 2px;
+  font-weight: 400;
+  color: var(--docsy-text-muted);
+}
+.crop-margin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin-top: 10px;
+}
+.crop-margin-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--docsy-text-muted);
+}
+.crop-margin-field :deep(.el-input-number) {
+  width: 86px;
+}
+.crop-safety-note {
+  margin-top: 14px;
+  padding: 9px 11px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--docsy-text-muted);
 }
 .crop-preview {

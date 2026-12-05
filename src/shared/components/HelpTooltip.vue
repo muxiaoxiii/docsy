@@ -44,6 +44,12 @@ defineProps({
   vertical-align: middle;
   font-size: 13px;
 }
-.help-tooltip:hover, .help-tooltip:focus-visible { color: var(--docsy-primary); }
-.help-tooltip:focus-visible { outline: 2px solid var(--docsy-primary); outline-offset: 2px; }
+.help-tooltip:hover,
+.help-tooltip:focus-visible {
+  color: var(--docsy-primary);
+}
+.help-tooltip:focus-visible {
+  outline: 2px solid var(--docsy-primary);
+  outline-offset: 2px;
+}
 </style>

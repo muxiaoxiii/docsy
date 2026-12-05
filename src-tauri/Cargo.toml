@@ -1,6 +1,6 @@
 [package]
 name = "docsy"
-version = "1.1.7"
+version = "1.2.0"
 description = "Docsy - 轻量文档处理工具箱"
 authors = ["木小樨 <muxiaoxi>"]
 edition = "2021"
@@ -10,19 +10,19 @@ name = "docsy_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-fs = "2"
-tauri-plugin-shell = "2"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-fs = "2.8"
+tauri-plugin-shell = "2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 thiserror = "2"
-zip = { version = "9.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 sevenz-rust = "0.6"
 regex = "1"
 include_dir = "0.7"
@@ -32,7 +32,7 @@ reqwest = { version = "0.12", features = ["blocking"] }
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
-printpdf = { version = "0.12.8", features = ["images"] }
+printpdf = { version = "=0.12.8", features = ["images"] }
 docx-rs = { version = "0.4.20", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 lopdf = { version = "0.44.0", default-features = false }
@@ -44,11 +44,11 @@ log = "0.4"
 allsorts = { version = "0.16.1", default-features = false, features = ["flate2_rust"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-office_oxide = "0.1.12"
+office_oxide = "0.1.17"
 docsy-anydoc = { path = "vendor/docsy-anydoc" }
 quick-xml = { version = "0.41", features = ["serialize", "encoding"] }
-calamine = { version = "0.38", features = ["dates"] }
-rust_xlsxwriter = "0.102"
+calamine = { version = "0.39", features = ["dates"] }
+rust_xlsxwriter = "0.105"
 htmd = "0.5"
 pdfcraft-cos = { path = "vendor/pdfcraft/crates/cos" }
 pdfcraft-organize = { path = "vendor/pdfcraft/crates/organize" }

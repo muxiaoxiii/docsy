@@ -321,6 +321,7 @@ pub fn batch_overlay_cancellable(
     })
 }
 
+#[cfg(test)]
 pub fn batch_overlay(items: &[HeaderFooterJob]) -> Result<BatchHeaderFooterResult> {
     if let Some(first) = items.first() {
         log::debug!(

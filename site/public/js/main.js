@@ -4,9 +4,48 @@
 
   /* 无 JS 或数据加载失败时的回退数据（与发布产物保持一致） */
   var FALLBACK = {
-    "latest": "1.1.6",
+    "latest": "1.1.7",
     "githubUrl": "https://github.com/muxiaoxiii/docsy/releases",
     "releases": [
+      {
+        "version": "1.1.7",
+        "tag": "v1.1.7",
+        "published_at": "2026-11-16T09:12:34Z",
+        "assets": [
+          {
+            "platform": "macos",
+            "name": "Docsy_1.1.7_aarch64.dmg",
+            "size": 57870184,
+            "sha256": "0cd52c0992725a96ace7deabcdf870a08c5b9ffea709e22151bb82743f32cce3",
+            "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_aarch64.dmg",
+            "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_aarch64.dmg"
+          },
+          {
+            "platform": "windows",
+            "name": "Docsy_1.1.7_x64-setup.exe",
+            "size": 53673033,
+            "sha256": "5d369c9b638feac0d6bee22f9fecf142e5d6a56f94d7cd97f21f57be282fe835",
+            "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64-setup.exe",
+            "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64-setup.exe"
+          },
+          {
+            "platform": "macos-intel",
+            "name": "Docsy_1.1.7_x64.dmg",
+            "size": 60581478,
+            "sha256": "0072aa0a07c028d1a199f5be92df90b71904a5ba3482f07f5fd3321e9fe747a3",
+            "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64.dmg",
+            "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x64.dmg"
+          },
+          {
+            "platform": "windows-x86",
+            "name": "Docsy_1.1.7_x86-setup.exe",
+            "size": 52485913,
+            "sha256": "55613abf763a769264054e4d601b35c407d67f044eaf2fbf33029f38d06c7aaf",
+            "url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x86-setup.exe",
+            "github_url": "https://github.com/muxiaoxiii/docsy/releases/download/v1.1.7/Docsy_1.1.7_x86-setup.exe"
+          }
+        ]
+      },
       {
         "version": "1.1.6",
         "tag": "v1.1.6",
@@ -191,6 +230,22 @@
 
   var FALLBACK_CHANGELOG = [
     {
+      "version": "1.2.0",
+      "date": "2026-12-06",
+      "sections": [
+        {
+          "title": "新增与升级",
+          "items": [
+            "**视觉与动效重塑**：全应用升级「Warm Paper + Deep Pine + Terracotta」配色体系，统一主操作按钮层级与清晰列表布局；为 12 组工作区与空闲引导画面注入流畅 SVG 动效，重绘「PDF 拆分」与「页面提取」专属矢量插画。",
+            "**Markdown 转 Word 法律排版与多套模板**：新增并重塑 6 套 Word 版式预设，默认启用符合法律文书规范的「法律文书（仿宋）」（小四仿宋正文、黑体/仿宋标题层次与公文标准页边距），另有「经典正式（宋体）」「专业稳重」「温润刊物」「活力多彩」与「紧凑排版」可选；粘贴 Markdown 区支持「编辑 / 预览」切换、一键粘贴剪贴板文本与自定义输出目录，并优化 HTML 导出排版与打印样式。",
+            "**PDF 工具箱与证据扫描深度打磨**：「提取 PDF 页面」升级为左右分栏可视化工作台，支持实时翻页预览、加入/移出当前页与奇偶页快捷选页；「裁剪 PDF 页面」新增四边百分比精确数值输入与快速预设（裁四周 5%、去页眉/页脚 8%）；「PDF 拆分」接入批量分段弹窗；解锁、压缩、防复制与长图处理队列补齐「停止处理」取消按钮与结果条目「打开文件夹」入口。证据目录 Word 导出改用标准仿宋/黑体、实线表格边框与衬垫留白；「证据扫描」支持单文件移除与自定义输出文件夹。",
+            "**文书模板、视频抽帧与图片排版优化**：「填写模板」新增「仅看未填必填」筛选与「清空重填」按钮；「填写历史」支持关键词搜索及单条记录删除。视频抽帧加入时间范围格式/时序校验、一键「填入片尾」、实时抽帧数量预估与「重置人工决定」。图片排版修正分析期列表锁定，并支持多输出文件逐个打开。",
+            "**上游引擎与底层组件升级**：同步升级 `PdfCraft` 与 `docsy-anydoc` 文档解析引擎，Windows 托管工具清单更新至 `qpdf 12.4.2` 与 `Poppler 26.09.0-0`，同步更新前端 PDF 预览与依赖库。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.1.7",
       "date": "2026-11-16",
       "sections": [
@@ -246,22 +301,6 @@
             "页眉与页脚定制：支持添加来源网址或标题、打印日期（可自定义是否显示“打印日期：”前缀）及标准多样式页脚页码。",
             "实时 A4 打印预览：提供 A4 纸张模拟翻页预览，所见即所得；支持拖拽批量处理，并融入 Doclet 动效与完成庆祝反馈。",
             "依赖与兼容性：升级 PdfCraft v0.18.0、Mermaid 12 及 Tauri/Rust 安全依赖，适配 quick-xml 新版实体引用解析。"
-          ]
-        }
-      ]
-    },
-    {
-      "version": "1.1.3",
-      "date": "2026-11-02",
-      "sections": [
-        {
-          "title": "改进与修复",
-          "items": [
-            "优化证据拆分：支持批量分段、精确跳转首尾页和预览缓存，改进页眉与页码相邻时的识别。",
-            "统一证据合并的页眉、页脚和页码配置、列表及预览；支持逐文件编辑、文件名选字和全局修改冲突提示与撤销。",
-            "改进 PDF 页面裁切、旋转和页面尺寸处理，修复部分文件预览及原页眉页脚定位。",
-            "改进 PDF 合并输出目录和文件名设置；同名输出自动加序号，不覆盖原文件。",
-            "调整证据设置及文件列表布局，改善按钮对齐和窄窗口下的显示。"
           ]
         }
       ]
@@ -362,6 +401,16 @@
       var tag = document.querySelector('[data-os-tag="' + current + '"]');
       if (tag) tag.hidden = false;
     }
+    if (current === 'windows') {
+      var ctaMac = document.getElementById('cta-macos');
+      var ctaWin = document.getElementById('cta-windows');
+      if (ctaMac && ctaWin && ctaMac.classList && ctaWin.classList) {
+        ctaMac.classList.remove('btn-primary');
+        ctaMac.classList.add('btn-secondary');
+        ctaWin.classList.remove('btn-secondary');
+        ctaWin.classList.add('btn-primary');
+      }
+    }
 
     setAttr('dl-release-page', 'href', FALLBACK.githubUrl + '/tag/' + (latest.tag || 'v' + latest.version));
   }
@@ -382,9 +431,11 @@
       listEl.innerHTML = '<li class="timeline-empty">暂无更新记录。</li>';
       return;
     }
-    list.forEach(function (entry) {
+    list.forEach(function (entry, index) {
       var li = document.createElement('li');
+      var badge = index === 0 ? '<span class="tl-badge">最新</span>' : '';
       var head = '<div class="tl-head"><span class="tl-version">v' + escapeHtml(entry.version) + '</span>' +
+        badge +
         '<span class="tl-date">' + escapeHtml(entry.date || '') + '</span></div>';
       var sections = '';
       (entry.sections || []).forEach(function (section) {
@@ -396,7 +447,7 @@
           '<div class="tl-section"><div class="tl-section-title">' +
           escapeHtml(section.title) + '</div><ul>' + items + '</ul></div>';
       });
-      li.innerHTML = head + '<div class="tl-sections">' + sections + '</div>';
+      li.innerHTML = '<div class="tl-card">' + head + '<div class="tl-sections">' + sections + '</div></div>';
       listEl.appendChild(li);
     });
 
@@ -559,11 +610,63 @@
     });
   }
 
+  function initLightbox() {
+    if (!document.body || typeof document.addEventListener !== 'function') return;
+    var overlay = document.createElement('div');
+    overlay.className = 'lightbox';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.innerHTML =
+      '<div class="lightbox-dialog">' +
+      '<img src="" alt="" />' +
+      '<div class="lightbox-bar">' +
+      '<span class="lightbox-caption"></span>' +
+      '<button type="button" class="lightbox-close">关闭预览 (Esc)</button>' +
+      '</div></div>';
+    document.body.appendChild(overlay);
+    var previewImg = overlay.querySelector('img');
+    var captionEl = overlay.querySelector('.lightbox-caption');
+    var closeBtn = overlay.querySelector('.lightbox-close');
+
+    function close() {
+      overlay.classList.remove('is-open');
+      overlay.setAttribute('aria-hidden', 'true');
+      previewImg.removeAttribute('src');
+    }
+
+    document.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || typeof target.closest !== 'function') return;
+      var shot = target.closest('.shot-img img, .feature-detail > img, .utility-grid img');
+      if (!shot) return;
+      previewImg.src = shot.currentSrc || shot.getAttribute('src') || '';
+      previewImg.alt = shot.getAttribute('alt') || '';
+      var card = shot.closest('.shot-item, .feature-detail, article');
+      var heading = card && card.querySelector('h4, h3, h2');
+      captionEl.textContent = (heading && heading.textContent) || previewImg.alt || '界面预览';
+      overlay.classList.add('is-open');
+      overlay.setAttribute('aria-hidden', 'false');
+    });
+
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay || event.target === closeBtn || event.target === previewImg) {
+        close();
+      }
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && overlay.classList.contains('is-open')) {
+        close();
+      }
+    });
+  }
+
   function init() {
     initCopyButtons();
     initReveal();
     initNav();
     initChangelogToggle();
+    initLightbox();
 
     /* 先渲染回退数据，保证首屏可用，再异步刷新 */
     renderDownloads(FALLBACK.releases);

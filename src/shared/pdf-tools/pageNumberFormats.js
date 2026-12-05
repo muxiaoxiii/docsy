@@ -23,7 +23,7 @@ export function pageNumberPresets(showTotal) {
   })
 }
 
-export const usesPageTotal = template => template.includes('{total}') || template.includes('{range}')
+export const usesPageTotal = (template) => template.includes('{total}') || template.includes('{range}')
 export function templateForTotal(template, showTotal, previousWithTotal = '') {
   if (showTotal && usesPageTotal(template)) return template
   const previous = PAGE_NUMBER_FORMATS.find((format) => format.withTotal === previousWithTotal)

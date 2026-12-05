@@ -1,6 +1,6 @@
 {
   "name": "docsy",
-  "version": "1.1.7",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -20,28 +20,28 @@
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
-    "@tauri-apps/api": "^2.0.0",
-    "@tauri-apps/plugin-dialog": "^2.0.0",
-    "@tauri-apps/plugin-fs": "^2.5.1",
-    "@tauri-apps/plugin-shell": "^2.0.0",
-    "element-plus": "^2.7.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tauri-apps/plugin-shell": "^2.6.0",
+    "element-plus": "^2.14.9",
     "marked": "^16.4.2",
-    "mathjax-full": "^3.2.1",
-    "mermaid": "^12.2.0",
-    "pdfjs-dist": "^6.4.299",
+    "mathjax-full": "^3.2.2",
+    "mermaid": "^12.4.1",
+    "pdfjs-dist": "^6.5.438",
     "pinia": "^2.1.0",
-    "vue": "^3.4.0",
-    "vue-router": "^4.3.0"
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@tauri-apps/cli": "^2.0.0",
-    "@vitejs/plugin-vue": "^6.0.8",
-    "eslint": "^10.7.0",
-    "eslint-plugin-vue": "^10.9.2",
-    "prettier": "^3.9.5",
-    "vite": "^7.3.6",
-    "vitest": "^4.1.8"
+    "@tauri-apps/cli": "^2.13.0",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-vue": "^10.13.0",
+    "prettier": "^3.10.2",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
   },
   "overrides": {
     "@xmldom/xmldom": "^0.9.12"

@@ -13,7 +13,12 @@
         </span>
       </button>
       <div class="sidebar-section-label">工作空间</div>
-      <el-menu v-motion-navigation="activeMenu" :default-active="activeMenu" @select="onMenuSelect" class="sidebar-menu">
+      <el-menu
+        v-motion-navigation="activeMenu"
+        :default-active="activeMenu"
+        @select="onMenuSelect"
+        class="sidebar-menu"
+      >
         <template v-for="(item, index) in menuItems" :key="item.route">
           <el-menu-item :index="item.route" :aria-label="item.label" :title="item.label">
             <span class="menu-index">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -78,7 +83,7 @@
       </el-header>
       <el-main ref="mainRef" class="app-main">
         <router-view v-slot="{ Component, route: currentRoute }">
-          <keep-alive :max="5">
+          <keep-alive :max="8">
             <component :is="Component" v-if="currentRoute.meta.keepAlive" :key="currentRoute.name" />
           </keep-alive>
           <component :is="Component" v-if="!currentRoute.meta.keepAlive" :key="currentRoute.name" />
@@ -88,7 +93,12 @@
         <div v-if="operationVisible" class="doclet-operation-panel">
           <DocletWorkingPet :message="operationMessage" :elapsed="operationElapsed">
             <template v-if="showCancel" #actions>
-              <button class="doclet-cancel-btn" @click="cancelCurrentOperation" title="请求停止；支持中断的任务会取消，其他任务完成当前步骤后停止后续">
+              <button
+                type="button"
+                class="doclet-cancel-btn"
+                @click="cancelCurrentOperation"
+                title="请求停止；支持中断的任务会取消，其他任务完成当前步骤后停止后续"
+              >
                 请求停止
               </button>
             </template>
@@ -125,15 +135,21 @@ const router = useRouter()
 const route = useRoute()
 const mainRef = ref(null)
 let pageEntrance
-watch(() => route.name, async () => {
-  await nextTick()
-  pageEntrance?.cancel()
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) return
-  pageEntrance = mainRef.value?.$el?.animate?.(
-    [{ opacity: 0.45, transform: 'translateY(6px)' }, { opacity: 1, transform: 'translateY(0)' }],
-    { duration: 240, easing: 'cubic-bezier(.2,.75,.25,1)' },
-  )
-})
+watch(
+  () => route.name,
+  async () => {
+    await nextTick()
+    pageEntrance?.cancel()
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) return
+    pageEntrance = mainRef.value?.$el?.animate?.(
+      [
+        { opacity: 0.45, transform: 'translateY(6px)' },
+        { opacity: 1, transform: 'translateY(0)' },
+      ],
+      { duration: 240, easing: 'cubic-bezier(.2,.75,.25,1)' },
+    )
+  },
+)
 onBeforeUnmount(() => pageEntrance?.cancel())
 
 const appStore = useAppStore()
@@ -176,7 +192,7 @@ function toggleSidebar() {
 }
 
 function applySettingsEvent(event) {
-  appStore.settings = { ...appStore.settings, ...(event.detail || {}) }
+  appStore.applySettingsPatch(event.detail || {})
 }
 
 function formatElapsed(ms) {
@@ -254,7 +270,6 @@ async function cancelCurrentOperation() {
   // Keep tracking until the actual worker finishes; a request is not completion.
   operationMessage.value = '已请求停止，正在等待当前步骤结束…'
   showCancel.value = false
-
 }
 
 let unlistenConversionTimeout = null
@@ -376,8 +391,15 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.header-runtime { display: flex; align-items: center; gap: 10px; }
-.browser-preview-note { font-size: 11px; color: var(--docsy-text-muted); }
+.header-runtime {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.browser-preview-note {
+  font-size: 11px;
+  color: var(--docsy-text-muted);
+}
 .app-container {
   --docsy-sidebar-width: clamp(212px, 18vw, 236px);
   --docsy-shell-header-height: clamp(62px, 8.4dvh, 76px);
@@ -442,7 +464,10 @@ onBeforeUnmount(() => {
 .app-aside.is-collapsed .sidebar-footer .footer-btn {
   gap: 0;
 }
-.app-aside.is-collapsed .sidebar-footer { flex-direction: column; padding: 8px 12px; }
+.app-aside.is-collapsed .sidebar-footer {
+  flex-direction: column;
+  padding: 8px 12px;
+}
 
 .app-aside::after {
   position: absolute;
@@ -703,12 +728,7 @@ onBeforeUnmount(() => {
 }
 
 .page-title {
-  font-family:
-    ui-rounded,
-    'SF Pro Rounded',
-    -apple-system,
-    'PingFang SC',
-    sans-serif;
+  font-family: var(--docsy-font-sans);
   font-size: 15px;
   font-weight: 700;
   color: var(--docsy-text-strong);
@@ -821,7 +841,10 @@ onBeforeUnmount(() => {
   .sidebar-footer .footer-btn {
     gap: 0;
   }
-  .sidebar-footer { flex-direction: column; padding: 8px 12px; }
+  .sidebar-footer {
+    flex-direction: column;
+    padding: 8px 12px;
+  }
 
   .app-header {
     padding: 0 18px;

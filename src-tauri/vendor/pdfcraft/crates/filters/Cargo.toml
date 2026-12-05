@@ -1,7 +1,7 @@
 [package]
 name = "pdfcraft-filters"
 description = "PDF stream filters (ISO 32000-2 §7.4): Flate, LZW, predictors, ASCII85, ASCIIHex, RunLength, CCITT Group 4 encoding and Group 3 and 4 decoding, JBIG2 encoding and decoding"
-version = "0.18.0"
+version = "0.21.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

@@ -25,12 +25,7 @@
       <div class="stage-glow" />
 
       <!-- Click Ripple Effects -->
-      <div
-        v-for="r in ripples"
-        :key="r.id"
-        class="click-ripple"
-        :style="{ left: `${r.x}px`, top: `${r.y}px` }"
-      >
+      <div v-for="r in ripples" :key="r.id" class="click-ripple" :style="{ left: `${r.x}px`, top: `${r.y}px` }">
         <span class="ripple-wave" />
         <span class="ripple-glyph">{{ r.glyph }}</span>
       </div>
@@ -39,29 +34,41 @@
       <div class="scene-card source-card" :class="{ 'card-flying': busy || processing }">
         <div class="card-badge-row">
           <span class="card-badge">{{ sceneMeta.sourceBadge }}</span>
-          <span class="card-sub-icon">{{ sceneMeta.sourceIcon }}</span>
+          <span class="card-sub-dot" />
         </div>
         <div class="card-content-preview">
-          <SceneIllustrations :scene="resolvedScene" type="source" :active="busy || processing" />
+          <SceneIllustrations
+            :scene="resolvedScene"
+            type="source"
+            :active="busy || processing || dragging || celebrating"
+            :ambient="motionActive && !reduced"
+          />
         </div>
         <div class="card-dogear" />
       </div>
 
       <!-- Center Transformation Stream & Portal -->
       <div class="stage-portal">
-        <SceneFlow class="stream-svg" :active="(busy || processing) && motionActive" />
+        <SceneFlow
+          class="stream-svg"
+          :active="(busy || processing || dragging) && motionActive"
+          :ambient="motionActive && !reduced"
+        />
 
-        <!-- Floating glyphs when processing -->
-        <div v-if="busy || processing" class="portal-glyphs">
-          <span
-            v-for="(glyph, idx) in sceneMeta.glyphs"
-            :key="idx"
-            class="glyph-item"
-            :class="`g-${idx + 1}`"
-          >
-            {{ glyph }}
-          </span>
-        </div>
+        <svg v-if="busy || processing" class="portal-sparks" viewBox="0 0 140 50" fill="none">
+          <path
+            class="spark-star s-1"
+            d="M 32 10 L 33.8 14.2 L 38 16 L 33.8 17.8 L 32 22 L 30.2 17.8 L 26 16 L 30.2 14.2 Z"
+            fill="var(--docsy-primary)"
+          />
+          <path
+            class="spark-star s-2"
+            d="M 106 8 L 107.6 11.4 L 111 13 L 107.6 14.6 L 106 18 L 104.4 14.6 L 101 13 L 104.4 11.4 Z"
+            fill="var(--docsy-accent)"
+          />
+          <circle class="spark-star s-3" cx="56" cy="36" r="2.2" fill="var(--docsy-accent)" />
+          <circle class="spark-star s-4" cx="88" cy="34" r="1.8" fill="var(--docsy-primary)" />
+        </svg>
       </div>
 
       <!-- Doclet Mascot in Center -->
@@ -73,10 +80,15 @@
       <div class="scene-card target-card" :class="{ 'card-received': busy || processing }">
         <div class="card-badge-row">
           <span class="card-badge badge-target">{{ sceneMeta.targetBadge }}</span>
-          <span class="card-sub-icon">{{ sceneMeta.targetIcon }}</span>
+          <span class="card-sub-dot is-target" />
         </div>
         <div class="card-content-preview">
-          <SceneIllustrations :scene="resolvedScene" type="target" :active="busy || processing" />
+          <SceneIllustrations
+            :scene="resolvedScene"
+            type="target"
+            :active="busy || processing || dragging || celebrating"
+            :ambient="motionActive && !reduced"
+          />
         </div>
         <div class="card-dogear" />
       </div>
@@ -130,6 +142,7 @@ const props = defineProps({
         'generic',
         'pdf-unlock',
         'pdf-merge',
+        'pdf-split',
         'pdf-compress',
         'pdf-anticopy',
         'pdf-extract',
@@ -161,7 +174,10 @@ const stageCanvasRef = ref(null)
 const { active: motionActive, reduced } = useMotionActivity(stageCanvasRef)
 const interactionTimers = new Set()
 function later(callback, delay) {
-  const timer = setTimeout(() => { interactionTimers.delete(timer); callback() }, delay)
+  const timer = setTimeout(() => {
+    interactionTimers.delete(timer)
+    callback()
+  }, delay)
   interactionTimers.add(timer)
 }
 onBeforeUnmount(() => interactionTimers.forEach(clearTimeout))
@@ -177,20 +193,22 @@ function handlePointerDown(e) {
   const x = Math.round(e.clientX - rect.left)
   const y = Math.round(e.clientY - rect.top)
   const id = Date.now() + Math.random()
-  const glyphs = sceneMeta.value?.glyphs?.length ? sceneMeta.value.glyphs : ['✨', '✦', '📑', '🎉', '💫']
+  const glyphs = ['✦', '❖', '◈', '⊹']
   const randomGlyph = glyphs[Math.floor(Math.random() * glyphs.length)]
   ripples.value.push({ id, x, y, glyph: randomGlyph })
   later(() => {
     ripples.value = ripples.value.filter((r) => r.id !== id)
   }, 850)
 
-  // 触发 Doclet 快乐点头回应
   playClickMotion()
 }
 
 const mascotMotion = computed(() => {
   if (props.celebrating) return 'celebrate'
-  if (props.busy || props.processing) return ['pdf-merge', 'pdf-compress', 'template', 'image-paddler'].includes(resolvedScene.value) ? 'working' : 'review'
+  if (props.busy || props.processing)
+    return ['pdf-merge', 'pdf-compress', 'template', 'image-paddler'].includes(resolvedScene.value)
+      ? 'working'
+      : 'review'
   if (props.dragging) return 'greet'
   if (nodActive.value) return clickMotion.value
   return 'look'
@@ -198,11 +216,8 @@ const mascotMotion = computed(() => {
 
 const SCENE_CONFIGS = {
   'pdf-unlock': {
-    sourceBadge: '.pdf 🔒',
-    sourceIcon: '🔑',
-    targetBadge: '.pdf 🔓',
-    targetIcon: '✨',
-    glyphs: ['🔑', '✨', '🔓', '✦'],
+    sourceBadge: '加密 PDF',
+    targetBadge: '已解锁',
     busyTitle: '正在分析解除安全限制…',
     busyDesc: '移除打印、复制或编辑限制，生成免密可用 PDF',
     defaultTitle: '选择或拖入加密 PDF',
@@ -211,22 +226,25 @@ const SCENE_CONFIGS = {
   },
   'pdf-merge': {
     sourceBadge: '多份文档',
-    sourceIcon: '📄',
     targetBadge: '合订 PDF',
-    targetIcon: '📑',
-    glyphs: ['📎', '📑', '🔗', '✦'],
     busyTitle: 'Doclet 正在装订合并文档…',
     busyDesc: '按所选顺序合并文档，并应用已设置的合并选项',
     defaultTitle: '添加需要合并的文档',
     defaultDesc: '按顺序合并 PDF；Word 自动转换，图片经预览确认后加入',
     actionLabel: '添加文件',
   },
+  'pdf-split': {
+    sourceBadge: '合并 PDF',
+    targetBadge: '多份章节',
+    busyTitle: 'Doclet 正在按页段拆分…',
+    busyDesc: '按设定的页码范围导出多个独立 PDF 文件',
+    defaultTitle: '选择需要拆分的 PDF',
+    defaultDesc: '按页码范围、章节边界或固定页数拆分为多个独立 PDF 文件',
+    actionLabel: '选择 PDF 文件',
+  },
   'pdf-compress': {
     sourceBadge: '原始 PDF',
-    sourceIcon: '📦',
     targetBadge: '瘦身 PDF',
-    targetIcon: '🍃',
-    glyphs: ['⚡', '📉', '🍃', '✦'],
     busyTitle: 'Doclet 正在智能压缩文档…',
     busyDesc: '按所选的无损优化或图片压缩设置处理文档',
     defaultTitle: '拖入大体积 PDF 文件',
@@ -235,22 +253,16 @@ const SCENE_CONFIGS = {
   },
   'pdf-anticopy': {
     sourceBadge: '普通 PDF',
-    sourceIcon: '📄',
     targetBadge: '防护 PDF',
-    targetIcon: '🛡️',
-    glyphs: ['🛡️', '🔒', '✨', '✦'],
-    busyTitle: 'Doclet 正在注入安全防复制层…',
+    busyTitle: 'Doclet 正在注入防复制层…',
     busyDesc: '按所选模式处理文本，降低直接复制或提取文字的便利性',
     defaultTitle: '添加需保护的 PDF 文档',
     defaultDesc: '按所选模式限制直接复制；无法保证阻止截图或 OCR，处理后请核对阅读效果',
     actionLabel: '添加文件',
   },
   'pdf-long-slice': {
-    sourceBadge: '长截图 / 长PDF',
-    sourceIcon: '📜',
+    sourceBadge: '长图 / PDF',
     targetBadge: 'A4 打印件',
-    targetIcon: '📄',
-    glyphs: ['✂️', '📏', '📄', '✦'],
     busyTitle: 'Doclet 正在智能切片分页…',
     busyDesc: '智能避让文字与缝隙，按 A4 纸张排版生成易打印文档',
     defaultTitle: '添加长截图或长图 PDF',
@@ -258,17 +270,17 @@ const SCENE_CONFIGS = {
     actionLabel: '选择长图文件',
   },
   'pdf-crop': {
-    sourceBadge: '原始页面', sourceIcon: '📄', targetBadge: '裁剪页面', targetIcon: '✂️',
-    glyphs: ['✂️', '📐', '📄', '✦'], busyTitle: '正在裁剪页面…',
-    busyDesc: '保留所选区域，生成新的 PDF 文件', defaultTitle: '选择需要裁剪的 PDF',
-    defaultDesc: '拖动边框选择保留区域，可应用到当前页或指定页面', actionLabel: '选择 PDF 文件',
+    sourceBadge: '原始页面',
+    targetBadge: '裁剪页面',
+    busyTitle: '正在裁剪页面…',
+    busyDesc: '保留所选区域，生成新的 PDF 文件',
+    defaultTitle: '选择需要裁剪的 PDF',
+    defaultDesc: '拖动边框选择保留区域，可应用到当前页或指定页面',
+    actionLabel: '选择 PDF 文件',
   },
   'pdf-extract': {
     sourceBadge: '源 PDF',
-    sourceIcon: '📑',
     targetBadge: '目标页面',
-    targetIcon: '🎯',
-    glyphs: ['✂️', '🎯', '📄', '✦'],
     busyTitle: 'Doclet 正在定向提取页面…',
     busyDesc: '按指定页码范围生成新的 PDF 文件',
     defaultTitle: '选择需要提取的 PDF',
@@ -277,10 +289,7 @@ const SCENE_CONFIGS = {
   },
   evidence: {
     sourceBadge: '证据材料',
-    sourceIcon: '📂',
     targetBadge: '证据册',
-    targetIcon: '⚖️',
-    glyphs: ['⚖️', '📜', '🔖', '✦'],
     busyTitle: 'Doclet 正在处理证据页段…',
     busyDesc: '按所选页段、纸张及页眉页脚规则处理证据材料',
     defaultTitle: '导入证据 PDF 或材料',
@@ -289,10 +298,7 @@ const SCENE_CONFIGS = {
   },
   template: {
     sourceBadge: 'Word 蓝图',
-    sourceIcon: '📝',
     targetBadge: '生成文书',
-    targetIcon: '⚡',
-    glyphs: ['📝', '⚡', '{ }', '✦'],
     busyTitle: 'Doclet 正在装配文书模板…',
     busyDesc: '智能解析标黄占位符，匹配数据自动批量生成',
     defaultTitle: '导入 Word 模板文件',
@@ -301,10 +307,7 @@ const SCENE_CONFIGS = {
   },
   'image-paddler': {
     sourceBadge: '原始照片',
-    sourceIcon: '📷',
-    targetBadge: '画框相片',
-    targetIcon: '🖼️',
-    glyphs: ['🖼️', '✂️', '✨', '✦'],
+    targetBadge: '画框排版',
     busyTitle: 'Doclet 正在调整白边与画框…',
     busyDesc: '计算对齐尺寸、应用精工留白与专业相框边距',
     defaultTitle: '添加待排版图片',
@@ -313,10 +316,7 @@ const SCENE_CONFIGS = {
   },
   'video-extract': {
     sourceBadge: '源视频',
-    sourceIcon: '🎬',
     targetBadge: '帧图片',
-    targetIcon: '📸',
-    glyphs: ['🎬', '⏱️', '⚡', '✦'],
     busyTitle: 'Doclet 正在扫描视频时间轴…',
     busyDesc: '按设置的频率或时间间隔提取视频帧',
     defaultTitle: '选择或拖入视频文件',
@@ -324,11 +324,8 @@ const SCENE_CONFIGS = {
     actionLabel: '选择视频',
   },
   generic: {
-    sourceBadge: '待处理文件',
-    sourceIcon: '📄',
-    targetBadge: '处理结果',
-    targetIcon: '✨',
-    glyphs: ['✨', '⚡', '📄', '✦'],
+    sourceBadge: '待处理',
+    targetBadge: '输出件',
     busyTitle: 'Doclet 正在处理中…',
     busyDesc: '正在执行文档操作，请稍候',
     defaultTitle: '选择或拖入文件',
@@ -357,7 +354,6 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   overflow: hidden;
 }
 
-/* ── Animation Stage ── */
 .stage-canvas {
   position: relative;
   display: flex;
@@ -371,7 +367,6 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   cursor: pointer;
 }
 
-/* ── Click Ripple & Particle Effects ── */
 .click-ripple {
   position: absolute;
   pointer-events: none;
@@ -408,15 +403,26 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   position: absolute;
   top: -8px;
   left: 0;
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--docsy-accent);
   user-select: none;
   animation: ripple-float-up 0.8s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
 }
 
 @keyframes ripple-float-up {
-  0% { transform: translate(-50%, 0) scale(0.6); opacity: 0; }
-  25% { transform: translate(-50%, -10px) scale(1.2); opacity: 1; }
-  100% { transform: translate(-50%, -32px) scale(0.8); opacity: 0; }
+  0% {
+    transform: translate(-50%, 0) scale(0.6);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(-50%, -10px) scale(1.2);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -32px) scale(0.8);
+    opacity: 0;
+  }
 }
 
 .stage-glow {
@@ -425,7 +431,7 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   border-radius: 50%;
   background: radial-gradient(
     ellipse at center,
-    color-mix(in srgb, var(--docsy-primary) 14%, transparent) 0%,
+    color-mix(in srgb, var(--docsy-primary) 13%, transparent) 0%,
     transparent 72%
   );
   filter: blur(24px);
@@ -437,48 +443,47 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
 .is-processing .stage-glow {
   background: radial-gradient(
     ellipse at center,
-    color-mix(in srgb, var(--docsy-primary) 28%, transparent) 0%,
+    color-mix(in srgb, var(--docsy-primary) 26%, transparent) 0%,
     transparent 72%
   );
 }
 
-/* ── Floating Document Cards ── */
 .scene-card {
   position: relative;
   z-index: 2;
-  width: 90px;
-  height: 114px;
+  width: 92px;
+  height: 116px;
   padding: 8px 9px;
   box-sizing: border-box;
-  background: var(--docsy-surface-elevated, #fff);
-  border: 1px solid var(--docsy-border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 8px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
+  background: var(--docsy-surface-elevated);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  box-shadow: var(--docsy-shadow-soft);
   display: flex;
   flex-direction: column;
-  transition: transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
+  transition:
+    transform 0.35s var(--ease-out),
+    box-shadow 0.3s ease;
   flex-shrink: 0;
 }
 
 .source-card {
-  transform: translate3d(calc(var(--look-x, 0) * 4px), calc(var(--look-y, 0) * 3px), 0) rotateY(calc(var(--look-x, 0) * 10deg)) rotateX(calc(var(--look-y, 0) * -6deg)) rotate(-3.5deg);
-  animation: float-source 4.2s ease-in-out infinite;
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.4, 1), box-shadow 0.3s ease;
+  animation: float-source 4.8s ease-in-out infinite;
 }
 
 .target-card {
-  transform: translate3d(calc(var(--look-x, 0) * 4px), calc(var(--look-y, 0) * 3px), 0) rotateY(calc(var(--look-x, 0) * 10deg)) rotateX(calc(var(--look-y, 0) * -6deg)) rotate(3.5deg);
-  animation: float-target 4.6s ease-in-out infinite 0.5s;
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.4, 1), box-shadow 0.3s ease;
+  animation: float-target 5.2s ease-in-out infinite 0.5s;
 }
 
 .is-dragging .source-card {
-  transform: translateY(-8px) scale(1.05) rotate(-6deg);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--docsy-primary) 20%, transparent);
+  animation: none;
+  transform: translateY(-8px) scale(1.04) rotate(-6deg);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--docsy-primary) 18%, transparent);
 }
 
 .is-dragging .target-card {
-  transform: translateY(-6px) scale(1.04) rotate(6deg);
+  animation: none;
+  transform: translateY(-6px) scale(1.03) rotate(5deg);
 }
 
 .card-flying {
@@ -489,38 +494,72 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   animation: pulse-target 1.8s ease-in-out infinite alternate 0.9s !important;
 }
 
+.is-celebrating .target-card {
+  animation: docsy-result-arrive 460ms cubic-bezier(0.2, 0.9, 0.3, 1.2) 1;
+}
+
 @keyframes float-source {
-  0%, 100% { transform: translateY(0) rotate(-3.5deg); }
-  50% { transform: translateY(-7px) rotate(-1.5deg); }
+  0%,
+  100% {
+    transform: translateY(0) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(-1.5deg);
+  }
 }
 
 @keyframes float-target {
-  0%, 100% { transform: translateY(0) rotate(3.5deg); }
-  50% { transform: translateY(-6px) rotate(5deg); }
+  0%,
+  100% {
+    transform: translateY(0) rotate(3deg);
+  }
+  50% {
+    transform: translateY(-5px) rotate(4.5deg);
+  }
 }
 
 @keyframes fly-source {
-  0% { transform: translateY(0) rotate(-3.5deg) scale(1); }
-  100% { transform: translateY(-9px) rotate(1deg) scale(1.04); }
+  0% {
+    transform: translateY(0) rotate(-3deg) scale(1);
+  }
+  100% {
+    transform: translateY(-8px) rotate(1deg) scale(1.04);
+  }
 }
 
 @keyframes pulse-target {
-  0% { transform: translateY(0) rotate(3.5deg) scale(1); }
-  100% { transform: translateY(-8px) rotate(-1deg) scale(1.05); }
+  0% {
+    transform: translateY(0) rotate(3deg) scale(1);
+  }
+  100% {
+    transform: translateY(-7px) rotate(-1deg) scale(1.05);
+  }
 }
 
-/* ── Card Header ── */
+@keyframes docsy-result-arrive {
+  from {
+    opacity: 0.4;
+    translate: -8px 4px;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
 .card-badge-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .card-badge {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
-  color: var(--docsy-text-strong, #1f2d26);
+  color: var(--docsy-text-muted);
   letter-spacing: -0.2px;
   white-space: nowrap;
 }
@@ -529,8 +568,16 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   color: var(--docsy-primary);
 }
 
-.card-sub-icon {
-  font-size: 11px;
+.card-sub-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--docsy-accent);
+  opacity: 0.72;
+}
+
+.card-sub-dot.is-target {
+  background: var(--docsy-primary);
 }
 
 .card-dogear {
@@ -539,212 +586,19 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   right: 0;
   width: 14px;
   height: 14px;
-  background: linear-gradient(135deg, transparent 50%, color-mix(in srgb, var(--docsy-text) 12%, transparent) 50%);
+  background: linear-gradient(135deg, transparent 50%, color-mix(in srgb, var(--docsy-text) 10%, transparent) 50%);
   border-bottom-left-radius: 4px;
   pointer-events: none;
 }
 
-/* ── Card Interior Lines ── */
 .card-content-preview {
   display: flex;
   flex-direction: column;
   gap: 5px;
   flex: 1;
+  min-height: 0;
 }
 
-.preview-line {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--docsy-border-subtle, rgba(0, 0, 0, 0.08));
-}
-
-.preview-line.wide { width: 100%; }
-.preview-line.medium { width: 75%; }
-.preview-line.short { width: 50%; }
-
-/* Scene-specific Card Interiors */
-.lock-shield-badge {
-  font-size: 14px;
-  margin: 3px 0;
-}
-
-.unlocked-badge {
-  font-size: 8.5px;
-  font-weight: 600;
-  color: #10b981;
-  background: color-mix(in srgb, #10b981 12%, transparent);
-  padding: 2px 4px;
-  border-radius: 3px;
-  white-space: nowrap;
-}
-
-.file-size-tag {
-  font-size: 8.5px;
-  font-weight: 600;
-  padding: 2px 4px;
-  border-radius: 3px;
-  white-space: nowrap;
-}
-
-.tag-heavy {
-  color: #d97706;
-  background: color-mix(in srgb, #d97706 12%, transparent);
-}
-
-.tag-slim {
-  color: #059669;
-  background: color-mix(in srgb, #059669 12%, transparent);
-}
-
-.copy-warning-badge {
-  font-size: 8.5px;
-  color: #ef4444;
-  white-space: nowrap;
-}
-
-.shield-watermark {
-  font-size: 15px;
-  margin: 2px auto;
-}
-
-.secured-tag {
-  font-size: 8.5px;
-  font-weight: 600;
-  color: var(--docsy-primary);
-  background: color-mix(in srgb, var(--docsy-primary) 12%, transparent);
-  padding: 2px 4px;
-  border-radius: 3px;
-  white-space: nowrap;
-}
-
-.bound-tag {
-  font-size: 8.5px;
-  font-weight: 600;
-  color: var(--docsy-primary);
-  margin-top: 2px;
-}
-
-.page-corner-tags {
-  display: flex;
-  gap: 3px;
-  font-size: 8px;
-  color: var(--docsy-text-muted);
-}
-
-.page-corner-tags .highlight {
-  color: var(--docsy-primary);
-  font-weight: 700;
-}
-
-.extracted-page-tag {
-  font-size: 8.5px;
-  font-weight: 700;
-  color: var(--docsy-primary);
-  background: color-mix(in srgb, var(--docsy-primary) 12%, transparent);
-  padding: 2px 4px;
-  border-radius: 3px;
-}
-
-.evidence-folder-tab {
-  font-size: 8.5px;
-  font-weight: 700;
-  color: #b45309;
-  background: color-mix(in srgb, #b45309 12%, transparent);
-  padding: 1px 4px;
-  border-radius: 2px;
-}
-
-.red-seal {
-  width: 22px;
-  height: 22px;
-  margin: 1px auto;
-  border: 1.5px solid #dc2626;
-  border-radius: 50%;
-  color: #dc2626;
-  font-size: 7px;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  letter-spacing: -0.5px;
-}
-
-.evidence-header-tag, .evidence-footer-tag {
-  font-size: 7px;
-  color: var(--docsy-text-muted);
-}
-
-.template-highlight-box {
-  background: #fef08a;
-  color: #854d0e;
-  font-size: 8.5px;
-  padding: 1px 3px;
-  border-radius: 2px;
-  font-family: var(--docsy-font-mono, monospace);
-  width: fit-content;
-}
-
-.template-filled-line {
-  font-size: 7.5px;
-  font-weight: 600;
-  color: var(--docsy-text-strong);
-}
-
-.polaroid-inner {
-  height: 52px;
-  background: #f1f5f9;
-  border-radius: 4px;
-  display: grid;
-  place-items: center;
-  font-size: 16px;
-}
-
-.framed-photo-preview {
-  height: 56px;
-  border: 3px solid #e2e8f0;
-  box-shadow: inset 0 0 4px rgba(0,0,0,0.06);
-  border-radius: 3px;
-  display: grid;
-  place-items: center;
-}
-
-.photo-inner-canvas {
-  width: 80%;
-  height: 80%;
-  background: linear-gradient(135deg, #a7f3d0, #38bdf8);
-  border-radius: 2px;
-}
-
-.film-strip-preview {
-  display: flex;
-  gap: 4px;
-  padding: 4px 0;
-  background: #1e293b;
-  border-radius: 3px;
-  justify-content: center;
-}
-
-.film-hole {
-  width: 6px;
-  height: 6px;
-  background: #fff;
-  border-radius: 1px;
-}
-
-.snapshot-frame {
-  height: 48px;
-  background: #0f172a;
-  border-radius: 4px;
-  display: grid;
-  place-items: center;
-}
-
-.timestamp-pill {
-  font-size: 7px;
-  color: #38bdf8;
-  font-family: var(--docsy-font-mono, monospace);
-}
-
-/* ── Center Transformation Portal ── */
 .stage-portal {
   position: absolute;
   top: 50%;
@@ -759,55 +613,57 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
 .stream-svg {
   width: 100%;
   height: 100%;
-  color: color-mix(in srgb, var(--docsy-primary) 32%, transparent);
+  color: color-mix(in srgb, var(--docsy-primary) 36%, transparent);
 }
 
-.stream-flow-line {
-  stroke-dashoffset: 0;
-  animation: stream-dash 1.6s linear infinite;
-}
-
-@keyframes stream-dash {
-  to { stroke-dashoffset: -16; }
-}
-
-.stream-dot {
-  fill: var(--docsy-primary);
-  filter: drop-shadow(0 0 3px var(--docsy-primary));
-}
-
-.portal-glyphs {
+.portal-sparks {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
 }
 
-.glyph-item {
-  position: absolute;
-  font-size: 13px;
-  animation: glyph-fly 1.8s cubic-bezier(0.2, 0.8, 0.4, 1) infinite;
+.spark-star {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: spark-fly 1.8s ease-in-out infinite;
   opacity: 0;
 }
 
-.glyph-item.g-1 { top: -4px; left: 24%; animation-delay: 0s; }
-.glyph-item.g-2 { top: 28px; left: 40%; animation-delay: 0.45s; }
-.glyph-item.g-3 { top: -8px; left: 60%; animation-delay: 0.9s; }
-.glyph-item.g-4 { top: 24px; left: 74%; animation-delay: 1.35s; }
-
-@keyframes glyph-fly {
-  0% { transform: translate(0, 8px) scale(0.6); opacity: 0; }
-  35% { opacity: 0.95; transform: translate(6px, -6px) scale(1.1); }
-  75% { opacity: 0.8; transform: translate(14px, -14px) scale(1); }
-  100% { opacity: 0; transform: translate(22px, -22px) scale(0.7); }
+.spark-star.s-2 {
+  animation-delay: 0.45s;
+}
+.spark-star.s-3 {
+  animation-delay: 0.9s;
+}
+.spark-star.s-4 {
+  animation-delay: 1.35s;
 }
 
-/* ── Mascot Container ── */
+@keyframes spark-fly {
+  0% {
+    transform: translateY(4px) scale(0.6);
+    opacity: 0;
+  }
+  40% {
+    transform: translateY(-4px) scale(1.1);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(-10px) scale(0.75);
+    opacity: 0;
+  }
+}
+
 .stage-mascot {
   position: relative;
   z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
-  transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) rotate(calc(var(--look-x, 0) * 6deg));
+  transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0)
+    rotate(calc(var(--look-x, 0) * 6deg));
   transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.4, 1);
 }
 
@@ -816,25 +672,16 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
 }
 
 @keyframes doclet-nod {
-  0%, 100% { transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) scale(1); }
-  45% { transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px - 9px), 0) scale(1.08) rotate(calc(var(--look-x, 0) * 8deg)); }
+  0%,
+  100% {
+    transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) scale(1);
+  }
+  45% {
+    transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px - 9px), 0) scale(1.08)
+      rotate(calc(var(--look-x, 0) * 8deg));
+  }
 }
 
-.mascot-ground-shadow {
-  width: 60px;
-  height: 10px;
-  margin-top: -6px;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.14) 0%, transparent 72%);
-  border-radius: 50%;
-  animation: shadow-breathe 2.4s ease-in-out infinite;
-}
-
-@keyframes shadow-breathe {
-  0%, 100% { transform: scale(1); opacity: 0.8; }
-  50% { transform: scale(0.85); opacity: 0.5; }
-}
-
-/* ── Descriptive Text & CTA ── */
 .stage-meta {
   display: flex;
   flex-direction: column;
@@ -846,7 +693,7 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
 .meta-title {
   font-size: 15px;
   font-weight: 700;
-  color: var(--docsy-text-strong, #1f2d26);
+  color: var(--docsy-text-strong);
   margin-bottom: 6px;
   letter-spacing: -0.2px;
 }
@@ -855,28 +702,29 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   margin: 0;
   font-size: 13px;
   line-height: 1.55;
-  color: var(--docsy-text-muted, #5b6862);
+  color: var(--docsy-text-muted);
   max-width: 400px;
 }
 
 .meta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   margin-top: 14px;
+}
+
+.meta-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .stage-cta-btn {
   padding: 8px 22px;
   font-weight: 600;
   border-radius: var(--docsy-radius);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--docsy-primary) 18%, transparent);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
-.stage-cta-btn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--docsy-primary) 28%, transparent);
-}
-
-/* ── Busy Progress Row ── */
 .meta-busy-row {
   display: inline-flex;
   align-items: center;
@@ -894,9 +742,18 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
 }
 
 @keyframes spark-pulse {
-  0% { transform: scale(0.95); box-shadow: 0 0 0 0 color-mix(in srgb, var(--docsy-primary) 70%, transparent); }
-  70% { transform: scale(1.1); box-shadow: 0 0 0 8px color-mix(in srgb, var(--docsy-primary) 0%, transparent); }
-  100% { transform: scale(0.95); box-shadow: 0 0 0 0 color-mix(in srgb, var(--docsy-primary) 0%, transparent); }
+  0% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--docsy-primary) 70%, transparent);
+  }
+  70% {
+    transform: scale(1.1);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--docsy-primary) 0%, transparent);
+  }
+  100% {
+    transform: scale(0.95);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--docsy-primary) 0%, transparent);
+  }
 }
 
 .meta-busy-title {
@@ -904,14 +761,13 @@ const sceneMeta = computed(() => SCENE_CONFIGS[resolvedScene.value] || SCENE_CON
   font-weight: 700;
   color: var(--docsy-primary);
 }
-</style>
 
-<style scoped>
-.source-card, .target-card { animation-iteration-count: 1; }
-.module-scene-stage:not(.is-processing) :is(.stream-flow-line, .flow-track) { animation: none; }
-.module-scene-stage.is-dragging .source-card { animation: none; transform: translateY(-8px) rotate(-6deg) scale(1.04); }
-.module-scene-stage.is-dragging .target-card { animation: none; transform: translateY(-4px) rotate(5deg); }
-.module-scene-stage.is-celebrating .target-card { animation: docsy-result-arrive 460ms cubic-bezier(.2,.9,.3,1.2) 1; }
-@keyframes docsy-result-arrive { from { opacity: .4; translate: -8px 4px; scale: .94; } to { opacity: 1; translate: 0 0; scale: 1; } }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
 </style>

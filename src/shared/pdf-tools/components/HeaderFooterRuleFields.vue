@@ -9,7 +9,14 @@
           ><el-switch v-model="headerInsertEnabledModel" size="small" aria-label="启用页眉文字" />
         </div>
         <div class="section-actions">
-          <el-button size="small" type="primary" plain :disabled="!headerInsertEnabled || !files.length" @click="headerTextEditor?.open()">逐文件编辑页眉</el-button>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :disabled="!headerInsertEnabled || !files.length"
+            @click="headerTextEditor?.open()"
+            >逐文件编辑页眉</el-button
+          >
           <el-button
             size="small"
             aria-label="添加页眉规则"
@@ -64,7 +71,11 @@
             <label>页眉来源</label>
             <el-select v-model="headerModeModel" aria-label="页眉来源">
               <el-option label="文件名" value="filename" />
-              <el-option v-if="headerMode === 'filename_extract'" label="文件名提取（原规则）" value="filename_extract" />
+              <el-option
+                v-if="headerMode === 'filename_extract'"
+                label="文件名提取（原规则）"
+                value="filename_extract"
+              />
               <el-option label="固定文本" value="custom" />
               <el-option label="按证据列表名称" value="per_file" />
             </el-select>
@@ -101,7 +112,6 @@
               v-model="effectiveHeaderSeqStartModel"
               :min="0"
               :max="9999"
-              size="small"
               controls-position="right"
               :disabled="headerNumberingSourceModel === 'default'"
             />
@@ -435,18 +445,34 @@
           <span>格式示例</span>
           <output class="page-number-preview" aria-live="polite">{{ pageNumberPreviewText }}</output>
           <HelpTooltip content="这里展示编号格式，纸面位置以页面预览为准；各文件的完整页码范围显示在下方列表。" />
-          <el-button v-if="showRuleEditor" size="small" text @click="$emit('editPageNumberRules')">分段与例外{{ pageNumberOverrideCount ? `（${pageNumberOverrideCount}）` : '' }}</el-button>
+          <el-button v-if="showRuleEditor" size="small" text @click="$emit('editPageNumberRules')"
+            >分段与例外{{ pageNumberOverrideCount ? `（${pageNumberOverrideCount}）` : '' }}</el-button
+          >
         </section>
       </template>
     </section>
-    <FilenameHeaderDialog ref="filenameHeaderDialog" :files="extractionFiles" :rule="selectedHeaderGroup?.filenameExtraction" @apply="applyFilenameExtraction" />
-    <HeaderTextEditorDialog ref="headerTextEditor" :files="files" :group="selectedHeaderGroup" :numbering-defaults="numberingDefaults" :index-offset="fileIndexOffset" :date-value="headerDateValue" :has-exceptions="hasHeaderExceptions" @apply="applyHeaderOverrides" />
+    <FilenameHeaderDialog
+      ref="filenameHeaderDialog"
+      :files="extractionFiles"
+      :rule="selectedHeaderGroup?.filenameExtraction"
+      @apply="applyFilenameExtraction"
+    />
+    <HeaderTextEditorDialog
+      ref="headerTextEditor"
+      :files="files"
+      :group="selectedHeaderGroup"
+      :numbering-defaults="numberingDefaults"
+      :index-offset="fileIndexOffset"
+      :date-value="headerDateValue"
+      :has-exceptions="hasHeaderExceptions"
+      @apply="applyHeaderOverrides"
+    />
   </div>
 </template>
 
 <script setup>
 import HelpTooltip from '../../components/HelpTooltip.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { pageNumberPresets, templateForTotal, usesPageTotal } from '../pageNumberFormats.js'
 import { Plus, InfoFilled, ArrowRight } from '@element-plus/icons-vue'
 import TextPlacementFields from './TextPlacementFields.vue'
@@ -458,10 +484,12 @@ import HeaderTextEditorDialog from './HeaderTextEditorDialog.vue'
 
 function debounce(fn, ms) {
   let timer
-  return (...args) => {
+  const debounced = (...args) => {
     clearTimeout(timer)
     timer = setTimeout(() => fn(...args), ms)
   }
+  debounced.cancel = () => clearTimeout(timer)
+  return debounced
 }
 
 const MODE_LABELS = {
@@ -605,7 +633,6 @@ const headerHistory = useHistory({
     emit('update:headerOffsetXMm', s.offsetXMm)
     emit('update:headerColor', s.color)
   },
-  onChange: () => emit('change'),
 })
 
 const footerTextHistory = useHistory({
@@ -625,7 +652,6 @@ const footerTextHistory = useHistory({
     emit('update:footerTextOffsetXMm', s.offsetXMm)
     emit('update:footerTextColor', s.color)
   },
-  onChange: () => emit('change'),
 })
 
 const pageNumberHistory = useHistory({
@@ -645,8 +671,47 @@ const pageNumberHistory = useHistory({
     emit('update:pageNumberOffsetXMm', s.offsetXMm)
     emit('update:pageNumberColor', s.color)
   },
-  onChange: () => emit('change'),
 })
+
+const pushHeaderHistory = debounce(() => headerHistory.push(), 500)
+const pushFooterTextHistory = debounce(() => footerTextHistory.push(), 500)
+const pushPageNumberHistory = debounce(() => pageNumberHistory.push(), 500)
+
+onBeforeUnmount(() => {
+  pushHeaderHistory.cancel()
+  pushFooterTextHistory.cancel()
+  pushPageNumberHistory.cancel()
+})
+
+// Reset per-group history stacks when switching active rule groups so
+// Undo/Redo never overwrites one group's placement with another's.
+watch(
+  () => props.selectedHeaderGroupId,
+  async () => {
+    pushHeaderHistory.cancel()
+    headerHistory.clear()
+    await nextTick()
+    headerHistory.push()
+  },
+)
+watch(
+  () => props.selectedFooterTextGroupId,
+  async () => {
+    pushFooterTextHistory.cancel()
+    footerTextHistory.clear()
+    await nextTick()
+    footerTextHistory.push()
+  },
+)
+watch(
+  () => props.selectedPageNumberGroupId,
+  async () => {
+    pushPageNumberHistory.cancel()
+    pageNumberHistory.clear()
+    await nextTick()
+    pageNumberHistory.push()
+  },
+)
 
 // Debounced watches: push history when placement params change
 watch(
@@ -658,7 +723,7 @@ watch(
     props.headerOffsetXMm,
     props.headerColor,
   ],
-  debounce(() => headerHistory.push(), 500),
+  pushHeaderHistory,
   { deep: true },
 )
 watch(
@@ -670,7 +735,7 @@ watch(
     props.footerTextOffsetXMm,
     props.footerTextColor,
   ],
-  debounce(() => footerTextHistory.push(), 500),
+  pushFooterTextHistory,
   { deep: true },
 )
 watch(
@@ -682,7 +747,7 @@ watch(
     props.pageNumberOffsetXMm,
     props.pageNumberColor,
   ],
-  debounce(() => pageNumberHistory.push(), 500),
+  pushPageNumberHistory,
   { deep: true },
 )
 
@@ -790,8 +855,16 @@ const selectedPageNumberGroup = computed(
 )
 const filenameHeaderDialog = ref(null)
 const headerTextEditor = ref(null)
-const extractionFiles = computed(() => props.files.filter(file => !selectedHeaderGroup.value?.fileIds?.length || selectedHeaderGroup.value.fileIds.includes(String(file.id || file.path))))
-function applyHeaderOverrides(overrides) { updateSelectedGroup('header', { fileHeaderOverrides: overrides }, true) }
+const extractionFiles = computed(() =>
+  props.files.filter(
+    (file) =>
+      !selectedHeaderGroup.value?.fileIds?.length ||
+      selectedHeaderGroup.value.fileIds.includes(String(file.id || file.path)),
+  ),
+)
+function applyHeaderOverrides(overrides) {
+  updateSelectedGroup('header', { fileHeaderOverrides: overrides }, true)
+}
 function applyFilenameExtraction(rule) {
   emit('request-header-rule-change', { mode: 'filename_extract', filenameExtraction: rule })
 }
@@ -806,7 +879,10 @@ function updateSelectedGroup(kind, patch, record = false) {
 function updateGroupNumbering(kind, patch) {
   const group = kind === 'header' ? selectedHeaderGroup.value : selectedPageNumberGroup.value
   if (!group) return
-  if (kind === 'header') { emit('request-header-numbering', patch); return }
+  if (kind === 'header') {
+    emit('request-header-numbering', patch)
+    return
+  }
   updateSelectedGroup(kind, { numbering: { source: 'default', ...(group.numbering || {}), ...patch } })
 }
 const headerNumberingSourceModel = computed({
@@ -870,11 +946,14 @@ watch(
     pageNumberTemplateModel.value = templateForTotal(template, showTotal, lastTemplateWithTotal)
   },
 )
-watch(() => props.pageNumberTemplate, template => {
-  if (customFormatEditing.value && usesPageTotal(template) !== props.pageNumberShowTotal) {
-    pageNumberShowTotalModel.value = usesPageTotal(template)
-  }
-})
+watch(
+  () => props.pageNumberTemplate,
+  (template) => {
+    if (customFormatEditing.value && usesPageTotal(template) !== props.pageNumberShowTotal) {
+      pageNumberShowTotalModel.value = usesPageTotal(template)
+    }
+  },
+)
 
 // Overlap detection
 const overlapWarnings = computed(() => {
@@ -1061,7 +1140,9 @@ function removePageNumberGroup(id) {
   font-size: 14px;
   color: var(--el-text-color-primary);
 }
-.page-number-sample > .el-button { margin-left: auto; }
+.page-number-sample > .el-button {
+  margin-left: auto;
+}
 /* 根容器：纵向排列三个区块，区块间留固定间距 */
 .hf-rule-fields {
   display: flex;
@@ -1072,7 +1153,7 @@ function removePageNumberGroup(id) {
 .hf-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding: 10px;
   border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
@@ -1107,8 +1188,9 @@ function removePageNumberGroup(id) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 4px;
-  padding-top: 8px;
+  min-height: 28px;
+  margin-top: 0;
+  padding-top: 6px;
   border-top: 0;
 }
 .section-label strong {
@@ -1230,9 +1312,6 @@ function removePageNumberGroup(id) {
   line-height: 1.4;
   margin-top: -2px;
 }
-</style>
-
-<style scoped>
 .hf-section-grid :deep(.rule-item > :is(.el-input, .el-select, .el-input-number)) {
   width: 100%;
   min-width: 0;
@@ -1240,13 +1319,5 @@ function removePageNumberGroup(id) {
 .hf-section-grid :deep(.rule-item > label) {
   display: inline-flex;
   align-items: center;
-}
-.section-label {
-  min-height: 28px;
-  margin-top: 0;
-  padding-top: 6px;
-}
-.hf-section {
-  gap: 6px;
 }
 </style>

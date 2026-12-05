@@ -168,7 +168,9 @@ export function useEvidencePdfDetection({
         .filter((candidate) => !isPageNumberCandidate(candidate) && isStrongNonPageFooterCandidate(candidate))
         .filter((candidate) => isReliableDetectedCandidate(candidate, totalPages))
         .map((candidate, index) => detectedElementFromCandidate(candidate, 'footerText', index, data.pages || [])),
-      ...pageNumberCandidates.map((candidate, index) => detectedElementFromCandidate(candidate, 'pageNumber', index, data.pages || [])),
+      ...pageNumberCandidates.map((candidate, index) =>
+        detectedElementFromCandidate(candidate, 'pageNumber', index, data.pages || []),
+      ),
     ]
     file.existingElements = mergeExistingElements(file.existingElements || [], detectedElements)
 

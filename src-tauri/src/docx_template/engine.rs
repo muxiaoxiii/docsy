@@ -20,13 +20,13 @@ use super::{TemplateField, TemplateMarkRef};
 pub fn inspect_docx(path: &str) -> Result<TemplateInspection> {
     let input_path = std::path::Path::new(path);
     let mut _converted_guard = None;
-    let (docx_path, converted_path) = if path.to_lowercase().ends_with(".doc") {
+    let docx_path = if path.to_lowercase().ends_with(".doc") {
         let converted = convert_doc_to_docx(input_path)?;
-        let display = converted.display().to_string();
+        // 临时转换的 .docx 仅用于本次读取，函数返回后由 _converted_guard 自动删除。
         _converted_guard = Some(TempPathGuard::new(converted.clone()));
-        (converted, Some(display))
+        converted
     } else {
-        (input_path.to_path_buf(), None)
+        input_path.to_path_buf()
     };
 
     let pkg = package::read_docx_package(&docx_path)?;
@@ -35,7 +35,7 @@ pub fn inspect_docx(path: &str) -> Result<TemplateInspection> {
     let checkbox_like_count = marks.iter().filter(|m| m.checkbox_like).count();
     Ok(TemplateInspection {
         input: path.to_string(),
-        converted_path,
+        converted_path: None,
         document_text,
         document_runs,
         summary: super::InspectionSummary {

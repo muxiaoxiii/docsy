@@ -24,7 +24,9 @@ const props = defineProps({
     default: '',
   },
 })
-const resolvedMotion = computed(() => props.motion || (/检测|分析|扫描|读取|预览/.test(props.message) ? 'review' : 'working'))
+const resolvedMotion = computed(
+  () => props.motion || (/检测|分析|扫描|读取|预览/.test(props.message) ? 'review' : 'working'),
+)
 </script>
 
 <style scoped>
@@ -79,5 +81,4 @@ const resolvedMotion = computed(() => props.motion || (/检测|分析|扫描|读
   color: var(--el-text-color-secondary);
   line-height: 1.4;
 }
-
 </style>

@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.88"
 name = "docsy-anydoc"
-version = "0.2.4"
+version = "0.2.5"
 build = false
 include = [
     "/src",
@@ -65,7 +65,7 @@ version = "0.4"
 version = "0.41.0"
 
 [dependencies.zip]
-version = "9.2.0"
+version = "9.9.0"
 features = ["deflate"]
 default-features = false
 

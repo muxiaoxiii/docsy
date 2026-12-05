@@ -1,7 +1,9 @@
 <template>
   <div v-if="batch" class="incoming-files-notice" role="status">
     <div>
-      <strong :title="batch.paths.join('\n')">{{ batch.paths.length }} 个文件 → {{ targetLabel }}{{ batch.source ? ` · 来自${batch.source}` : '' }}</strong>
+      <strong :title="batch.paths.join('\n')"
+        >{{ batch.paths.length }} 个文件 → {{ targetLabel }}{{ batch.source ? ` · 来自${batch.source}` : '' }}</strong
+      >
       <p>{{ receiving ? '正在导入…' : error || '等待目标工具接收，已有列表将保留。' }}</p>
     </div>
     <div class="incoming-actions">
@@ -19,7 +21,9 @@ const props = defineProps({
   receiving: Boolean,
   disabled: Boolean,
 })
-const targetLabel = computed(() => FILE_TRANSFER_TARGETS.find(item => item.id === props.batch?.target)?.label || '目标工具')
+const targetLabel = computed(
+  () => FILE_TRANSFER_TARGETS.find((item) => item.id === props.batch?.target)?.label || '目标工具',
+)
 defineEmits(['retry', 'discard'])
 </script>
 <style scoped>

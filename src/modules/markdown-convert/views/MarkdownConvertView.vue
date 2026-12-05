@@ -5,10 +5,18 @@
     </div>
 
     <ToolWorkspaceShell title="MD 转换" :description="MARKDOWN_CONVERSION_DESCRIPTION" :hide-toolbar="!files.length">
-      <IncomingFilesNotice :batch="incoming.pending.value" :error="incoming.error.value" :receiving="incoming.receiving.value" :disabled="incoming.blocked.value" @retry="incoming.retry" @discard="incoming.discard" />
+      <IncomingFilesNotice
+        :batch="incoming.pending.value"
+        :error="incoming.error.value"
+        :receiving="incoming.receiving.value"
+        :disabled="incoming.blocked.value"
+        @retry="incoming.retry"
+        @discard="incoming.discard"
+      />
       <template #toolbar>
-        <el-button type="primary" plain :disabled="converting" @click="selectFiles"> 添加文件 </el-button>
-        <el-button type="success" :loading="converting" :disabled="!hasPendingFiles" @click="runQueue">
+        <el-button :disabled="converting" @click="selectFiles"> 添加文件 </el-button>
+        <el-button v-if="converting" type="danger" plain @click="stopQueue"> 停止转换 </el-button>
+        <el-button type="primary" :loading="converting" :disabled="!hasPendingFiles" @click="runQueue">
           开始转换
         </el-button>
       </template>
@@ -46,7 +54,12 @@
           <div class="format-toolbar">
             <div class="format-group">
               <span class="field-label">MD 转出</span>
-              <el-radio-group v-model="fileOfficeFormat" v-motion-selection="fileOfficeFormat" :disabled="converting" size="small">
+              <el-radio-group
+                v-model="fileOfficeFormat"
+                v-motion-selection="fileOfficeFormat"
+                :disabled="converting"
+                size="small"
+              >
                 <el-radio-button v-for="option in MARKDOWN_OUTPUT_FORMATS" :key="option.value" :value="option.value">{{
                   option.label
                 }}</el-radio-button>
@@ -56,9 +69,25 @@
             <div v-if="fileOfficeFormat === 'docx'" class="style-group">
               <span class="field-label">版式</span>
               <el-select v-model="docxStyle" :disabled="converting" class="style-select" size="small">
-                <el-option label="通用专业版式" value="professional" />
-                <el-option label="法律文书版式" value="legal" />
-                <el-option label="紧凑工作版式" value="compact" />
+                <el-option
+                  v-for="preset in DOCX_STYLE_PRESETS"
+                  :key="preset.value"
+                  :label="preset.label"
+                  :value="preset.value"
+                >
+                  <div class="style-option">
+                    <span class="style-swatches" aria-hidden="true">
+                      <span
+                        v-for="(swatch, idx) in preset.swatches"
+                        :key="idx"
+                        class="style-swatch"
+                        :style="{ backgroundColor: swatch }"
+                      />
+                    </span>
+                    <span class="style-option-label">{{ preset.label }}</span>
+                    <span class="style-font-tag">{{ preset.fontTag }}</span>
+                  </div>
+                </el-option>
               </el-select>
             </div>
           </div>
@@ -72,6 +101,7 @@
                 v-model="pdfStartPage"
                 :min="1"
                 :precision="0"
+                :value-on-clear="null"
                 placeholder="起始页"
                 :disabled="converting"
                 size="small"
@@ -82,12 +112,35 @@
                 v-model="pdfEndPage"
                 :min="1"
                 :precision="0"
+                :value-on-clear="null"
                 placeholder="结束页"
                 :disabled="converting"
                 size="small"
                 controls-position="right"
               />
             </div>
+          </div>
+
+          <!-- Active Queue Scene Banner (visible while files are queued & converting/celebrating) -->
+          <div
+            v-if="files.length && (converting || celebrating)"
+            class="queue-scene-banner"
+            :class="{ 'is-converting': converting, 'is-celebrating': celebrating && !converting }"
+            role="status"
+          >
+            <DocletSprite
+              :interactive="false"
+              :size="42"
+              :motion="converting ? 'working' : 'celebrate'"
+              :gaze-tracking="false"
+            />
+            <div class="queue-scene-copy">
+              <strong>{{ converting ? activeConvertingStatus : summary || '转换已完成' }}</strong>
+              <span>{{
+                converting ? '正在按所选格式生成或提取文档…' : '可打开生成文件、所在文件夹或继续流转至其他工具'
+              }}</span>
+            </div>
+            <el-button v-if="converting" size="small" type="danger" plain @click="stopQueue">停止</el-button>
           </div>
 
           <!-- Main File Queue with Lively Empty Scene -->
@@ -111,7 +164,14 @@
             </template>
 
             <template #item-actions="{ item, index }">
-              <FileContinueMenu v-if="item.status === 'done' && item.outputPath" :paths="[item.outputPath]" source="MD 转换" exclude="markdown" size="small" :disabled="converting" />
+              <FileContinueMenu
+                v-if="item.status === 'done' && item.outputPath"
+                :paths="[item.outputPath]"
+                source="MD 转换"
+                exclude="markdown"
+                size="small"
+                :disabled="converting"
+              />
               <el-button
                 v-if="item.status === 'done' && item.outputPath"
                 link
@@ -120,6 +180,15 @@
                 @click="openOutput(item)"
               >
                 打开文件
+              </el-button>
+              <el-button
+                v-if="item.status === 'done' && item.outputPath"
+                link
+                type="primary"
+                size="small"
+                @click="openOutputDir(item)"
+              >
+                打开文件夹
               </el-button>
               <el-button
                 v-if="isMarkdownPath(item.path)"
@@ -206,26 +275,44 @@
               </p>
             </div>
 
-            <el-button
-              v-if="pasteText"
-              link
-              size="small"
-              class="clear-text-btn"
-              :disabled="pasteConverting"
-              @click="pasteText = ''"
-            >
-              清空
-            </el-button>
+            <div class="paste-header-actions">
+              <el-segmented
+                v-model="pasteViewMode"
+                size="small"
+                :disabled="pasteConverting"
+                :options="[
+                  { label: '编辑', value: 'edit' },
+                  { label: '预览', value: 'preview' },
+                ]"
+                aria-label="粘贴区视图"
+              />
+              <el-button link size="small" :disabled="pasteConverting" @click="pasteFromClipboard">粘贴</el-button>
+              <el-button
+                v-if="pasteText"
+                link
+                size="small"
+                class="clear-text-btn"
+                :disabled="pasteConverting"
+                @click="clearPasteText"
+              >
+                清空
+              </el-button>
+            </div>
           </div>
 
-          <!-- Textarea Editor Area -->
+          <!-- Textarea Editor / Live HTML Preview Area -->
           <div class="paste-editor-wrapper">
             <el-input
+              v-if="pasteViewMode === 'edit'"
               v-model="pasteText"
               :disabled="pasteConverting"
               type="textarea"
               placeholder="在此粘贴 Markdown 文本… 支持公式 $...$、表格、代码块与 Mermaid 图表"
             />
+            <div v-else class="paste-preview-pane">
+              <div v-if="pastePreviewHtml" v-html="pastePreviewHtml" />
+              <p v-else class="paste-preview-empty">暂无可预览的 Markdown 内容</p>
+            </div>
           </div>
 
           <!-- Paste Controls & Actions -->
@@ -233,7 +320,12 @@
             <div class="format-toolbar compact">
               <div class="format-group">
                 <span class="field-label">转出格式</span>
-                <el-radio-group v-model="pasteFormat" v-motion-selection="pasteFormat" :disabled="pasteConverting" size="small">
+                <el-radio-group
+                  v-model="pasteFormat"
+                  v-motion-selection="pasteFormat"
+                  :disabled="pasteConverting"
+                  size="small"
+                >
                   <el-radio-button
                     v-for="option in MARKDOWN_OUTPUT_FORMATS"
                     :key="option.value"
@@ -251,11 +343,46 @@
                   class="style-select"
                   size="small"
                 >
-                  <el-option label="通用专业版式" value="professional" />
-                  <el-option label="法律文书版式" value="legal" />
-                  <el-option label="紧凑工作版式" value="compact" />
+                  <el-option
+                    v-for="preset in DOCX_STYLE_PRESETS"
+                    :key="preset.value"
+                    :label="preset.label"
+                    :value="preset.value"
+                  >
+                    <div class="style-option">
+                      <span class="style-swatches" aria-hidden="true">
+                        <span
+                          v-for="(swatch, idx) in preset.swatches"
+                          :key="idx"
+                          class="style-swatch"
+                          :style="{ backgroundColor: swatch }"
+                        />
+                      </span>
+                      <span class="style-option-label">{{ preset.label }}</span>
+                      <span class="style-font-tag">{{ preset.fontTag }}</span>
+                    </div>
+                  </el-option>
                 </el-select>
               </div>
+            </div>
+
+            <div class="paste-output-dir-row">
+              <span class="field-label">输出目录</span>
+              <span class="paste-output-dir-path" :title="pasteOutputDir || '默认下载目录'">{{
+                pasteOutputDir || '默认下载目录'
+              }}</span>
+              <el-button link type="primary" size="small" :disabled="pasteConverting" @click="selectPasteOutputDir">
+                {{ pasteOutputDir ? '更改' : '选择目录' }}
+              </el-button>
+              <el-button
+                v-if="pasteOutputDir"
+                link
+                size="small"
+                :disabled="pasteConverting"
+                @click="resetPasteOutputDir"
+              >
+                恢复默认
+              </el-button>
             </div>
 
             <div class="paste-action-row">
@@ -267,8 +394,16 @@
                 size="default"
               />
 
-              <el-dropdown trigger="click" @command="copyPastedMarkdown">
-                <el-button :disabled="pasteConverting || !pasteText.trim()" size="default">
+              <el-dropdown
+                trigger="click"
+                :disabled="pasteConverting || copyingPaste || !pasteText.trim()"
+                @command="copyPastedMarkdown"
+              >
+                <el-button
+                  :disabled="pasteConverting || copyingPaste || !pasteText.trim()"
+                  :loading="copyingPaste"
+                  size="default"
+                >
                   <el-icon><CopyDocument /></el-icon>
                   <span style="margin: 0 4px">复制</span>
                   <el-icon class="el-icon--right"><ArrowDown /></el-icon>
@@ -292,13 +427,16 @@
               </el-dropdown>
 
               <el-button
-                type="success"
+                type="primary"
                 :loading="pasteConverting"
                 :disabled="pasteConverting || !pasteText.trim()"
                 size="default"
                 @click="convertPastedText"
               >
                 {{ pasteConverting ? pasteProgress || '转换中…' : '生成文件' }}
+              </el-button>
+              <el-button v-if="pasteConverting" type="danger" plain size="default" @click="cancelPasteConvert">
+                取消
               </el-button>
             </div>
 
@@ -310,9 +448,18 @@
             <el-alert v-if="pasteWarning" :title="pasteWarning" type="warning" :closable="false" show-icon />
 
             <div v-if="pasteOutputPath" class="paste-output-card">
-              <FileContinueMenu :paths="[pasteOutputPath]" source="MD 文本转换" exclude="markdown" size="small" :disabled="pasteConverting" />
               <span class="output-path" :title="pasteOutputPath">已生成：{{ pasteOutputPath }}</span>
-              <el-button link type="primary" size="small" @click="openPasteOutputDir">打开文件夹</el-button>
+              <div class="paste-output-actions">
+                <FileContinueMenu
+                  :paths="[pasteOutputPath]"
+                  source="MD 文本转换"
+                  exclude="markdown"
+                  size="small"
+                  :disabled="pasteConverting"
+                />
+                <el-button link type="primary" size="small" @click="openPasteOutput">打开文件</el-button>
+                <el-button link type="primary" size="small" @click="openPasteOutputDir">打开文件夹</el-button>
+              </div>
             </div>
           </div>
         </section>
@@ -327,6 +474,8 @@ import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import IncomingFilesNotice from '../../../shared/components/IncomingFilesNotice.vue'
 import { useIncomingFiles } from '../../../core/composables/useIncomingFiles.js'
 import {
+  DEFAULT_DOCX_STYLE,
+  DOCX_STYLE_PRESETS,
   MARKDOWN_OUTPUT_FORMATS,
   MARKDOWN_EXTENSIONS as markdownExtensions,
   OFFICE_EXTENSIONS as officeExtensions,
@@ -334,7 +483,9 @@ import {
   MARKDOWN_CONVERSION_DESCRIPTION,
   PDF_CONVERSION_LIMIT,
   OFFICE_EXTRACTION_LIMIT,
+  docxStyleHintText,
   markdownMediaHint,
+  migrateMarkdownPreferences,
 } from '../composables/conversionCapabilities.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { readFile } from '@tauri-apps/plugin-fs'
@@ -343,14 +494,20 @@ import { useQueueCancellation } from '../../../core/composables/useQueueCancella
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage, ElNotification } from 'element-plus'
 import { convertWithMedia } from '../composables/convertWithMedia.js'
-import { copyMarkdownContent, decodeMarkdownBytes } from '../composables/markdownClipboard.js'
+import {
+  copyMarkdownContent,
+  decodeMarkdownBytes,
+  markdownToClipboardPayload,
+} from '../composables/markdownClipboard.js'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
 import FileQueuePanel from '../../../shared/components/FileQueuePanel.vue'
 import MdConvertScene from '../components/MdConvertScene.vue'
+import DocletSprite from '../../../shared/components/DocletSprite.vue'
 import { withMinimumDuration, createCelebrationTrigger } from '../../../shared/animation.js'
 import { useWindowFileDrop } from '../../../core/composables/useWindowFileDrop.js'
 import { fileName, parentDir } from '../../../core/filePath.js'
-import { openPath, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
+import { tauriCallQuiet, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
 
 const files = ref([])
@@ -359,25 +516,25 @@ const celebrating = ref(false)
 const summary = ref('')
 const dragging = ref(false)
 const pasteText = ref('')
+const pasteViewMode = ref('edit')
 const pasteFormat = ref('docx')
+const pasteOutputDir = ref('')
 const pasteFileName = ref('')
 const pasteConverting = ref(false)
+const pasteCancelled = ref(false)
 const pasteOutputPath = ref('')
 const pasteWarning = ref('')
 const pasteProgress = ref('')
 const copyingPath = ref('')
+const copyingPaste = ref(false)
 const fileOfficeFormat = ref('docx')
 const inputEncoding = ref('auto')
-const docxStyle = ref('professional')
+const docxStyle = ref(DEFAULT_DOCX_STYLE)
+const docxStyleV2 = ref(true)
 const isResizing = ref(false)
 const triggerCelebration = createCelebrationTrigger(celebrating, 2400)
 
-const docxStyleHints = {
-  professional: '宋体正文 + Times New Roman + 商务深蓝标题',
-  legal: '仿宋正文 + Times New Roman + 首行缩进两字符',
-  compact: '宋体正文 + Times New Roman + 紧凑字号行距',
-}
-const docxStyleHint = computed(() => docxStyleHints[docxStyle.value] || '')
+const docxStyleHint = computed(() => docxStyleHintText(docxStyle.value))
 
 const pdfStartPage = ref(null)
 const pdfEndPage = ref(null)
@@ -389,13 +546,55 @@ let stopConvertResize = null
 const queueCancellation = useQueueCancellation()
 const PDF_CONVERT_OPERATION_ID = 'convert_pdf_text_layer:auto'
 
-const preference = useWorkspacePreferences('markdown-convert.workspace', {
-  inputEncoding,
-  fileOfficeFormat,
-  docxStyle,
-  pasteFormat,
-  pastePanelRatio,
-})
+const preference = useWorkspacePreferences(
+  'markdown-convert.workspace',
+  {
+    inputEncoding,
+    fileOfficeFormat,
+    docxStyle,
+    docxStyleV2,
+    pasteFormat,
+    pasteOutputDir,
+    pastePanelRatio,
+  },
+  { migrate: migrateMarkdownPreferences },
+)
+
+const pastePreviewHtml = computed(() =>
+  pasteText.value.trim() ? markdownToClipboardPayload(pasteText.value).html : '',
+)
+
+async function pasteFromClipboard() {
+  if (pasteConverting.value) return
+  try {
+    const text = await navigator.clipboard.readText()
+    if (!text) {
+      ElMessage.warning('剪贴板中没有文本内容')
+      return
+    }
+    pasteText.value = text
+    pasteViewMode.value = 'edit'
+    ElMessage.success('已从剪贴板粘贴 Markdown 文本')
+  } catch {
+    ElMessage.warning('无法读取系统剪贴板，请直接使用 Ctrl/Cmd + V 粘贴')
+  }
+}
+
+function clearPasteText() {
+  pasteText.value = ''
+  pasteViewMode.value = 'edit'
+}
+
+async function selectPasteOutputDir() {
+  if (pasteConverting.value) return
+  const selected = await open({ directory: true, multiple: false })
+  const dir = Array.isArray(selected) ? selected[0] : selected
+  if (dir && !pasteConverting.value) pasteOutputDir.value = dir
+}
+
+function resetPasteOutputDir() {
+  if (!pasteConverting.value) pasteOutputDir.value = ''
+}
 
 const hasPdfInQueue = computed(() => files.value.some((item) => extensionOf(item.path) === 'pdf'))
 const hasPendingFiles = computed(() =>
@@ -567,11 +766,19 @@ function syncQueuedOptions() {
 
 watch([fileOfficeFormat, docxStyle], syncQueuedOptions)
 
+function stopQueue() {
+  if (!converting.value) return
+  queueCancellation.cancel()
+  if (activeBackendOperationId.value) {
+    void tauriCallQuiet('cancel_operation', { operationId: activeBackendOperationId.value })
+  }
+}
+
 async function runQueue() {
   if (converting.value) return
-  let startPage = Number(pdfStartPage.value || 0)
-  let endPage = Number(pdfEndPage.value || 0)
-  if (startPage <= 0) startPage = 1
+  const startPage =
+    pdfStartPage.value != null && Number(pdfStartPage.value) > 0 ? Math.trunc(Number(pdfStartPage.value)) : null
+  const endPage = pdfEndPage.value != null && Number(pdfEndPage.value) > 0 ? Math.trunc(Number(pdfEndPage.value)) : null
   if (hasPdfInQueue.value && startPage && endPage && endPage < startPage) {
     ElMessage.error('PDF 结束页不能早于起始页')
     return
@@ -667,13 +874,16 @@ async function runQueue() {
 
 async function copyPastedMarkdown(mode) {
   const text = pasteText.value.trim()
-  if (!text || pasteConverting.value) return
+  if (!text || pasteConverting.value || copyingPaste.value) return
+  copyingPaste.value = true
   try {
     await copyMarkdownContent(text, mode)
     triggerCelebration()
     ElMessage.success(mode === 'plain' ? '已复制纯文本' : '已复制富文本，粘贴效果取决于目标软件')
   } catch (err) {
     ElMessage.error(userFacingError(err, '复制失败，请检查剪贴板权限'))
+  } finally {
+    copyingPaste.value = false
   }
 }
 
@@ -697,9 +907,15 @@ async function copyMarkdownFile(item) {
   }
 }
 
+function cancelPasteConvert() {
+  if (!pasteConverting.value) return
+  pasteCancelled.value = true
+}
+
 async function convertPastedText() {
   if (pasteConverting.value || !pasteText.value.trim()) return
   pasteConverting.value = true
+  pasteCancelled.value = false
   pasteOutputPath.value = ''
   pasteWarning.value = ''
   pasteProgress.value = '正在转换'
@@ -710,16 +926,19 @@ async function convertPastedText() {
         {
           text: pasteText.value,
           format: pasteFormat.value,
-          outputDir: null,
+          outputDir: pasteOutputDir.value || null,
           fileStem: pasteFileName.value.trim() || null,
           docxStyle: pasteFormat.value === 'docx' ? docxStyle.value : null,
         },
         (current, total) => {
+          if (pasteCancelled.value) throw new Error('操作已取消')
           pasteProgress.value = total && current < total ? `正在渲染公式与图表 ${current}/${total}` : '正在排版生成…'
         },
       )
     }, 700)
-    if (result.ok) {
+    if (pasteCancelled.value || (!result.ok && /操作已取消/.test(userFacingError(result.error, '')))) {
+      ElMessage.info('已取消文本转换')
+    } else if (result.ok) {
       pasteOutputPath.value = String(result.data?.output_path || '')
       pasteWarning.value = String(result.data?.warning || '')
       triggerCelebration()
@@ -732,12 +951,20 @@ async function convertPastedText() {
   }
 }
 
+async function openPasteOutput() {
+  if (pasteOutputPath.value) await openPathWithFeedback(pasteOutputPath.value, '无法打开输出文件')
+}
+
 async function openPasteOutputDir() {
-  if (pasteOutputPath.value) await openPath(parentDir(pasteOutputPath.value))
+  if (pasteOutputPath.value) await openPathWithFeedback(parentDir(pasteOutputPath.value), '无法打开目标文件夹')
 }
 
 async function openOutput(item) {
-  if (item?.outputPath) await openPath(item.outputPath)
+  if (item?.outputPath) await openPathWithFeedback(item.outputPath, '无法打开输出文件')
+}
+
+async function openOutputDir(item) {
+  if (item?.outputPath) await openPathWithFeedback(parentDir(item.outputPath), '无法打开目标文件夹')
 }
 
 async function handleDroppedPaths(paths) {
@@ -761,12 +988,22 @@ useWindowFileDrop({
 })
 
 const incomingReady = ref(false)
-const incoming = useIncomingFiles('markdown-convert', async ({ paths }) => {
-  await loadFiles(paths)
-  return paths.every(path => files.value.some(file => file.path === path))
-}, { ready: () => incomingReady.value, busy: () => converting.value || pasteConverting.value })
-onMounted(() => void preference.start().finally(() => { incomingReady.value = true }))
+const incoming = useIncomingFiles(
+  'markdown-convert',
+  async ({ paths }) => {
+    await loadFiles(paths)
+    return paths.every((path) => files.value.some((file) => file.path === path))
+  },
+  { ready: () => incomingReady.value, busy: () => converting.value || pasteConverting.value },
+)
+onMounted(
+  () =>
+    void preference.start().finally(() => {
+      incomingReady.value = true
+    }),
+)
 onBeforeUnmount(() => {
+  pasteCancelled.value = true
   stopConvertResize?.()
   triggerCelebration.cancel?.()
   void preference.stop()
@@ -778,10 +1015,22 @@ defineExpose({
   hasPendingFiles,
   fileOfficeFormat,
   docxStyle,
+  pdfStartPage,
+  pdfEndPage,
+  pasteText,
+  pasteViewMode,
+  pastePreviewHtml,
+  pasteOutputDir,
+  pasteConverting,
   loadFiles,
   runQueue,
+  stopQueue,
   clearFiles,
   removeFile,
+  openOutputDir,
+  openPasteOutput,
+  convertPastedText,
+  cancelPasteConvert,
 })
 </script>
 
@@ -801,7 +1050,9 @@ defineExpose({
   min-height: 0;
   height: 100%;
 }
-.file-panel { min-height: 0; }
+.file-panel {
+  min-height: 0;
+}
 
 .convert-workspace.is-resizing {
   cursor: col-resize !important;
@@ -889,6 +1140,13 @@ defineExpose({
   line-height: 1.45;
 }
 
+.paste-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
 .clear-text-btn {
   font-size: 12px;
   color: var(--docsy-text-muted);
@@ -932,7 +1190,46 @@ defineExpose({
 }
 
 .style-select {
-  width: 140px;
+  width: 196px;
+}
+
+.style-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.style-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.style-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+}
+
+.style-option-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.style-font-tag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--docsy-surface-muted);
+  color: var(--docsy-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .feature-pill {
@@ -993,13 +1290,55 @@ defineExpose({
 }
 
 /* ── File Queue Panel in Left Column ── */
+.queue-scene-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: color-mix(in srgb, var(--docsy-primary-soft) 72%, var(--docsy-surface-elevated));
+}
+
+.queue-scene-banner.is-celebrating {
+  border-color: color-mix(in srgb, var(--docsy-primary) 34%, var(--docsy-border-subtle));
+  background: var(--docsy-primary-soft);
+}
+
+.queue-scene-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queue-scene-copy strong {
+  color: var(--docsy-primary);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-scene-copy span {
+  color: var(--docsy-text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .file-panel > :deep(.file-queue-panel) {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
-.file-panel > :deep(.file-queue-panel:has(.md-convert-scene)) { min-height: 260px; }
+.file-panel > :deep(.file-queue-panel:has(.md-convert-scene)) {
+  min-height: 260px;
+}
 
 /* ── Left Panel Bottom Footer Bar ── */
 .panel-bottom-bar {
@@ -1138,6 +1477,43 @@ defineExpose({
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--docsy-primary) 16%, transparent);
 }
 
+.paste-preview-pane {
+  flex: 1;
+  min-height: 120px;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface);
+}
+
+.paste-preview-empty {
+  margin: 24px 0;
+  color: var(--docsy-text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.paste-output-dir-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface);
+  font-size: 12px;
+}
+
+.paste-output-dir-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--docsy-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .paste-footer-controls {
   display: flex;
   flex-direction: column;
@@ -1147,8 +1523,13 @@ defineExpose({
 
 .paste-action-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.paste-action-row > :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .file-name-input {
@@ -1194,6 +1575,7 @@ defineExpose({
 
 .paste-output-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1204,7 +1586,20 @@ defineExpose({
   font-size: 12px;
 }
 
+.paste-output-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.paste-output-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .output-path {
+  flex: 1 1 180px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1243,7 +1638,9 @@ defineExpose({
     flex: 0 0 auto;
     height: auto;
   }
-  .conversion-panel { min-height: 520px; }
+  .conversion-panel {
+    min-height: 440px;
+  }
 
   .convert-resizer {
     display: none;

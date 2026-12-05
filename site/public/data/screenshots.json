@@ -4,13 +4,13 @@
       "src": "assets/screenshots/shot-convert.png?v=1.1.2",
       "alt": "Docsy Markdown 转换界面",
       "title": "Markdown 转换",
-      "description": "文件批量转换与粘贴转换并排使用，按输出格式选择版式。"
+      "description": "支持 6 套 Word 版式（默认仿宋法律文书），粘贴区支持实时编辑/预览切换。"
     },
     {
       "src": "assets/screenshots/shot-evidence.png?v=1.1.2",
       "alt": "Docsy 证据合并界面",
       "title": "证据合并",
-      "description": "页面处理、页眉页脚与页码分组设置，编号格式独立预览。"
+      "description": "三层检测旧页眉旧页码，统一 A4 与连续页码，可导出仿宋实线边框 Word 证据目录。"
     },
     {
       "src": "assets/screenshots/home.png?v=1.1.2",
@@ -22,7 +22,7 @@
       "src": "assets/screenshots/shot-template.png?v=1.1.2",
       "alt": "Docsy 文书模板界面",
       "title": "文书模板",
-      "description": "建立变量模板、填写信息，或从 Excel 批量生成文书。"
+      "description": "建立变量模板，支持未填必填筛选、历史搜索、清空重填与 Excel 批量生成。"
     },
     {
       "src": "assets/screenshots/shot-image.png?v=1.1.2",
@@ -34,13 +34,13 @@
       "src": "assets/screenshots/shot-pdf-tools.png?v=1.1.2",
       "alt": "Docsy PDF 工具界面",
       "title": "PDF 工具",
-      "description": "按需选择合并、拆分、提取、压缩与解锁操作。"
+      "description": "集成可视化选页提取、四边百分比精确裁剪、批量分段拆分与长图切片 A4。"
     },
     {
       "src": "assets/screenshots/shot-video.png?v=1.1.2",
       "alt": "Docsy 视频抽帧界面",
       "title": "视频抽帧",
-      "description": "设置时间范围和抽帧方式，再筛选需要保留的画面。"
+      "description": "范围时间格式校验与帧数预估，支持时间戳水印、智能去重选图与重置人工决定。"
     }
   ]
 }

@@ -24,14 +24,14 @@
             platform: 'windows',
             os: 'Windows 10 / 11（64 位）',
             type: 'zip',
-            version: '12.3.2',
+            version: '12.4.2',
             command: '',
-            url: 'https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip',
-            size: 24536601,
+            url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip',
+            size: 28183147,
             sha256:
-              '8941870a604e7c87ed24566b038d46c24ce76616254d2383c578f60c0677f202',
+              'db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d',
             mirror_url:
-              'https://gh-proxy.com/https://github.com/qpdf/qpdf/releases/download/v12.3.2/qpdf-12.3.2-msvc64.zip',
+              'https://gh-proxy.com/https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip',
             note: '官方 msvc64 压缩包；也可以在 Docsy 设置页直接「下载安装到 Docsy」自动安装',
           },
         ],
@@ -56,14 +56,14 @@
             platform: 'windows',
             os: 'Windows 10 / 11（64 位）',
             type: 'zip',
-            version: '26.02.0-0',
+            version: '26.09.0-0',
             command: '',
-            url: 'https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip',
-            size: 16138240,
+            url: 'https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip',
+            size: 43709956,
             sha256:
-              '993e4a94376ed712fafc7058d724ea0b943d118bbd2305cd9ed55174eb85cda5',
+              '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0',
             mirror_url:
-              'https://gh-proxy.com/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.02.0-0/Release-26.02.0-0.zip',
+              'https://gh-proxy.com/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip',
             note: 'Poppler 社区 Windows 打包（官方推荐）；也可以让 Docsy 自动安装',
           },
         ],
@@ -136,9 +136,12 @@
     var download = '';
     if (entry.type === 'brew') {
       download =
+        '<div class="brew-cmd-group">' +
         '<a class="btn btn-primary btn-sm" href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener">' +
         ICONS.download + ' Homebrew 公式</a>' +
-        '<code class="code-inline">' + escapeHtml(entry.command) + '</code>';
+        '<code class="code-inline">' + escapeHtml(entry.command) + '</code>' +
+        '<button class="copy-btn" type="button" data-copy-text="' + escapeHtml(entry.command) + '" aria-label="复制 Homebrew 安装命令">' + ICONS.copy + '</button>' +
+        '</div>';
     } else {
       var hashRow = '';
       if (entry.sha256) {

@@ -9,7 +9,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { writeTextFile } from '@tauri-apps/plugin-fs'
 import { fileName, parentDir, stripExtension } from '../../../core/filePath.js'
-import { openPath, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
+import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import {
   normalizeSuggestionSearchText,
   PUBLIC_CAUSE_ACTIONS,
@@ -195,15 +196,21 @@ export function useTemplateState() {
     return fields
   })
   const fieldSearch = ref('')
+  const onlyUnfilledRequired = ref(false)
+  const historySearch = ref('')
   const filteredRenderableFields = computed(() => {
     const query = fieldSearch.value.trim().toLowerCase()
-    if (!query) return renderableTemplateFields.value
-    return renderableTemplateFields.value.filter(
-      (field) =>
+    const onlyReq = onlyUnfilledRequired.value
+    if (!query && !onlyReq) return renderableTemplateFields.value
+    return renderableTemplateFields.value.filter((field) => {
+      if (onlyReq && (!field.required || !isEmptyValue(formValues[fieldFormKey(field)]))) return false
+      if (!query) return true
+      return (
         field.label?.toLowerCase().includes(query) ||
         field.name?.toLowerCase().includes(query) ||
-        (field.semanticKey || '').toLowerCase().includes(query),
-    )
+        (field.semanticKey || '').toLowerCase().includes(query)
+      )
+    })
   })
 
   // Fill-page position entries: same-name multi-position (fillAllPositions)
@@ -266,13 +273,17 @@ export function useTemplateState() {
   })
   const filteredFillPositionEntries = computed(() => {
     const query = fieldSearch.value.trim().toLowerCase()
-    if (!query) return fillPositionEntries.value
-    return fillPositionEntries.value.filter(
-      (field) =>
+    const onlyReq = onlyUnfilledRequired.value
+    if (!query && !onlyReq) return fillPositionEntries.value
+    return fillPositionEntries.value.filter((field) => {
+      if (onlyReq && (!field.required || !isEmptyValue(formValues[fieldFormKey(field)]))) return false
+      if (!query) return true
+      return (
         field.label?.toLowerCase().includes(query) ||
         field.name?.toLowerCase().includes(query) ||
-        (field.semanticKey || '').toLowerCase().includes(query),
-    )
+        (field.semanticKey || '').toLowerCase().includes(query)
+      )
+    })
   })
   const formValues = reactive({})
   const referenceSelections = reactive({})
@@ -339,6 +350,44 @@ export function useTemplateState() {
   let fillPreviewRequestSeq = 0
 
   const groupedHistoryRuns = computed(() => groupHistoryRuns(historyRuns.value))
+  function runMatchesKeyword(run, keyword) {
+    if ((run.templateName || '').toLowerCase().includes(keyword)) return true
+    if ((run.outputPath || '').toLowerCase().includes(keyword)) return true
+    if (
+      Array.isArray(run.fieldSummaries) &&
+      run.fieldSummaries.some(
+        (item) =>
+          (item.label || '').toLowerCase().includes(keyword) || (item.display || '').toLowerCase().includes(keyword),
+      )
+    ) {
+      return true
+    }
+    const vals = run.fieldValues || {}
+    return Object.entries(vals).some(([k, v]) => {
+      if (k.toLowerCase().includes(keyword)) return true
+      if (typeof v === 'string') return v.toLowerCase().includes(keyword)
+      if (Array.isArray(v)) return JSON.stringify(v).toLowerCase().includes(keyword)
+      return String(v ?? '')
+        .toLowerCase()
+        .includes(keyword)
+    })
+  }
+  const filteredGroupedHistoryRuns = computed(() => {
+    const keyword = historySearch.value.trim().toLowerCase()
+    if (!keyword) return groupedHistoryRuns.value
+    return groupedHistoryRuns.value
+      .map((group) => {
+        if ((group.templateName || '').toLowerCase().includes(keyword)) return group
+        const matchingRuns = group.runs.filter((run) => runMatchesKeyword(run, keyword))
+        return matchingRuns.length ? { ...group, runs: matchingRuns } : null
+      })
+      .filter(Boolean)
+  })
+  const unfilledRequiredCount = computed(
+    () =>
+      renderableTemplateFields.value.filter((field) => field.required && isEmptyValue(formValues[fieldFormKey(field)]))
+        .length,
+  )
   const templatePreview = computed(() =>
     buildTemplatePreview(documentRuns.value, documentText.value, fieldRows.value, previewSampleValues),
   )
@@ -1313,7 +1362,11 @@ export function useTemplateState() {
     return segments
   }
 
-  function onRowTypeChange(row) {
+  function onRowTypeChange(row, nextType) {
+    if (nextType !== undefined && row.type !== nextType) {
+      pushUndoSnapshot('修改字段类型')
+      row.type = nextType
+    }
     const usage = rowUsage(row)
     if (usage === 'prefix' || usage === 'suffix') {
       row.required = false
@@ -1673,6 +1726,22 @@ export function useTemplateState() {
     ElMessage.success('已填入该次历史表单')
   }
 
+  async function deleteHistoryRun(run) {
+    if (run?.id == null) return
+    const result = await tauriCallSafe('delete_template_generation_run', { runId: run.id })
+    if (!result.ok) {
+      ElMessage.error(userFacingError(result.error, '删除历史记录失败'))
+      return
+    }
+    historyRuns.value = historyRuns.value.filter((item) => item.id !== run.id)
+    ElMessage.success('已删除该条历史记录')
+    if (templatePath.value) {
+      cachedFieldSuggestions = null
+      cachedSemanticSuggestions = null
+      void loadHistoryContext(false)
+    }
+  }
+
   async function deleteTemplate(item) {
     if (!item?.path) return
     try {
@@ -2007,6 +2076,7 @@ export function useTemplateState() {
       return false
     }
     renderedOutputPath.value = ''
+    onlyUnfilledRequired.value = false
     templatePath.value = path
     templateManifest.value = result.data
     loadFilenameTokens(result.data)
@@ -2067,6 +2137,17 @@ export function useTemplateState() {
         formValues[key] = ''
       }
     }
+  }
+
+  function resetCurrentForm() {
+    if (!templateManifest.value || rendering.value || batchProcessing.value) return
+    for (const key of Object.keys(typeOverrides)) delete typeOverrides[key]
+    clearStructureOverrides()
+    resetFormValues((templateManifest.value.fields || []).filter(isRenderableField))
+    renderedOutputPath.value = ''
+    onlyUnfilledRequired.value = false
+    scheduleHistoryRefresh()
+    ElMessage.success('已清空当前填写内容')
   }
 
   // ── Fill Preview ──────────────────────────────────────────────────────────────
@@ -2356,7 +2437,17 @@ export function useTemplateState() {
   }
 
   async function openExportFolder() {
-    if (exportResultDir) await openPath(exportResultDir)
+    if (exportResultDir) await openPathWithFeedback(exportResultDir, '无法打开导出文件夹')
+  }
+
+  async function openTemplatePath(path) {
+    if (path) await openPathWithFeedback(path, '无法打开目标文件')
+  }
+
+  async function openRenderedOutputDir() {
+    if (renderedOutputPath.value) {
+      await openPathWithFeedback(parentDir(renderedOutputPath.value), '无法打开输出文件夹')
+    }
   }
 
   function scheduleHistoryRefresh() {
@@ -2928,6 +3019,8 @@ export function useTemplateState() {
     rendering,
     renderedOutputPath,
     fieldSearch,
+    onlyUnfilledRequired,
+    unfilledRequiredCount,
     renderableTemplateFields,
     filteredFillPositionEntries,
     filteredRenderableFields,
@@ -2940,7 +3033,9 @@ export function useTemplateState() {
 
     // History tab state
     historyRunsLoading,
+    historySearch,
     groupedHistoryRuns,
+    filteredGroupedHistoryRuns,
     expandedHistoryGroups,
 
     // Settings state
@@ -2994,6 +3089,7 @@ export function useTemplateState() {
     editTemplateFromLibrary,
     deleteTemplate,
     renderTemplate,
+    resetCurrentForm,
     handleBatchCommand,
     scheduleHistoryRefresh,
     completeField,
@@ -3013,6 +3109,7 @@ export function useTemplateState() {
     // History tab events
     loadTemplateHistoryRuns,
     applyHistoryRun,
+    deleteHistoryRun,
     openHistoryTemplate,
     expandHistoryGroup,
     collapseHistoryGroup,
@@ -3041,7 +3138,8 @@ export function useTemplateState() {
     openBatchSaveFromCompletion,
 
     // Re-exports for template event handlers
-    openPath,
+    openPath: openTemplatePath,
+    openRenderedOutputDir,
     syncReferenceSourceFromKey,
   }
 }

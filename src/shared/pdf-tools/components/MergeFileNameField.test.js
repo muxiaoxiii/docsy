@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
-vi.mock('vue', async original => ({ ...(await original()), useSSRContext: () => ({ modules: new Set() }) }))
+vi.mock('vue', async (original) => ({ ...(await original()), useSSRContext: () => ({ modules: new Set() }) }))
 import MergeFileNameField from './MergeFileNameField.vue'
 
 describe('merge file naming', () => {
   it('offers original Word and image names rather than temporary converted PDFs', () => {
-    const props = reactive({ modelValue: '', fallback: '合并文件.pdf', files: [
-      { path: '/tmp/converted.pdf', sourcePath: '/材料/合同.docx' },
-      { path: '/tmp/images.pdf', sourcePaths: ['/材料/照片.jpg', '/材料/凭证.png'] },
-      '/材料/附件.pdf',
-    ] })
+    const props = reactive({
+      modelValue: '',
+      fallback: '合并文件.pdf',
+      files: [
+        { path: '/tmp/converted.pdf', sourcePath: '/材料/合同.docx' },
+        { path: '/tmp/images.pdf', sourcePaths: ['/材料/照片.jpg', '/材料/凭证.png'] },
+        '/材料/附件.pdf',
+      ],
+    })
     const emit = vi.fn()
     const state = MergeFileNameField.setup(props, { emit, expose: vi.fn() })
     expect(state.choices.value).toEqual(['/材料/合同.docx', '/材料/照片.jpg', '/材料/凭证.png', '/材料/附件.pdf'])

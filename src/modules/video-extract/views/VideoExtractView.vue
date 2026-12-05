@@ -1,9 +1,26 @@
 <template>
   <ToolWorkspaceShell title="视频抽帧" description="从视频中按频率或间隔提取帧图片">
     <template #header-actions>
-      <el-button type="success" :loading="extracting" :disabled="analyzingSelection || !videoPath || !ffmpegStatus.available || (settings.timestamp.enabled && !ffmpegStatus.has_drawtext)" @click="extractFrames">开始抽帧</el-button>
+      <el-button v-if="extracting" type="danger" plain @click="cancelExtraction">取消抽帧</el-button>
+      <el-button
+        type="primary"
+        :loading="extracting"
+        :disabled="
+          analyzingSelection ||
+          !videoPath ||
+          !ffmpegStatus.available ||
+          (settings.timestamp.enabled && !ffmpegStatus.has_drawtext)
+        "
+        @click="extractFrames"
+        >开始抽帧</el-button
+      >
     </template>
-    <div ref="extractLayoutRef" class="extract-layout" :class="{ 'settings-collapsed': settingsCollapsed }" :style="extractLayoutStyle">
+    <div
+      ref="extractLayoutRef"
+      class="extract-layout"
+      :class="{ 'settings-collapsed': settingsCollapsed }"
+      :style="extractLayoutStyle"
+    >
       <!-- Left: Settings -->
       <div class="extract-settings">
         <!-- FFmpeg Status -->
@@ -24,33 +41,70 @@
             <el-tag size="small" :type="ffmpegStatus.has_drawtext ? 'success' : 'warning'">
               {{ ffmpegStatus.has_drawtext ? 'drawtext 可用' : 'drawtext 不可用' }}
             </el-tag>
-            <el-button v-if="isMac && !ffmpegStatus.has_drawtext" size="small" :loading="installing" @click="installFfmpeg">安装完整 FFmpeg</el-button>
+            <el-button
+              v-if="isMac && !ffmpegStatus.has_drawtext"
+              size="small"
+              :loading="installing"
+              :disabled="installing || extracting || analyzingSelection"
+              @click="installFfmpeg"
+              >安装完整 FFmpeg</el-button
+            >
           </div>
           <div v-else class="status-row status-warn">
             <el-icon><WarningFilled /></el-icon>
             <span>未找到 ffmpeg</span>
-            <el-button size="small" type="primary" @click="installFfmpeg" :loading="installing">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="installing"
+              :disabled="installing || extracting || analyzingSelection"
+              @click="installFfmpeg"
+            >
               {{ isMac ? '终端安装 (Homebrew)' : '下载安装到 Docsy' }}
             </el-button>
             <el-button size="small" @click="openFfmpegDownload"> 下载页 </el-button>
           </div>
-          <el-button size="small" text :loading="ffmpegLoading" :disabled="extracting || analyzingSelection" @click="checkFfmpeg">重新检测</el-button>
+          <el-button
+            size="small"
+            text
+            :loading="ffmpegLoading"
+            :disabled="extracting || analyzingSelection"
+            @click="checkFfmpeg"
+            >重新检测</el-button
+          >
         </div>
 
         <!-- File Selection -->
         <div class="section-block">
           <div class="section-title">选择视频</div>
-          <div class="drop-zone" :class="{ 'drop-zone-active': dragging }" role="button" :tabindex="extracting || analyzingSelection ? -1 : 0" :aria-disabled="extracting || analyzingSelection" aria-label="选择视频文件" @keydown.enter.self.prevent="selectFile" @keydown.space.self.prevent="selectFile" @click="selectFile">
+          <div
+            class="drop-zone"
+            :class="{ 'drop-zone-active': dragging }"
+            role="button"
+            :tabindex="extracting || analyzingSelection ? -1 : 0"
+            :aria-disabled="extracting || analyzingSelection"
+            aria-label="选择视频文件"
+            @keydown.enter.self.prevent="selectFile"
+            @keydown.space.self.prevent="selectFile"
+            @click="selectFile"
+          >
             <template v-if="videoPath">
               <div class="selected-file">
                 <el-icon><VideoCamera /></el-icon>
                 <span class="file-name">{{ fileName(videoPath) }}</span>
-                <el-button text type="danger" size="small" :disabled="extracting || analyzingSelection" @click.stop="clearVideo">移除</el-button>
+                <el-button
+                  text
+                  type="danger"
+                  size="small"
+                  :disabled="extracting || analyzingSelection"
+                  @click.stop="clearVideo"
+                  >移除</el-button
+                >
               </div>
             </template>
             <template v-else>
               <el-icon class="drop-icon"><UploadFilled /></el-icon>
-              <p>拖放视频文件到此处，或点击选择</p>
+              <p>拖放视频或已有图片文件夹到此处，或点击选择视频</p>
             </template>
           </div>
         </div>
@@ -85,11 +139,25 @@
         <!-- Extraction Settings -->
         <div class="section-block">
           <div class="section-title">抽帧设置</div>
-          <el-form class="compact-options" label-width="100px" size="small" :disabled="extracting || analyzingSelection">
+          <el-form
+            class="compact-options"
+            label-width="100px"
+            size="small"
+            :disabled="extracting || analyzingSelection"
+          >
             <el-form-item>
-              <template #label><span class="form-label-help">输出文件夹<HelpTooltip content="未选择输出文件夹时，默认保存到视频所在文件夹。" /></span></template>
+              <template #label
+                ><span class="form-label-help"
+                  >输出文件夹<HelpTooltip content="未选择输出文件夹时，默认保存到视频所在文件夹。" /></span
+              ></template>
               <div class="path-picker output-path-control">
-                <el-input :model-value="settings.outputDir" readonly placeholder="默认：视频所在文件夹" :title="settings.outputDir || '视频所在文件夹'" aria-label="输出文件夹路径" />
+                <el-input
+                  :model-value="settings.outputDir"
+                  readonly
+                  placeholder="默认：视频所在文件夹"
+                  :title="settings.outputDir || '视频所在文件夹'"
+                  aria-label="输出文件夹路径"
+                />
                 <el-button @click="selectOutputDir">选择</el-button>
                 <el-button v-if="settings.outputDir" text type="danger" @click="settings.outputDir = ''"
                   >清除</el-button
@@ -120,11 +188,36 @@
             </el-form-item>
 
             <el-form-item>
-              <template #label><span class="form-label-help">时间范围<HelpTooltip content="留空则处理全片；可输入时:分:秒，也可直接输入秒数。" /></span></template>
+              <template #label
+                ><span class="form-label-help"
+                  >时间范围<HelpTooltip content="留空则处理全片；可输入时:分:秒，也可直接输入秒数。" /></span
+              ></template>
               <div class="time-range-inputs">
                 <el-input v-model="settings.startTime" placeholder="开始，如 01:30:00" clearable />
                 <span>至</span>
                 <el-input v-model="settings.endTime" placeholder="结束，如 01:35:00" clearable />
+                <el-button
+                  v-if="videoInfo?.duration > 0"
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="extracting || analyzingSelection"
+                  @click="fillVideoEndTime"
+                  >填入片尾</el-button
+                >
+              </div>
+              <div v-if="!extractionEstimate.valid" class="time-range-hint is-error">
+                {{ extractionEstimate.error }}
+              </div>
+              <div
+                v-else-if="extractionEstimate.estimatedFrames != null"
+                class="time-range-hint"
+                :class="{ 'is-warn': extractionEstimate.estimatedFrames > 500 }"
+              >
+                预计抽取约 {{ extractionEstimate.estimatedFrames }} 帧<template
+                  v-if="extractionEstimate.estimatedFrames > 500"
+                  >（帧数较多，建议调低抽帧频率或缩短时间段）</template
+                >
               </div>
             </el-form-item>
 
@@ -176,7 +269,12 @@
 
         <div class="section-block">
           <div class="section-title">智能筛选</div>
-          <el-form class="compact-options" label-width="100px" size="small" :disabled="extracting || analyzingSelection">
+          <el-form
+            class="compact-options"
+            label-width="100px"
+            size="small"
+            :disabled="extracting || analyzingSelection"
+          >
             <el-form-item label="完成后分析">
               <el-switch v-model="analysisSettings.autoAnalyze" />
             </el-form-item>
@@ -208,22 +306,6 @@
             内置轻量引擎综合颜色、结构、位移、局部变化与清晰度，不依赖 OCR；原图片不会被删除。
           </div>
         </div>
-
-        <!-- Extract Button -->
-        <div class="section-block actions-block">
-          <el-button
-            type="success"
-            size="large"
-            class="primary-workspace-action"
-            @click="extractFrames"
-            :loading="extracting"
-            :disabled="
-              analyzingSelection || !videoPath || !ffmpegStatus.available || (settings.timestamp.enabled && !ffmpegStatus.has_drawtext)
-            "
-          >
-            开始抽帧
-          </el-button>
-        </div>
       </div>
 
       <div
@@ -247,11 +329,32 @@
           <el-tag v-if="algorithmVersion" size="small" type="info">
             {{ algorithmVersion.includes('opencv') ? '本地多信号 + OpenCV 增强' : '本地多信号引擎' }}
           </el-tag>
-          <el-button v-if="resultImages.length" size="small" text :aria-expanded="!settingsCollapsed" @click="settingsCollapsed = !settingsCollapsed">
+          <el-button v-if="sourceDirectory" size="small" text type="primary" @click="openResultDirectory">
+            打开文件夹
+          </el-button>
+          <el-button
+            v-if="resultImages.length"
+            size="small"
+            text
+            :aria-expanded="!settingsCollapsed"
+            @click="settingsCollapsed = !settingsCollapsed"
+          >
             {{ settingsCollapsed ? '显示抽帧设置' : '收起抽帧设置' }}
           </el-button>
-          <el-button class="import-results-action" size="small" type="primary" plain :disabled="extracting || analyzingSelection" @click="selectExistingResultDirectory">导入已有图片文件夹</el-button>
-          <ClearFileListButton v-if="resultImages.length" :disabled="extracting || analyzingSelection" @clear="clearFrameResults" />
+          <el-button
+            class="import-results-action"
+            size="small"
+            :type="resultImages.length ? undefined : 'primary'"
+            :plain="!resultImages.length"
+            :disabled="extracting || analyzingSelection"
+            @click="selectExistingResultDirectory"
+            >导入已有图片文件夹</el-button
+          >
+          <ClearFileListButton
+            v-if="resultImages.length"
+            :disabled="extracting || analyzingSelection"
+            @clear="clearFrameResults"
+          />
         </div>
 
         <WorkspaceEmptyState
@@ -272,11 +375,14 @@
           :analyzed="Boolean(algorithmVersion)"
           :analysis-progress="analysisProgressText"
           :can-undo="decisionHistory.length > 0"
+          :can-redo="redoHistory.length > 0"
           @update-decision="updateFrameDecision"
           @reorder="reorderResultImages"
           @undo="undoLastAction"
+          @redo="redoLastAction"
           @run-analysis="runFrameAnalysis"
           @accept-suggestions="acceptSuggestions"
+          @reset-decisions="resetUserDecisions"
           @send-to-layout="sendToImageLayout"
         />
 
@@ -310,7 +416,9 @@ import ClearFileListButton from '../../../shared/components/ClearFileListButton.
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
 import { ref, reactive, computed, onBeforeUnmount, onDeactivated, onActivated, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
 import { tauriCallQuiet, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { commonSourceDirectory } from '../../../core/outputFiles.js'
 import { open } from '@tauri-apps/plugin-dialog'
 import { listenDesktop as listen } from '../../../core/desktopRuntime.js'
 import { CircleCheckFilled, WarningFilled, VideoCamera, UploadFilled } from '@element-plus/icons-vue'
@@ -410,7 +518,9 @@ const resultImages = ref([])
 const algorithmVersion = ref('')
 const sourceDirectory = ref('')
 const mediaSessionId = ref(null)
+const MAX_DECISION_HISTORY = 100
 const decisionHistory = ref([])
+const redoHistory = ref([])
 let mediaSaveTimer = null
 let dynamicAnalysisTimer = null
 let analysisRerunRequested = false
@@ -419,8 +529,10 @@ let mediaReadyToSave = false
 let mediaSourceRevision = 0
 let mediaSaveInFlight = null
 let mediaSaveQueued = false
+let ffmpegInstallTimer = null
 let unlistenAnalysisProgress = null
 const VIDEO_EXTENSIONS = new Set(['mp4', 'avi', 'mkv', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm4v'])
+const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp'])
 
 function shortFfmpegVersion(value) {
   const text = String(value || '').trim()
@@ -440,19 +552,40 @@ async function checkFfmpeg() {
 }
 
 async function installFfmpeg() {
+  if (installing.value) return
   if (isMac) {
-    await installToolViaTerminal('ffmpeg', 'FFmpeg')
+    installing.value = true
+    const ok = await installToolViaTerminal('ffmpeg', 'FFmpeg')
+    if (!ok) {
+      installing.value = false
+      return
+    }
+    if (ffmpegInstallTimer) clearInterval(ffmpegInstallTimer)
+    let checks = 0
+    ffmpegInstallTimer = setInterval(async () => {
+      checks += 1
+      const res = await tauriCallSafe('check_ffmpeg')
+      if (res.ok) Object.assign(ffmpegStatus, res.data)
+      if ((ffmpegStatus.available && ffmpegStatus.has_drawtext) || checks >= 150) {
+        clearInterval(ffmpegInstallTimer)
+        ffmpegInstallTimer = null
+        installing.value = false
+      }
+    }, 2000)
     return
   }
   installing.value = true
-  const res = await tauriCallSafe('install_external_tool', { toolName: 'ffmpeg' })
-  if (res.ok) {
-    ElMessage.success(res.data)
-    await checkFfmpeg()
-  } else {
-    ElMessage.error(userFacingError(res.error, '安装失败'))
+  try {
+    const res = await tauriCallSafe('install_external_tool', { toolName: 'ffmpeg' })
+    if (res.ok) {
+      ElMessage.success(res.data)
+      await checkFfmpeg()
+    } else {
+      ElMessage.error(userFacingError(res.error, '安装失败'))
+    }
+  } finally {
+    installing.value = false
   }
-  installing.value = false
 }
 
 async function openFfmpegDownload() {
@@ -481,13 +614,36 @@ async function selectOutputDir() {
 }
 
 async function handleDroppedPaths(paths) {
-  const candidates = Array.isArray(paths) ? paths : []
-  const video = candidates.find(isVideoPath)
-  if (!video) {
-    if (candidates.length) ElMessage.warning('拖入的文件中没有支持的视频')
+  const candidates = Array.isArray(paths) ? paths.filter(Boolean) : []
+  if (!candidates.length) return
+  if (extracting.value || analyzingSelection.value) {
+    ElMessage.warning('请等待当前抽帧或分析结束后再导入')
     return
   }
-  await loadVideo(video)
+  const video = candidates.find(isVideoPath)
+  if (video) {
+    await loadVideo(video)
+    return
+  }
+  const images = [...new Set(candidates.filter(isImagePath))]
+  if (images.length) {
+    extractResult.value = null
+    await initializeResultImages(images, commonSourceDirectory(images) || parentDir(images[0]))
+    return
+  }
+  for (const candidate of candidates) {
+    const res = await tauriCallQuiet('list_output_frames', { dir: candidate })
+    if (res?.ok && Array.isArray(res.data)) {
+      if (!res.data.length) {
+        ElMessage.warning('该文件夹中没有找到可用的图片（支持 JPG / PNG / WebP / BMP）')
+        return
+      }
+      extractResult.value = null
+      await initializeResultImages(res.data, candidate)
+      return
+    }
+  }
+  ElMessage.warning('拖入的内容中没有支持的视频、图片或图片文件夹')
 }
 
 async function loadVideo(path) {
@@ -505,6 +661,7 @@ async function loadVideo(path) {
   algorithmVersion.value = ''
   analysisProgressText.value = ''
   decisionHistory.value = []
+  redoHistory.value = []
   sourceDirectory.value = ''
   mediaSessionId.value = null
   mediaReadyToSave = false
@@ -535,12 +692,13 @@ function clearFrameResults() {
   algorithmVersion.value = ''
   analysisProgressText.value = ''
   decisionHistory.value = []
+  redoHistory.value = []
   sourceDirectory.value = ''
   mediaSessionId.value = null
 }
 
 function clearVideo() {
-  if (extracting.value) return
+  if (extracting.value || analyzingSelection.value) return
   settingsCollapsed.value = false
   clearFrameDraftSafely()
   videoPath.value = ''
@@ -551,6 +709,7 @@ function clearVideo() {
   algorithmVersion.value = ''
   analysisProgressText.value = ''
   decisionHistory.value = []
+  redoHistory.value = []
   sourceDirectory.value = ''
   mediaSessionId.value = null
   mediaReadyToSave = false
@@ -558,6 +717,10 @@ function clearVideo() {
 
 async function extractFrames() {
   if (!videoPath.value || extracting.value || analyzingSelection.value) return
+  if (!extractionEstimate.value.valid) {
+    ElMessage.warning(extractionEstimate.value.error)
+    return
+  }
   if (settings.timestamp.enabled && !ffmpegStatus.has_drawtext) {
     ElMessage.error('当前 FFmpeg 不支持 drawtext。请关闭水印或安装支持 drawtext 的 FFmpeg。')
     return
@@ -569,6 +732,7 @@ async function extractFrames() {
   algorithmVersion.value = ''
   analysisProgressText.value = ''
   decisionHistory.value = []
+  redoHistory.value = []
   mediaReadyToSave = false
 
   const args = {
@@ -633,6 +797,11 @@ async function selectExistingResultDirectory() {
   }
 }
 
+async function openResultDirectory() {
+  if (!sourceDirectory.value) return
+  await openPathWithFeedback(sourceDirectory.value, '无法打开图片目录')
+}
+
 function emptyFrame(path) {
   return {
     path,
@@ -665,6 +834,7 @@ async function initializeResultImages(paths, dir) {
   algorithmVersion.value = ''
   analysisProgressText.value = ''
   decisionHistory.value = []
+  redoHistory.value = []
   sourceDirectory.value = dir || parentDir(resultImages.value[0]?.path || '')
   mediaSessionId.value = null
   if (!resultImages.value.length) return
@@ -829,18 +999,29 @@ async function offerSessionRestore(revision = mediaSourceRevision) {
   scheduleDynamicAnalysis()
 }
 
+function pushDecisionHistory(entry) {
+  decisionHistory.value.push(entry)
+  if (decisionHistory.value.length > MAX_DECISION_HISTORY) {
+    decisionHistory.value.splice(0, decisionHistory.value.length - MAX_DECISION_HISTORY)
+  }
+  redoHistory.value = []
+}
+
 function reorderResultImages({ from, to }) {
-  decisionHistory.value.push({ type: 'order', paths: resultImages.value.map((item) => item.path) })
-  resultImages.value = moveItem(resultImages.value, from, to)
+  const beforePaths = resultImages.value.map((item) => item.path)
+  const reordered = moveItem(resultImages.value, from, to)
+  const afterPaths = reordered.map((item) => item.path)
+  pushDecisionHistory({ type: 'order', paths: beforePaths, nextPaths: afterPaths })
+  resultImages.value = reordered
   scheduleDynamicAnalysis()
 }
 
 function updateFrameDecision({ index, decision }) {
   const item = resultImages.value[index]
   if (!item) return
-  decisionHistory.value.push({
+  pushDecisionHistory({
     type: 'decisions',
-    values: [{ path: item.path, userDecision: item.user_decision || null }],
+    values: [{ path: item.path, userDecision: item.user_decision || null, nextDecision: decision ?? null }],
   })
   resultImages.value[index] = { ...item, user_decision: decision }
   scheduleDynamicAnalysis()
@@ -852,30 +1033,68 @@ function acceptSuggestions() {
   resultImages.value = resultImages.value.map((item) => {
     if (!item.user_decision && item.engine_decision === 'exclude') {
       count += 1
-      values.push({ path: item.path, userDecision: null })
+      values.push({ path: item.path, userDecision: null, nextDecision: 'exclude' })
       return { ...item, user_decision: 'exclude' }
     }
     return item
   })
-  if (values.length) decisionHistory.value.push({ type: 'decisions', values })
+  if (values.length) pushDecisionHistory({ type: 'decisions', values })
   if (count) ElMessage.success(`已接受 ${count} 项排除建议`)
   if (values.length) scheduleDynamicAnalysis()
+}
+
+function resetUserDecisions() {
+  if (extracting.value || analyzingSelection.value) return
+  const values = resultImages.value
+    .filter((item) => item.user_decision === 'keep' || item.user_decision === 'exclude')
+    .map((item) => ({ path: item.path, userDecision: item.user_decision, nextDecision: null }))
+  if (!values.length) return
+  pushDecisionHistory({ type: 'decisions', values })
+  resultImages.value = resultImages.value.map((item) =>
+    item.user_decision != null ? { ...item, user_decision: null } : item,
+  )
+  ElMessage.success(`已重置 ${values.length} 项人工决定`)
+  scheduleDynamicAnalysis()
+}
+
+function applyDecisionHistoryEntry(action, direction) {
+  if (!action) return
+  if (action.type === 'order') {
+    const targetPaths = direction === 'undo' ? action.paths : action.nextPaths
+    if (Array.isArray(targetPaths) && targetPaths.length) {
+      const byPath = new Map(resultImages.value.map((item) => [item.path, item]))
+      resultImages.value = targetPaths.map((path) => byPath.get(path)).filter(Boolean)
+    }
+    scheduleDynamicAnalysis()
+    return
+  }
+  const updates = new Map(
+    action.values.map((item) => [item.path, direction === 'undo' ? item.userDecision : (item.nextDecision ?? null)]),
+  )
+  resultImages.value = resultImages.value.map((item) =>
+    updates.has(item.path) ? { ...item, user_decision: updates.get(item.path) } : item,
+  )
+  scheduleDynamicAnalysis()
 }
 
 function undoLastAction() {
   const action = decisionHistory.value.pop()
   if (!action) return
-  if (action.type === 'order') {
-    const byPath = new Map(resultImages.value.map((item) => [item.path, item]))
-    resultImages.value = action.paths.map((path) => byPath.get(path)).filter(Boolean)
-    scheduleDynamicAnalysis()
-    return
+  redoHistory.value.push(action)
+  if (redoHistory.value.length > MAX_DECISION_HISTORY) {
+    redoHistory.value.splice(0, redoHistory.value.length - MAX_DECISION_HISTORY)
   }
-  const previous = new Map(action.values.map((item) => [item.path, item.userDecision]))
-  resultImages.value = resultImages.value.map((item) =>
-    previous.has(item.path) ? { ...item, user_decision: previous.get(item.path) } : item,
-  )
-  scheduleDynamicAnalysis()
+  applyDecisionHistoryEntry(action, 'undo')
+}
+
+function redoLastAction() {
+  const action = redoHistory.value.pop()
+  if (!action) return
+  decisionHistory.value.push(action)
+  if (decisionHistory.value.length > MAX_DECISION_HISTORY) {
+    decisionHistory.value.splice(0, decisionHistory.value.length - MAX_DECISION_HISTORY)
+  }
+  applyDecisionHistoryEntry(action, 'redo')
 }
 
 function effectiveDecision(item) {
@@ -958,6 +1177,7 @@ function restoreFrameDraft() {
   extractResult.value = draft.extractResult || null
   settingsCollapsed.value = true
   decisionHistory.value = []
+  redoHistory.value = []
   mediaReadyToSave = true
   return true
 }
@@ -968,9 +1188,14 @@ async function saveMediaSession() {
     return mediaSaveInFlight
   }
   mediaSaveInFlight = saveMediaSnapshot()
-  try { return await mediaSaveInFlight } finally {
+  try {
+    return await mediaSaveInFlight
+  } finally {
     mediaSaveInFlight = null
-    if (mediaSaveQueued) { mediaSaveQueued = false; scheduleMediaSave() }
+    if (mediaSaveQueued) {
+      mediaSaveQueued = false
+      scheduleMediaSave()
+    }
   }
 }
 
@@ -1000,7 +1225,8 @@ async function saveMediaSnapshot() {
       })),
     },
   })
-  if (result.ok && revision === mediaSourceRevision && source === sourceDirectory.value) mediaSessionId.value = result.data.id
+  if (result.ok && revision === mediaSourceRevision && source === sourceDirectory.value)
+    mediaSessionId.value = result.data.id
   return result.ok
 }
 
@@ -1017,6 +1243,77 @@ function isVideoPath(path) {
     ?.toLowerCase()
   return Boolean(ext && VIDEO_EXTENSIONS.has(ext))
 }
+
+function isImagePath(path) {
+  const name = String(path || '')
+    .split(/[\\/]/)
+    .pop()
+  const dot = name ? name.lastIndexOf('.') : -1
+  if (dot <= 0) return false
+  return IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())
+}
+
+function parseVideoTimestamp(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return { empty: true, valid: true, seconds: null }
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    return { empty: false, valid: true, seconds: Number(s) }
+  }
+  const mmss = s.match(/^(\d{1,3}):([0-5]\d(?:\.\d+)?)$/)
+  if (mmss) {
+    return { empty: false, valid: true, seconds: Number(mmss[1]) * 60 + Number(mmss[2]) }
+  }
+  const hhmmss = s.match(/^(\d{1,3}):([0-5]\d):([0-5]\d(?:\.\d+)?)$/)
+  if (hhmmss) {
+    return {
+      empty: false,
+      valid: true,
+      seconds: Number(hhmmss[1]) * 3600 + Number(hhmmss[2]) * 60 + Number(hhmmss[3]),
+    }
+  }
+  return { empty: false, valid: false, seconds: null }
+}
+
+function formatTimestampHms(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+function fillVideoEndTime() {
+  const duration = Number(videoInfo.value?.duration) || 0
+  if (duration > 0) settings.endTime = formatTimestampHms(duration)
+}
+
+const extractionEstimate = computed(() => {
+  const start = parseVideoTimestamp(settings.startTime)
+  const end = parseVideoTimestamp(settings.endTime)
+  if (!start.valid || !end.valid) {
+    return { valid: false, error: '时间格式请使用 HH:MM:SS、MM:SS 或秒数', estimatedFrames: null }
+  }
+  if (!start.empty && !end.empty && end.seconds <= start.seconds) {
+    return { valid: false, error: '结束时间必须大于开始时间', estimatedFrames: null }
+  }
+  const totalDur = Number(videoInfo.value?.duration) || 0
+  if (totalDur > 0 && !start.empty && start.seconds >= totalDur) {
+    return { valid: false, error: '开始时间超出视频总时长', estimatedFrames: null }
+  }
+  let effectiveDuration = null
+  if (!start.empty && !end.empty) {
+    const endCap = totalDur > 0 ? Math.min(end.seconds, totalDur) : end.seconds
+    effectiveDuration = Math.max(0, endCap - start.seconds)
+  } else if (totalDur > 0) {
+    const startAt = start.empty ? 0 : start.seconds
+    const endAt = end.empty ? totalDur : Math.min(end.seconds, totalDur)
+    effectiveDuration = Math.max(0, endAt - startAt)
+  }
+  const rate = settings.mode === 'fps' ? Number(settings.fps) : 1 / Math.max(0.1, Number(settings.interval) || 1)
+  const estimatedFrames =
+    effectiveDuration != null && rate > 0 ? Math.max(1, Math.ceil(effectiveDuration * rate)) : null
+  return { valid: true, error: '', estimatedFrames }
+})
 
 function formatDuration(seconds) {
   if (!seconds && seconds !== 0) return '-'
@@ -1062,6 +1359,11 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('focus', checkFfmpeg)
+  if (ffmpegInstallTimer) {
+    clearInterval(ffmpegInstallTimer)
+    ffmpegInstallTimer = null
+  }
+  stopSettingsResize?.()
   cancelViewOperations()
   if (mediaSaveTimer) window.clearTimeout(mediaSaveTimer)
   if (dynamicAnalysisTimer) window.clearTimeout(dynamicAnalysisTimer)
@@ -1071,7 +1373,15 @@ onBeforeUnmount(() => {
   void preference.stop()
 })
 
-onDeactivated(cancelViewOperations)
+onDeactivated(() => {
+  dragging.value = false
+  stopSettingsResize?.()
+})
+
+function cancelExtraction() {
+  if (!extracting.value) return
+  void tauriCallQuiet('cancel_operation', { operationId: EXTRACT_OPERATION_ID })
+}
 
 function cancelViewOperations() {
   if (extracting.value) {
@@ -1236,7 +1546,9 @@ useWindowFileDrop({
   font-size: 13px;
   color: var(--docsy-text);
 }
-.status-row > .el-button + .el-button { margin-left: 0; }
+.status-row > .el-button + .el-button {
+  margin-left: 0;
+}
 
 .status-ok {
   color: var(--el-color-success);
@@ -1320,7 +1632,19 @@ useWindowFileDrop({
   padding-top: 8px;
 }
 
+.extract-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.extract-action-buttons > :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .primary-workspace-action {
+  flex: 1;
   width: 100%;
 }
 
@@ -1332,10 +1656,25 @@ useWindowFileDrop({
 
 .time-range-inputs {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   width: 100%;
+}
+
+.time-range-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--docsy-text-muted);
+  line-height: 1.45;
+}
+
+.time-range-hint.is-error {
+  color: var(--docsy-danger);
+}
+
+.time-range-hint.is-warn {
+  color: var(--el-color-warning-dark-2);
 }
 
 .path-hint {
@@ -1393,13 +1732,27 @@ useWindowFileDrop({
     display: none;
   }
 }
-</style>
 
-<style scoped>
-.output-path-control { width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; }
-.output-path-control :deep(.el-input) { flex: 1; min-width: 100px; }
-.output-path-control :deep(.el-button + .el-button) { margin-left: 0; }
-.results-header :deep(.el-button + .el-button) { margin-left: 0; }
-.import-results-action { flex: none; }
-.time-range-inputs { align-items: center; }
+.output-path-control {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.output-path-control :deep(.el-input) {
+  flex: 1;
+  min-width: 100px;
+}
+.path-picker :deep(.el-button + .el-button),
+.output-path-control :deep(.el-button + .el-button),
+.results-header :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.import-results-action {
+  flex: none;
+}
+.time-range-inputs {
+  align-items: center;
+}
 </style>

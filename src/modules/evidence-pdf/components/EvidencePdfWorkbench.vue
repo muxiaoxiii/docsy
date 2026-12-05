@@ -5,7 +5,9 @@
     :class="{ 'is-evidence-dragging': evidenceDragging, 'is-list-reordering': listReordering }"
   >
     <div v-if="evidenceDragging" class="evidence-drop-overlay">
-      <div class="evidence-drop-message">{{ workflowMode === 'split' ? '松开以导入合并证据 PDF' : '松开以导入 PDF、Word 或图片' }}</div>
+      <div class="evidence-drop-message">
+        {{ workflowMode === 'split' ? '松开以导入合并证据 PDF' : '松开以导入 PDF、Word 或图片' }}
+      </div>
     </div>
     <section class="hf-panel" ref="hfPanelRef">
       <div class="section-head">
@@ -14,17 +16,30 @@
           <p class="hint">{{ workflowHint }}</p>
         </div>
         <div class="section-actions">
-          <ClearFileListButton v-if="overlayFiles.length || mergedImportPlans.length || mergedImportPlan || failedDocumentImports.length" :disabled="evidenceListBusy || truePreviewLoading || quickCleanupRunning" @clear="clearEvidenceFiles" />
-          <el-button v-if="workflowMode !== 'split'" type="primary" plain :loading="importingEvidence" :disabled="overlaying || batchRunning || importingEvidence" @click="selectOverlayFiles">{{
-            splitImportButtonText
-          }}</el-button>
+          <ClearFileListButton
+            v-if="overlayFiles.length || mergedImportPlans.length || mergedImportPlan || failedDocumentImports.length"
+            :disabled="evidenceListBusy || truePreviewLoading || quickCleanupRunning"
+            @clear="clearEvidenceFiles"
+          />
           <el-button
-            v-if="workflowMode !== 'merge' && (workflowMode !== 'split' || mergedImportPlans.length || mergedImportPlan || overlayFiles.length)"
-            type="primary"
-            plain
+            v-if="workflowMode !== 'split'"
+            :type="overlayFiles.length || mergedImportPlans.length || mergedImportPlan ? undefined : 'primary'"
+            :plain="!(overlayFiles.length || mergedImportPlans.length || mergedImportPlan)"
+            :loading="importingEvidence"
+            :disabled="evidenceListBusy"
+            @click="selectOverlayFiles"
+            >{{ splitImportButtonText }}</el-button
+          >
+          <el-button
+            v-if="
+              workflowMode !== 'merge' &&
+              (workflowMode !== 'split' || mergedImportPlans.length || mergedImportPlan || overlayFiles.length)
+            "
+            :type="overlayFiles.length || mergedImportPlans.length || mergedImportPlan ? undefined : 'primary'"
+            :plain="!(overlayFiles.length || mergedImportPlans.length || mergedImportPlan)"
             :loading="importingMergedPdf"
-            :disabled="batchRunning || detectingMergedImport || splittingMergedImport"
-            @click="importMergedPdfAsEvidence"
+            :disabled="evidenceListBusy"
+            @click="() => importMergedPdfAsEvidence()"
             >{{ mergedImportButtonText }}</el-button
           >
         </div>
@@ -43,11 +58,26 @@
 
       <section v-if="failedDocumentImports.length && workflowMode !== 'split'" class="import-recovery" role="status">
         <strong>部分文件尚未加入证据队列</strong>
-        <p>补充 PDF 或移除失败项后再执行，避免遗漏证据。Word 可在 Word／WPS 中另存为 PDF；图片可在“图片排版”中生成 PDF。原文件和已添加文件都会保留。</p>
+        <p>
+          补充 PDF 或移除失败项后再执行，避免遗漏证据。Word 可在 Word／WPS 中另存为 PDF；图片可在“图片排版”中生成
+          PDF。原文件和已添加文件都会保留。
+        </p>
         <div v-for="failure in failedDocumentImports" :key="failure.path" class="import-recovery-item">
-          <span><strong>{{ fileName(failure.path) }}</strong>：{{ failure.error }}</span>
-          <el-button size="small" :disabled="importingEvidence || overlaying" @click="addManualEvidencePdf(failure)">添加转换后的 PDF</el-button>
-          <el-button size="small" text type="danger" :disabled="importingEvidence || overlaying" @click="failedDocumentImports = failedDocumentImports.filter(item => item.path !== failure.path)">移除此项</el-button>
+          <span
+            ><strong>{{ fileName(failure.path) }}</strong
+            >：{{ failure.error }}</span
+          >
+          <el-button size="small" :disabled="importingEvidence || overlaying" @click="addManualEvidencePdf(failure)"
+            >添加转换后的 PDF</el-button
+          >
+          <el-button
+            size="small"
+            text
+            type="danger"
+            :disabled="importingEvidence || overlaying"
+            @click="failedDocumentImports = failedDocumentImports.filter((item) => item.path !== failure.path)"
+            >移除此文件</el-button
+          >
         </div>
       </section>
 
@@ -70,7 +100,10 @@
         </div>
       </div>
 
-      <div v-if="workflowMode === 'split' && !mergedImportPlans.length && !mergedImportPlan && !overlayFiles.length" class="split-empty-block">
+      <div
+        v-if="workflowMode === 'split' && !mergedImportPlans.length && !mergedImportPlan && !overlayFiles.length"
+        class="split-empty-block"
+      >
         <WorkspaceEmptyState
           scene="evidence"
           title="导入合并证据 PDF"
@@ -81,8 +114,8 @@
               type="primary"
               plain
               :loading="importingMergedPdf"
-              :disabled="batchRunning || detectingMergedImport || splittingMergedImport"
-              @click="importMergedPdfAsEvidence"
+              :disabled="evidenceListBusy"
+              @click="() => importMergedPdfAsEvidence()"
               >选择文件</el-button
             >
           </template>
@@ -113,16 +146,33 @@
         <div class="block-title-row">
           <div class="block-title">原页眉页脚</div>
           <div class="block-actions">
-            <el-button size="small" @click="keepAllExistingElements">一键保留</el-button>
-            <el-button size="small" @click="ignoreAllExistingElements">一键忽略</el-button>
-            <el-button size="small" :disabled="!hasDetectedExistingHeaderFooter" @click="markRemoveExistingHeaderFooter"
+            <el-button
+              size="small"
+              plain
+              :disabled="evidenceListBusy || quickCleanupRunning"
+              @click="keepAllExistingElements"
+              >一键保留</el-button
+            >
+            <el-button
+              size="small"
+              plain
+              :disabled="evidenceListBusy || quickCleanupRunning"
+              @click="ignoreAllExistingElements"
+              >一键忽略</el-button
+            >
+            <el-button
+              size="small"
+              plain
+              :disabled="evidenceListBusy || quickCleanupRunning || !hasDetectedExistingHeaderFooter"
+              @click="markRemoveExistingHeaderFooter"
               >标记删除</el-button
             >
             <el-button
               size="small"
               class="stable-action-button"
               type="danger"
-              :disabled="quickCleanupRunning"
+              plain
+              :disabled="evidenceListBusy || quickCleanupRunning"
               :aria-busy="quickCleanupRunning"
               @click="immediateDeleteExistingHeaderFooter"
             >
@@ -134,8 +184,9 @@
             <el-button
               size="small"
               type="primary"
+              plain
               class="stable-action-button"
-              :disabled="deepDetecting"
+              :disabled="evidenceListBusy || quickCleanupRunning"
               :aria-busy="deepDetecting"
               @click="deepDetectAllHeaderFooter"
             >
@@ -146,12 +197,14 @@
             </el-button>
           </div>
         </div>
-        <p class="hint">需要识别原页眉页脚时，请手动点击“检测现有页眉页脚”。检测会扫描文件，大文件耗时较长，当前无法准确预估剩余时间。</p>
+        <p class="hint">
+          需要识别原页眉页脚时，请手动点击“检测现有页眉页脚”。检测会扫描文件，大文件耗时较长，当前无法准确预估剩余时间。
+        </p>
         <div class="existing-summary-grid">
           <button
             type="button"
             class="summary-pill"
-            :disabled="!existingHeaderCount"
+            :disabled="evidenceListBusy || quickCleanupRunning || !existingHeaderCount"
             @click="openExistingElements('header')"
           >
             <span>原页眉</span>
@@ -160,7 +213,7 @@
           <button
             type="button"
             class="summary-pill"
-            :disabled="!existingFooterCount"
+            :disabled="evidenceListBusy || quickCleanupRunning || !existingFooterCount"
             @click="openExistingElements('footerText')"
           >
             <span>原页脚</span>
@@ -169,7 +222,7 @@
           <button
             type="button"
             class="summary-pill"
-            :disabled="!existingPageNumberCount"
+            :disabled="evidenceListBusy || quickCleanupRunning || !existingPageNumberCount"
             @click="openExistingElements('pageNumber')"
           >
             <span>原页码</span>
@@ -179,6 +232,7 @@
             v-if="existingRemovalCount"
             type="button"
             class="summary-pill warning active"
+            :disabled="evidenceListBusy || quickCleanupRunning"
             @click="openExistingElements('delete')"
           >
             <span>待删除</span>
@@ -188,6 +242,7 @@
             v-if="existingEditCount"
             type="button"
             class="summary-pill active"
+            :disabled="evidenceListBusy || quickCleanupRunning"
             @click="openExistingElements('edit')"
           >
             <span>待编辑</span>
@@ -200,7 +255,9 @@
         <div class="block-title">页面处理</div>
         <div class="rule-grid compact-options">
           <div class="rule-item">
-            <label>A4 规范化<HelpTooltip content="小页面居中补白到 A4，超过 A4 的页面才等比缩小；会尽量保留原 PDF 内容层。" /></label>
+            <label
+              >A4 规范化<HelpTooltip content="小页面居中补白到 A4，超过 A4 的页面才等比缩小；会尽量保留原 PDF 内容层。"
+            /></label>
             <el-switch v-model="normalizeA4" active-text="启用" inactive-text="关闭" />
           </div>
           <div class="rule-item">
@@ -212,7 +269,10 @@
             </el-select>
           </div>
           <div class="rule-item">
-            <label>内容旋转<HelpTooltip content="默认不旋转；自动模式选择能保留更大内容的方向。仅按当前选择执行，纸张方向本身不会触发内容旋转。" /></label>
+            <label
+              >内容旋转<HelpTooltip
+                content="默认不旋转；自动模式选择能保留更大内容的方向。仅按当前选择执行，纸张方向本身不会触发内容旋转。"
+            /></label>
             <el-select v-model="a4ContentRotation" :disabled="!normalizeA4">
               <el-option label="不旋转" value="none" />
               <el-option label="自动适配纸张" value="auto" />
@@ -233,7 +293,10 @@
             />
           </div>
           <div class="rule-item">
-            <label>删除批注对象<HelpTooltip content="删除高亮、划线、手绘、图形、文字评论及关联弹窗；保留印章和签名控件，合并时压平其外观。已压平进正文的标记无法按批注对象删除。" /></label>
+            <label
+              >删除批注对象<HelpTooltip
+                content="删除高亮、划线、手绘、图形、文字评论及关联弹窗；保留印章和签名控件，合并时压平其外观。已压平进正文的标记无法按批注对象删除。"
+            /></label>
             <el-switch v-model="removeAnnotations" active-text="启用" inactive-text="关闭" />
           </div>
           <div class="rule-item">
@@ -275,7 +338,9 @@
             <el-button size="small" :disabled="!editRedoStack.length" @click="redoEdit">重做</el-button>
           </div>
           <div class="hf-control-right">
-            <el-checkbox :key="`apply-${globalToggleKey}`" v-model="globalApplyModel" size="small">应用到全部证据</el-checkbox>
+            <el-checkbox :key="`apply-${globalToggleKey}`" v-model="globalApplyModel" size="small"
+              >应用到全部证据</el-checkbox
+            >
           </div>
         </div>
         <HeaderFooterRuleFields
@@ -284,7 +349,7 @@
           :files="globalApplyEnabled ? overlayRows : selectedOverlayFile ? [selectedOverlayFile] : []"
           :file-index-offset="globalApplyEnabled ? 0 : selectedOverlayIndex"
           :header-date-value="splitNameDateValue"
-          :has-header-exceptions="insertExceptions.some(entry => (entry.kinds || []).includes('header'))"
+          :has-header-exceptions="insertExceptions.some((entry) => (entry.kinds || []).includes('header'))"
           ref="inlineHfFieldsRef"
           @header-group-edit="recordHeaderGroupEdit"
           @request-header-numbering="setHeaderNumbering"
@@ -368,12 +433,20 @@
           </div>
           <div class="rule-item merge-row">
             <label>合并文件名</label>
-            <MergeFileNameField v-model="mergeFileName" :files="overlayFiles" :disabled="outputMode === 'files_only' || overlaying" fallback="合并证据.pdf" />
+            <MergeFileNameField
+              v-model="mergeFileName"
+              :files="overlayFiles"
+              :disabled="outputMode === 'files_only' || overlaying"
+              fallback="合并证据.pdf"
+            />
           </div>
           <div v-if="outputMode !== 'files_only'" class="rule-item duplex-item">
             <el-checkbox v-model="duplexSeparate">双面打印分隔模式</el-checkbox>
             <el-checkbox v-if="duplexSeparate" v-model="duplexCountBlankPages">空白分隔页计入页码和目录</el-checkbox>
-            <HelpTooltip label="双面打印分隔" content="奇数页证据末尾补一页用于双面打印。不计入时补页不写页眉页脚；计入时补页也应用页面规则，并写入目录。" />
+            <HelpTooltip
+              label="双面打印分隔"
+              content="奇数页证据末尾补一页用于双面打印。不计入时补页不写页眉页脚；计入时补页也应用页面规则，并写入目录。"
+            />
           </div>
           <div v-if="outputMode === 'files_only'" class="rule-item suffix-item">
             <el-checkbox v-model="fileSuffixEnabled">添加后缀</el-checkbox>
@@ -445,19 +518,53 @@
       </div>
 
       <div v-if="showProcessingControls" class="toolbar">
-        <el-button :disabled="!overlayFiles.length" @click="selectOverlayOutputDir">更改输出文件夹</el-button>
-        <el-button :disabled="!overlayFiles.length" @click="openPlannedOutputDir">打开文件夹</el-button>
-        <el-button :disabled="!overlayFiles.length" @click="refreshOverlayPageCounts" :loading="checkingOverlayPages"
+        <el-button :disabled="evidenceListBusy || !overlayFiles.length" @click="selectOverlayOutputDir"
+          >更改输出文件夹</el-button
+        >
+        <el-button :disabled="evidenceListBusy || !overlayFiles.length" @click="openPlannedOutputDir"
+          >打开文件夹</el-button
+        >
+        <el-button
+          :disabled="evidenceListBusy || !overlayFiles.length"
+          @click="refreshOverlayPageCounts"
+          :loading="checkingOverlayPages"
           >刷新页数</el-button
         >
-        <el-button v-if="workflowMode === 'merge'" :disabled="evidenceListBusy || !overlayFiles.length" @click="exportEvidenceCatalog">按当前列表导出目录</el-button>
-        <el-button type="success" @click="applyHeaderFooter" :loading="overlaying" :disabled="!canApplyOverlay">
+        <el-button
+          v-if="workflowMode === 'merge'"
+          :loading="exportingCatalog"
+          :disabled="evidenceListBusy || exportingCatalog || !overlayFiles.length"
+          @click="exportEvidenceCatalog"
+          >按当前列表导出目录</el-button
+        >
+        <el-button type="primary" @click="applyHeaderFooter" :loading="overlaying" :disabled="!canApplyOverlay">
           {{ processButtonText }}
         </el-button>
-        <FileContinueMenu v-if="completedMergePath" :paths="[completedMergePath]" source="证据合并" exclude="evidence-merge" :disabled="overlaying" label="继续处理合并文件" />
-        <FileContinueMenu v-if="completedEvidencePaths.length" :paths="completedEvidencePaths" source="分项证据处理" exclude="evidence-merge" :disabled="overlaying" label="继续处理分项文件" />
+        <FileContinueMenu
+          v-if="completedMergePath"
+          :paths="[completedMergePath]"
+          source="证据合并"
+          exclude="evidence-merge"
+          :disabled="overlaying"
+          label="继续处理合并文件"
+        />
+        <FileContinueMenu
+          v-if="completedEvidencePaths.length"
+          :paths="completedEvidencePaths"
+          source="分项证据处理"
+          exclude="evidence-merge"
+          :disabled="overlaying"
+          label="继续处理分项文件"
+        />
       </div>
-      <el-alert v-if="filenameExtractionErrors.length" type="warning" :closable="false" show-icon :title="`页眉有 ${filenameExtractionErrors.length} 项待修正，请打开逐文件编辑或原规则查看`" :description="filenameExtractionErrors.slice(0, 3).join('；')" />
+      <el-alert
+        v-if="filenameExtractionErrors.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="`页眉有 ${filenameExtractionErrors.length} 项待修正，请打开逐文件编辑或原规则查看`"
+        :description="filenameExtractionErrors.slice(0, 3).join('；')"
+      />
       <div v-if="showProcessingControls && overlayOutputDir" class="path-text">{{ overlayOutputDir }}</div>
       <div v-if="showProcessingControls && overlayFiles.length" class="output-plan">
         <span>单文件输出：{{ plannedOutputDir }}</span>
@@ -470,210 +577,390 @@
 
       <div v-if="mergedImportPlans.length > 1" class="split-batch-toolbar">
         <span>{{ mergedImportPlans.length }} 份源文件</span>
-        <el-button :disabled="mergedBatchBusy || !pendingDetectionCount" @click="detectAllMergedImports">检测未完成文件</el-button>
-        <el-button :disabled="mergedBatchBusy || !allSplitCleanupCount" @click="openSplitCleanup('all')">清除标记</el-button>
-        <el-button type="success" :disabled="mergedBatchBusy || !reviewedPlanCount" @click="splitReviewedMergedImports">拆分已核对（{{ reviewedPlanCount }}）</el-button>
-        <el-button v-if="batchRunning" :disabled="batchStopRequested" @click="requestStopMergedBatch">{{ batchStopRequested ? '当前文件完成后停止' : '停止后续任务' }}</el-button>
+        <el-button :disabled="mergedBatchBusy || !pendingDetectionCount" @click="detectAllMergedImports"
+          >检测未完成文件</el-button
+        >
+        <el-button :disabled="mergedBatchBusy || !allSplitCleanupCount" @click="openSplitCleanup('all')"
+          >清除标记</el-button
+        >
+        <el-button type="primary" :disabled="mergedBatchBusy || !reviewedPlanCount" @click="splitReviewedMergedImports"
+          >拆分已核对（{{ reviewedPlanCount }}）</el-button
+        >
+        <el-button v-if="batchRunning" :disabled="batchStopRequested" @click="requestStopMergedBatch">{{
+          batchStopRequested ? '当前文件完成后停止' : '停止后续任务'
+        }}</el-button>
       </div>
-      <section v-for="filePlan in mergedImportPlans" :key="filePlan.inputPath" class="split-source-group" :class="{ 'is-active': filePlan === mergedImportPlan }">
+      <section
+        v-for="filePlan in mergedImportPlans"
+        :key="filePlan.inputPath"
+        class="split-source-group"
+        :class="{ 'is-active': filePlan === mergedImportPlan }"
+      >
         <div class="split-source-header">
-          <button type="button" class="split-source-name" :disabled="mergedBatchBusy" @click="activateMergedImportPlan(filePlan)">
+          <button
+            type="button"
+            class="split-source-name"
+            :disabled="mergedBatchBusy"
+            @click="activateMergedImportPlan(filePlan)"
+          >
             <strong>{{ fileName(filePlan.inputPath) }}</strong>
             <span :title="filePlan.inputPath">{{ filePlan.inputPath }}</span>
           </button>
-          <el-tag size="small" :type="filePlan.splitError || filePlan.detectionError ? 'warning' : filePlan.splitStatus === 'complete' ? 'success' : 'info'">{{ mergedPlanStatus(filePlan) }}</el-tag>
-          <el-button text size="small" :disabled="mergedBatchBusy" :aria-label="'移除 ' + fileName(filePlan.inputPath)" title="仅移出列表，不删除文件" @click="removeMergedImportPlan(filePlan)"><el-icon><Delete /></el-icon></el-button>
+          <el-tag
+            size="small"
+            :type="
+              filePlan.splitError || filePlan.detectionError
+                ? 'warning'
+                : filePlan.splitStatus === 'complete'
+                  ? 'success'
+                  : 'info'
+            "
+            >{{ mergedPlanStatus(filePlan) }}</el-tag
+          >
+          <el-button
+            text
+            size="small"
+            :disabled="mergedBatchBusy"
+            :aria-label="'移除 ' + fileName(filePlan.inputPath)"
+            title="仅移出列表，不删除文件"
+            @click="removeMergedImportPlan(filePlan)"
+            ><el-icon><Delete /></el-icon
+          ></el-button>
         </div>
         <div class="split-source-summary">
-          <span>{{ filePlan.totalPages || '—' }} 页 · {{ filePlan.totalPages ? filePlan.items.length : '—' }} 个页段</span>
-          <el-checkbox v-if="mergedImportPlans.length > 1 && filePlan.items.length && filePlan.totalPages && filePlan.splitStatus !== 'complete'" v-model="filePlan.reviewed" :disabled="mergedBatchBusy">已核对本文件</el-checkbox>
-          <el-button v-if="filePlan !== mergedImportPlan && !filePlan.splitRequest" size="small" :disabled="mergedBatchBusy" @click="activateMergedImportPlan(filePlan)">展开核对</el-button>
+          <span
+            >{{ filePlan.totalPages || '—' }} 页 · {{ filePlan.totalPages ? filePlan.items.length : '—' }} 个页段</span
+          >
+          <el-checkbox
+            v-if="
+              mergedImportPlans.length > 1 &&
+              filePlan.items.length &&
+              filePlan.totalPages &&
+              filePlan.splitStatus !== 'complete'
+            "
+            v-model="filePlan.reviewed"
+            :disabled="mergedBatchBusy"
+            >已核对本文件</el-checkbox
+          >
+          <el-button
+            v-if="filePlan !== mergedImportPlan && !filePlan.splitRequest"
+            size="small"
+            :disabled="mergedBatchBusy"
+            @click="activateMergedImportPlan(filePlan)"
+            >展开核对</el-button
+          >
         </div>
         <div v-if="mergedImportPlan === filePlan && !filePlan.splitRequest" class="merged-import-plan">
-        <fieldset :disabled="mergedBatchBusy" style="border: 0; padding: 0; margin: 0; min-width: 0">
-        <div class="plan-head split-plan-head">
-          <div class="split-plan-title">
-            <div class="block-title">拆分方案 <el-tag size="small" type="info">{{ mergedPlanStatus(mergedImportPlan) }}</el-tag></div>
-            <div class="split-plan-utilities">
-              <el-popover trigger="click" title="拆分说明" :width="300">
-                <template #reference><el-button text aria-label="查看拆分帮助">帮助</el-button></template>
-                <p>可直接手动分段，也可先检测已有页眉。核对各段首尾后再确认拆分；清除标记只作用于输出副本。</p>
-              </el-popover>
-              <el-button text @click="cancelMergedImportPlan">取消</el-button>
+          <fieldset :disabled="mergedBatchBusy" style="border: 0; padding: 0; margin: 0; min-width: 0">
+            <div class="plan-head split-plan-head">
+              <div class="split-plan-title">
+                <div class="block-title">
+                  拆分方案 <el-tag size="small" type="info">{{ mergedPlanStatus(mergedImportPlan) }}</el-tag>
+                </div>
+                <div class="split-plan-utilities">
+                  <el-popover trigger="click" title="拆分说明" :width="300">
+                    <template #reference><el-button text aria-label="查看拆分帮助">帮助</el-button></template>
+                    <p>可直接手动分段，也可先检测已有页眉。核对各段首尾后再确认拆分；清除标记只作用于输出副本。</p>
+                  </el-popover>
+                  <el-button text @click="cancelMergedImportPlan">取消</el-button>
+                </div>
+              </div>
+              <div class="plan-actions split-plan-actions">
+                <el-button
+                  :type="mergedImportPlan.pagesAnalyzed ? undefined : 'primary'"
+                  :plain="!mergedImportPlan.pagesAnalyzed"
+                  :loading="detectingMergedImport"
+                  @click="() => detectMergedImportPlan()"
+                  >{{ mergedImportPlan.pagesAnalyzed ? '重新检测' : '检测页段' }}</el-button
+                >
+                <el-button @click="splitOptionsVisible = true">输出设置</el-button>
+                <el-button
+                  type="primary"
+                  class="split-confirm"
+                  :loading="splittingMergedImport"
+                  :disabled="mergedBatchBusy || !mergedImportPlan.items.length || !mergedImportPlan.totalPages"
+                  @click="() => executeMergedImportPlan()"
+                >
+                  确认拆分
+                </el-button>
+              </div>
             </div>
-          </div>
-          <div class="plan-actions split-plan-actions">
-            <el-button
-              :type="mergedImportPlan.pagesAnalyzed ? 'default' : 'primary'"
-              :loading="detectingMergedImport"
-              @click="detectMergedImportPlan"
-              >{{ mergedImportPlan.pagesAnalyzed ? '重新检测' : '检测页段' }}</el-button
-            >
-            <el-button @click="splitOptionsVisible = true">输出设置</el-button>
-            <el-button type="success" class="split-confirm" :loading="splittingMergedImport" :disabled="mergedBatchBusy || !mergedImportPlan.items.length || !mergedImportPlan.totalPages" @click="executeMergedImportPlan">
-              确认拆分
-            </el-button>
-          </div>
-        </div>
-        <div class="existing-summary-grid split-summary-grid">
-          <div class="summary-pill"><span>文档页数</span><strong>{{ mergedImportPlan.totalPages }}</strong></div>
-          <div class="summary-pill"><span>证据页段</span><strong>{{ mergedImportPlan.pagesAnalyzed ? mergedImportPlan.items.length : '—' }}</strong></div>
-          <button type="button" class="summary-pill is-actionable" :disabled="!mergedImportPlan.pagesAnalyzed || mergedBatchBusy" @click="openSplitCleanup()"><span>可清除元素 · 选择</span><strong>{{ mergedImportPlan.pagesAnalyzed ? mergedImportPlan.cleanupCandidates?.length || 0 : '—' }}<el-icon aria-hidden="true"><ArrowRight /></el-icon></strong></button>
-          <button type="button" class="summary-pill is-actionable" :disabled="!mergedImportPlan.pagesAnalyzed || mergedBatchBusy" @click="openSplitCleanup()"><span>已选清除 · 调整</span><strong>{{ mergedImportPlan.cleanupCandidates?.filter(candidate => candidate.selected).length || 0 }}<el-icon aria-hidden="true"><ArrowRight /></el-icon></strong></button>
-        </div>
-        <el-dialog v-model="splitOptionsVisible" title="输出设置" width="640px" append-to-body>
-        <div class="split-name-options">
-          <div class="block-title">输出文件夹 <el-button size="small" @click="selectMergedImportOutputDir">更改</el-button></div>
-          <p class="path-text">{{ mergedImportPlan.outputDir }}</p>
-          <div class="block-title">文件命名</div>
-          <div class="rule-grid compact-options">
-            <div class="rule-item">
-              <label>前缀</label>
-              <el-input v-model="splitNamePrefix" placeholder="可选" />
-            </div>
-            <div class="rule-item">
-              <label>后缀</label>
-              <el-input v-model="splitNameSuffix" placeholder="例如 [YYYYMMDD]、-[YYYYMMDD]、[##]" />
-            </div>
-            <div class="rule-item">
-              <label>日期值</label>
-              <el-input v-model="splitNameDateValue" placeholder="YYYYMMDD" />
-            </div>
-            <div class="rule-item">
-              <label>分隔符</label>
-              <el-select v-model="splitNameSeparator">
-                <el-option label="-" value="-" />
-                <el-option label="_" value="_" />
-                <el-option label="空格" value=" " />
-                <el-option label="无" value="" />
-                <el-option label="自定义" value="custom" />
-              </el-select>
-            </div>
-            <div class="rule-item" v-if="splitNameSeparator === 'custom'">
-              <label>自定义分隔符</label>
-              <el-input v-model="splitNameCustomSeparator" placeholder="输入分隔符" />
-            </div>
-          </div>
-        </div>
-        <div class="split-options-row">
-          <div class="block-title">拆分选项</div>
-          <el-checkbox v-model="removeBlankPages">删除空白页</el-checkbox><HelpTooltip content="勾选后移除确认空白的页面。Docsy 分隔页带专属标记；其他页面保守检查，含批注、表单或无法解析内容的页会保留。默认不删除。" />
-          <el-tooltip content="仅移除无可视内容的空白页，输出页数可能减少。"><span class="hint">说明</span></el-tooltip>
-        </div>
-          <template #footer><el-button type="primary" @click="splitOptionsVisible = false">完成</el-button></template>
-        </el-dialog>
-        <div class="split-plan-feedback" :class="{ 'has-warning': splitActionableWarnings.length }" role="status" aria-live="polite">
-          <el-tooltip :content="splitActionableWarnings.join('；')" :disabled="!splitActionableWarnings.length" placement="top" :show-after="400">
-            <span>{{ splitActionableWarnings.length ? `${splitActionableWarnings.length} 项待核对：${splitActionableWarnings[0]}` : '起止页只修改当前行；新增、合并和删除均单独操作。' }}</span>
-          </el-tooltip>
-        </div>
-        <section v-if="mergedImportPlan.items.length" class="split-ranges-section" aria-label="证据页段">
-        <div class="block-title-row"><div class="block-title">证据页段</div><div class="merged-range-tools">
-          <el-button size="small" :disabled="mergedBatchBusy" @click="insertMergedImportRangeAfter(selectedMergedImportIndex)">新增页段</el-button>
-          <el-button size="small" :disabled="mergedBatchBusy" @click="openMergedRangeBatch()">批量分段…</el-button>
-          <el-button size="small" :disabled="mergedBatchBusy || !mergedImportGaps.length" @click="fillMergedImportGaps">补齐空缺</el-button>
-        </div></div>
-        <el-table
-          :data="mergedImportPlan.items"
-          :row-key="splitRangeRowKey"
-          size="small"
-          border
-          :row-class-name="mergedReorderRowClass"
-          @row-click="handleMergedImportRowClick"
-          @sort-change="sortMergedImportItems"
-        >
-          <el-table-column width="42" align="center">
-            <template #default="{ $index }">
+            <div class="existing-summary-grid split-summary-grid">
+              <div class="summary-pill">
+                <span>文档页数</span><strong>{{ mergedImportPlan.totalPages }}</strong>
+              </div>
+              <div class="summary-pill">
+                <span>证据页段</span
+                ><strong>{{ mergedImportPlan.pagesAnalyzed ? mergedImportPlan.items.length : '—' }}</strong>
+              </div>
               <button
                 type="button"
-                class="table-drag-handle"
-                :data-merged-reorder-index="$index"
-                title="拖动调整页段顺序"
-                @pointerdown.stop="startMergedReorder($index, $event)"
-                @pointermove.stop="moveMergedReorder"
-                @pointerup.stop="finishMergedReorder"
-                @pointercancel.stop="resetMergedReorder"
+                class="summary-pill is-actionable"
+                :disabled="!mergedImportPlan.pagesAnalyzed || mergedBatchBusy"
+                @click="openSplitCleanup()"
               >
-                <el-icon><Rank /></el-icon>
+                <span>可清除元素 · 选择</span
+                ><strong
+                  >{{ mergedImportPlan.pagesAnalyzed ? mergedImportPlan.cleanupCandidates?.length || 0 : '—'
+                  }}<el-icon aria-hidden="true"><ArrowRight /></el-icon
+                ></strong>
               </button>
-            </template>
-          </el-table-column>
-          <el-table-column label="文件名" prop="name" sortable="custom" min-width="140">
-            <template #default="{ row, $index }">
-              <div class="merged-name-cell" @click.stop="selectMergedImportRange(row, null)">
-                <el-input v-model="row.name" size="small" :aria-label="'第 ' + ($index + 1) + ' 段文件名'" @focus="selectMergedImportRange(row, null)" />
-                <span class="merged-output-name" :title="splitOutputNamePreview(row, $index) + '.pdf'">{{ row.pageStart == null || row.pageEnd == null ? '待设置页码' : mergedImportSourceText(row) }} · {{ splitOutputNamePreview(row, $index) }}.pdf</span>
+              <button
+                type="button"
+                class="summary-pill is-actionable"
+                :disabled="!mergedImportPlan.pagesAnalyzed || mergedBatchBusy"
+                @click="openSplitCleanup()"
+              >
+                <span>已选清除 · 调整</span
+                ><strong
+                  >{{ mergedImportPlan.cleanupCandidates?.filter((candidate) => candidate.selected).length || 0
+                  }}<el-icon aria-hidden="true"><ArrowRight /></el-icon
+                ></strong>
+              </button>
+            </div>
+            <el-dialog v-model="splitOptionsVisible" title="输出设置" width="640px" append-to-body>
+              <div class="split-name-options">
+                <div class="block-title">
+                  输出文件夹 <el-button size="small" @click="selectMergedImportOutputDir">更改</el-button>
+                </div>
+                <p class="path-text">{{ mergedImportPlan.outputDir }}</p>
+                <div class="block-title">文件命名</div>
+                <div class="rule-grid compact-options">
+                  <div class="rule-item">
+                    <label>前缀</label>
+                    <el-input v-model="splitNamePrefix" placeholder="可选" />
+                  </div>
+                  <div class="rule-item">
+                    <label>后缀</label>
+                    <el-input v-model="splitNameSuffix" placeholder="例如 [YYYYMMDD]、-[YYYYMMDD]、[##]" />
+                  </div>
+                  <div class="rule-item">
+                    <label>日期值</label>
+                    <el-input v-model="splitNameDateValue" placeholder="YYYYMMDD" />
+                  </div>
+                  <div class="rule-item">
+                    <label>分隔符</label>
+                    <el-select v-model="splitNameSeparator">
+                      <el-option label="-" value="-" />
+                      <el-option label="_" value="_" />
+                      <el-option label="空格" value=" " />
+                      <el-option label="无" value="" />
+                      <el-option label="自定义" value="custom" />
+                    </el-select>
+                  </div>
+                  <div class="rule-item" v-if="splitNameSeparator === 'custom'">
+                    <label>自定义分隔符</label>
+                    <el-input v-model="splitNameCustomSeparator" placeholder="输入分隔符" />
+                  </div>
+                </div>
               </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="PDF 起止页" prop="pageStart" sortable="custom" width="182">
-            <template #default="{ row, $index }">
-              <div class="merged-page-range" @click.stop>
-                <SplitRangeBoundaryInput
-                  :value="row.pageStart == null ? null : Number(row.pageStart)"
-                  :max="mergedImportPlan.totalPages || 999999"
-                  :label="'第 ' + ($index + 1) + ' 段起始页'"
-                  @navigate="selectMergedImportRange(row, 'start')"
-                  @commit="value => onMergedRangeStartChanged(row, value)"
+              <div class="split-options-row">
+                <div class="block-title">拆分选项</div>
+                <el-checkbox v-model="removeBlankPages">删除空白页</el-checkbox
+                ><HelpTooltip
+                  content="勾选后移除确认空白的页面。Docsy 分隔页带专属标记；其他页面保守检查，含批注、表单或无法解析内容的页会保留。默认不删除。"
                 />
-                <span>–</span>
-                <SplitRangeBoundaryInput
-                  :value="row.pageEnd == null ? null : Number(row.pageEnd)"
-                  :max="mergedImportPlan.totalPages || 999999"
-                  :label="'第 ' + ($index + 1) + ' 段结束页'"
-                  @navigate="selectMergedImportRange(row, 'end')"
-                  @commit="value => onMergedRangeEndChanged(row, value)"
-                />
+                <el-tooltip content="仅移除无可视内容的空白页，输出页数可能减少。"
+                  ><span class="hint">说明</span></el-tooltip
+                >
               </div>
-            </template>
-          </el-table-column>
-          <el-table-column label="页数" prop="pageCount" sortable="custom" width="68">
-            <template #default="{ row }">{{ mergedImportRangePageCount(row) || '-' }}</template>
-          </el-table-column>
-          <el-table-column label="操作" width="154" fixed="right" align="center">
-            <template #default="{ row, $index }">
-              <div class="merged-range-actions" @click.stop>
-                <el-button-group>
-                  <el-button size="small" @click="selectMergedImportRange(row, 'start')">首页</el-button>
-                  <el-button size="small" @click="selectMergedImportRange(row, 'end')">末页</el-button>
-                </el-button-group>
-                <el-dropdown trigger="click" @command="command => handleMergedRangeCommand(command, row, $index)">
-                  <el-button size="small" :aria-label="'第 ' + ($index + 1) + ' 段更多操作'">更多</el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item command="insert">在此段后新增</el-dropdown-item>
-                      <el-dropdown-item command="batch" :disabled="mergedImportRangePageCount(row) < 2">分成多段…</el-dropdown-item>
-                      <el-dropdown-item command="remove" :disabled="mergedImportPlan.items.length <= 1" divided>{{ row.pageStart == null || row.pageEnd == null ? '删除待设置行' : '删除页段，页面并入相邻段' }}</el-dropdown-item>
-                    </el-dropdown-menu>
+              <template #footer
+                ><el-button type="primary" @click="splitOptionsVisible = false">完成</el-button></template
+              >
+            </el-dialog>
+            <div
+              class="split-plan-feedback"
+              :class="{ 'has-warning': splitActionableWarnings.length }"
+              role="status"
+              aria-live="polite"
+            >
+              <el-tooltip
+                :content="splitActionableWarnings.join('；')"
+                :disabled="!splitActionableWarnings.length"
+                placement="top"
+                :show-after="400"
+              >
+                <span>{{
+                  splitActionableWarnings.length
+                    ? `${splitActionableWarnings.length} 项待核对：${splitActionableWarnings[0]}`
+                    : '起止页只修改当前行；新增、合并和删除均单独操作。'
+                }}</span>
+              </el-tooltip>
+            </div>
+            <section v-if="mergedImportPlan.items.length" class="split-ranges-section" aria-label="证据页段">
+              <div class="block-title-row">
+                <div class="block-title">证据页段</div>
+                <div class="merged-range-tools">
+                  <el-button
+                    size="small"
+                    :disabled="mergedBatchBusy"
+                    @click="insertMergedImportRangeAfter(selectedMergedImportIndex)"
+                    >新增页段</el-button
+                  >
+                  <el-button size="small" :disabled="mergedBatchBusy" @click="openMergedRangeBatch()"
+                    >批量分段…</el-button
+                  >
+                  <el-button
+                    size="small"
+                    :disabled="mergedBatchBusy || !mergedImportGaps.length"
+                    @click="fillMergedImportGaps"
+                    >补齐空缺</el-button
+                  >
+                </div>
+              </div>
+              <el-table
+                :data="mergedImportPlan.items"
+                :row-key="splitRangeRowKey"
+                size="small"
+                border
+                :row-class-name="mergedReorderRowClass"
+                @row-click="handleMergedImportRowClick"
+                @sort-change="sortMergedImportItems"
+              >
+                <el-table-column width="42" align="center">
+                  <template #default="{ $index }">
+                    <button
+                      type="button"
+                      class="table-drag-handle"
+                      :data-merged-reorder-index="$index"
+                      title="拖动调整页段顺序"
+                      @pointerdown.stop="startMergedReorder($index, $event)"
+                      @pointermove.stop="moveMergedReorder"
+                      @pointerup.stop="finishMergedReorder"
+                      @pointercancel.stop="resetMergedReorder"
+                    >
+                      <el-icon><Rank /></el-icon>
+                    </button>
                   </template>
-                </el-dropdown>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-        </section>
-        <el-empty v-else description="读取 PDF 页数后即可手动分段，也可检测已有页眉" :image-size="96">
-          <template #image><DocletSprite :size="96" :motion="detectingMergedImport ? 'review' : 'waiting'" /></template>
-        </el-empty>
-        </fieldset>
-      </div>
-      <div v-if="filePlan.splitRequest" class="split-source-results">
-        <div class="block-title-row">
-          <DocletSprite v-if="filePlan.splitStatus === 'complete'" :size="48" motion="celebrate" />
-          <strong>已输出 {{ filePlan.outputs?.length || 0 }} 个文件</strong>
-          <el-button size="small" @click="openPath(filePlan.outputDir)">打开文件夹</el-button>
-          <FileContinueMenu :paths="(filePlan.outputs || []).map(item => item.outputPath)" source="证据拆分" size="small" :disabled="mergedBatchBusy" />
-          <el-button v-if="filePlan.splitStatus !== 'complete'" size="small" type="primary" :disabled="mergedBatchBusy" @click="retryMergedPlan(filePlan)">重试未完成页段</el-button>
-          <el-button v-if="filePlan.splitStatus !== 'complete' && !filePlan.outputs?.length" size="small" :disabled="mergedBatchBusy" @click="reopenMergedImportPlan(filePlan)">重新核对</el-button>
+                </el-table-column>
+                <el-table-column label="文件名" prop="name" sortable="custom" min-width="140">
+                  <template #default="{ row, $index }">
+                    <div class="merged-name-cell" @click.stop="selectMergedImportRange(row, null)">
+                      <el-input
+                        v-model="row.name"
+                        size="small"
+                        :aria-label="'第 ' + ($index + 1) + ' 段文件名'"
+                        @focus="selectMergedImportRange(row, null)"
+                      />
+                      <span class="merged-output-name" :title="splitOutputNamePreview(row, $index) + '.pdf'"
+                        >{{
+                          row.pageStart == null || row.pageEnd == null ? '待设置页码' : mergedImportSourceText(row)
+                        }}
+                        · {{ splitOutputNamePreview(row, $index) }}.pdf</span
+                      >
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="PDF 起止页" prop="pageStart" sortable="custom" width="182">
+                  <template #default="{ row, $index }">
+                    <div class="merged-page-range" @click.stop>
+                      <SplitRangeBoundaryInput
+                        :value="row.pageStart == null ? null : Number(row.pageStart)"
+                        :max="mergedImportPlan.totalPages || 999999"
+                        :label="'第 ' + ($index + 1) + ' 段起始页'"
+                        @navigate="selectMergedImportRange(row, 'start')"
+                        @commit="(value) => onMergedRangeStartChanged(row, value)"
+                      />
+                      <span>–</span>
+                      <SplitRangeBoundaryInput
+                        :value="row.pageEnd == null ? null : Number(row.pageEnd)"
+                        :max="mergedImportPlan.totalPages || 999999"
+                        :label="'第 ' + ($index + 1) + ' 段结束页'"
+                        @navigate="selectMergedImportRange(row, 'end')"
+                        @commit="(value) => onMergedRangeEndChanged(row, value)"
+                      />
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="页数" prop="pageCount" sortable="custom" width="68">
+                  <template #default="{ row }">{{ mergedImportRangePageCount(row) || '-' }}</template>
+                </el-table-column>
+                <el-table-column label="操作" width="154" fixed="right" align="center">
+                  <template #default="{ row, $index }">
+                    <div class="merged-range-actions" @click.stop>
+                      <el-button-group>
+                        <el-button size="small" @click="selectMergedImportRange(row, 'start')">首页</el-button>
+                        <el-button size="small" @click="selectMergedImportRange(row, 'end')">末页</el-button>
+                      </el-button-group>
+                      <el-dropdown
+                        trigger="click"
+                        @command="(command) => handleMergedRangeCommand(command, row, $index)"
+                      >
+                        <el-button size="small" :aria-label="'第 ' + ($index + 1) + ' 段更多操作'">更多</el-button>
+                        <template #dropdown>
+                          <el-dropdown-menu>
+                            <el-dropdown-item command="insert">在此段后新增</el-dropdown-item>
+                            <el-dropdown-item command="batch" :disabled="mergedImportRangePageCount(row) < 2"
+                              >分成多段…</el-dropdown-item
+                            >
+                            <el-dropdown-item command="remove" :disabled="mergedImportPlan.items.length <= 1" divided>{{
+                              row.pageStart == null || row.pageEnd == null ? '删除待设置行' : '删除页段，页面并入相邻段'
+                            }}</el-dropdown-item>
+                          </el-dropdown-menu>
+                        </template>
+                      </el-dropdown>
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </section>
+            <el-empty v-else description="读取 PDF 页数后即可手动分段，也可检测已有页眉" :image-size="96">
+              <template #image
+                ><DocletSprite :size="96" :motion="detectingMergedImport ? 'review' : 'waiting'"
+              /></template>
+            </el-empty>
+          </fieldset>
         </div>
-        <p class="path-text">{{ filePlan.outputDir }}</p>
-        <el-table v-if="filePlan.outputs?.length" :data="filePlan.outputs" size="small" border>
-          <el-table-column label="输出文件" min-width="180"><template #default="{ row }"><el-button link @click="openPath(row.outputPath)">{{ fileName(row.outputPath) }}</el-button></template></el-table-column>
-          <el-table-column label="来源页段" width="110"><template #default="{ row }">{{ row.pageStart }}–{{ row.pageEnd }}</template></el-table-column>
-        </el-table>
-        <el-alert v-if="filePlan.splitWarnings?.length" :title="filePlan.splitWarnings.join('；')" type="warning" :closable="false" />
-      </div>
-      <el-alert v-if="filePlan.splitError" :title="filePlan.splitError" type="error" :closable="false" />
+        <div v-if="filePlan.splitRequest" class="split-source-results">
+          <div class="block-title-row">
+            <DocletSprite v-if="filePlan.splitStatus === 'complete'" :size="48" motion="celebrate" />
+            <strong>已输出 {{ filePlan.outputs?.length || 0 }} 个文件</strong>
+            <el-button size="small" @click="openWorkbenchPath(filePlan.outputDir, '无法打开输出文件夹')"
+              >打开文件夹</el-button
+            >
+            <FileContinueMenu
+              :paths="(filePlan.outputs || []).map((item) => item.outputPath)"
+              source="证据拆分"
+              size="small"
+              :disabled="mergedBatchBusy"
+            />
+            <el-button
+              v-if="filePlan.splitStatus !== 'complete'"
+              size="small"
+              type="primary"
+              :disabled="mergedBatchBusy"
+              @click="retryMergedPlan(filePlan)"
+              >重试未完成页段</el-button
+            >
+            <el-button
+              v-if="filePlan.splitStatus !== 'complete' && !filePlan.outputs?.length"
+              size="small"
+              :disabled="mergedBatchBusy"
+              @click="reopenMergedImportPlan(filePlan)"
+              >重新核对</el-button
+            >
+          </div>
+          <p class="path-text">{{ filePlan.outputDir }}</p>
+          <el-table v-if="filePlan.outputs?.length" :data="filePlan.outputs" size="small" border>
+            <el-table-column label="输出文件" min-width="180"
+              ><template #default="{ row }"
+                ><el-button link @click="openWorkbenchPath(row.outputPath, '无法打开输出文件')">{{
+                  fileName(row.outputPath)
+                }}</el-button></template
+              ></el-table-column
+            >
+            <el-table-column label="来源页段" width="110"
+              ><template #default="{ row }">{{ row.pageStart }}–{{ row.pageEnd }}</template></el-table-column
+            >
+          </el-table>
+          <el-alert
+            v-if="filePlan.splitWarnings?.length"
+            :title="filePlan.splitWarnings.join('；')"
+            type="warning"
+            :closable="false"
+          />
+        </div>
+        <el-alert v-if="filePlan.splitError" :title="filePlan.splitError" type="error" :closable="false" />
       </section>
       <ExistingPdfElementsDialog
         v-model:visible="splitCleanupVisible"
@@ -692,18 +979,15 @@
         :before-close="cancelKeepConflictConfirm"
       >
         <div class="keep-conflict-dialog-body">
-          <el-alert
-            type="warning"
-            :closable="false"
-            show-icon
-            style="margin-bottom: 12px"
-          >
+          <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 12px">
             <template #title>
-              检测到以下 {{ keepConflictList.length }} 处在保留原件内容的同时配置了新插入。为避免同一区域文字叠放破损版面，请确认各文件的处理方式：
+              检测到以下
+              {{ keepConflictList.length }}
+              处在保留原件内容的同时配置了新插入。为避免同一区域文字叠放破损版面，请确认各文件的处理方式：
             </template>
           </el-alert>
-          <div class="keep-conflict-toolbar" style="margin-bottom: 10px; display: flex; gap: 8px">
-            <el-button size="small" type="success" plain @click="batchSetKeepConflictAction('suppress')">
+          <div class="keep-conflict-toolbar">
+            <el-button size="small" type="primary" plain @click="batchSetKeepConflictAction('suppress')">
               全部跳过新插入（推荐防叠字）
             </el-button>
             <el-button size="small" type="warning" plain @click="batchSetKeepConflictAction('overlap')">
@@ -717,7 +1001,9 @@
             <el-table-column prop="fileName" label="文件" min-width="170" show-overflow-tooltip />
             <el-table-column prop="regionLabel" label="区域" width="76" align="center">
               <template #default="{ row }">
-                <el-tag size="small" :type="row.region === 'header' ? 'primary' : 'warning'">{{ row.regionLabel }}</el-tag>
+                <el-tag size="small" :type="row.region === 'header' ? 'primary' : 'warning'">{{
+                  row.regionLabel
+                }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column prop="existingText" label="原件保留文字" min-width="160" show-overflow-tooltip />
@@ -750,7 +1036,14 @@
       >
         <template #default>
           <span>{{ existingBookmarkCount }} 个文件包含已有书签，新书签会叠加在已有书签上。</span>
-          <el-button size="small" type="warning" @click="clearExistingBookmarks" style="margin-left: 8px">
+          <el-button
+            size="small"
+            type="warning"
+            :loading="clearingBookmarks"
+            :disabled="evidenceListBusy || clearingBookmarks"
+            @click="clearExistingBookmarks"
+            style="margin-left: 8px"
+          >
             清除已有书签
           </el-button>
         </template>
@@ -801,9 +1094,12 @@
                         :show-after="300"
                         :disabled="!displayContentRowText(row, $index, cr)"
                       >
-                        <span class="editable-text" :class="{ 'content-deleted': cr.status === 'pending-delete' }" @dblclick.stop="startContentRowEdit(row, cr)">{{
-                          displayContentRowText(row, $index, cr) || '-'
-                        }}</span>
+                        <span
+                          class="editable-text"
+                          :class="{ 'content-deleted': cr.status === 'pending-delete' }"
+                          @dblclick.stop="startContentRowEdit(row, cr)"
+                          >{{ displayContentRowText(row, $index, cr) || '-' }}</span
+                        >
                       </el-tooltip>
                     </template>
                   </el-table-column>
@@ -814,20 +1110,27 @@
                       </el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" width="70">
+                  <el-table-column label="操作" width="84">
                     <template #default="{ row: cr }">
                       <el-button
                         v-if="cr.source === 'existing' && cr.status !== 'existing'"
                         link
                         size="small"
+                        :disabled="evidenceListBusy"
                         @click.stop="cancelExistingDecision(row, cr)"
                       >
                         <el-icon><RefreshLeft /></el-icon>
                       </el-button>
                       <el-button
                         v-if="cr.source === 'new'"
-                        :disabled="contentGroupCount(row, cr.kind) <= 1"
-                        :title="contentGroupCount(row, cr.kind) <= 1 ? '至少保留一条规则，可在上方关闭此项' : globalApplyEnabled ? '删除全局规则，会影响全部证据' : '删除此规则'"
+                        :disabled="evidenceListBusy || contentGroupCount(row, cr.kind) <= 1"
+                        :title="
+                          contentGroupCount(row, cr.kind) <= 1
+                            ? '至少保留一条规则，可在上方关闭此项'
+                            : globalApplyEnabled
+                              ? '删除全局规则，会影响全部证据'
+                              : '删除此规则'
+                        "
                         link
                         size="small"
                         type="danger"
@@ -840,6 +1143,7 @@
                         link
                         size="small"
                         type="danger"
+                        :disabled="evidenceListBusy"
                         @click.stop="removeContentRowExisting(row, cr)"
                       >
                         <el-icon><Delete /></el-icon>
@@ -885,10 +1189,7 @@
             </button>
           </template>
         </el-table-column>
-        <el-table-column
-          label="页眉 / 页脚"
-          min-width="260"
-        >
+        <el-table-column label="页眉 / 页脚" min-width="260">
           <template #default="{ row, $index }">
             <el-input
               v-if="editingContentRowId && editingContentRowId.startsWith(`${row.path}|`)"
@@ -903,11 +1204,20 @@
                 <span class="file-content-label">{{ line.label }}</span>
                 <span v-if="!line.entries.length" class="file-content-empty">—</span>
                 <span
-                  v-for="entry in line.entries" :key="entry.id" class="file-content-entry"
-                  :title="entry.title" @dblclick.stop="startContentRowEdit(row, entry.row)">
+                  v-for="entry in line.entries"
+                  :key="entry.id"
+                  class="file-content-entry"
+                  :title="entry.title"
+                  @dblclick.stop="startContentRowEdit(row, entry.row)"
+                >
                   <template v-if="entry.row.source === 'existing'">
                     <span v-if="entry.row.status === 'pending-edit'">{{ entry.text }} </span>
-                    <span class="file-content-old">（<span :class="{ 'content-deleted': ['pending-delete', 'pending-edit'].includes(entry.row.status) }">{{ entry.oldText }}</span>）</span>
+                    <span class="file-content-old"
+                      >（<span
+                        :class="{ 'content-deleted': ['pending-delete', 'pending-edit'].includes(entry.row.status) }"
+                        >{{ entry.oldText }}</span
+                      >）</span
+                    >
                   </template>
                   <template v-else>{{ entry.text }}</template>
                 </span>
@@ -931,7 +1241,9 @@
           </template>
         </el-table-column>
         <el-table-column label="页码（页序）" prop="pageRange" sortable="custom" min-width="155">
-          <template #default="{ row, $index }"><span :title="'输出页码范围（合并文件中的页面顺序）'">{{ filePageRangeText(row, $index) }}</span></template>
+          <template #default="{ row, $index }"
+            ><span :title="'输出页码范围（合并文件中的页面顺序）'">{{ filePageRangeText(row, $index) }}</span></template
+          >
         </el-table-column>
         <el-table-column
           v-if="workflowMode === 'split'"
@@ -942,9 +1254,14 @@
         >
           <template #default="{ row }">{{ sourceRangeText(row) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="70" fixed="right">
+        <el-table-column label="操作" width="104" fixed="right">
           <template #default="{ $index }">
-            <el-button link size="small" :disabled="evidenceListBusy || $index === 0" @click.stop="moveOverlayFile($index, -1)">
+            <el-button
+              link
+              size="small"
+              :disabled="evidenceListBusy || $index === 0"
+              @click.stop="moveOverlayFile($index, -1)"
+            >
               <el-icon><Top /></el-icon>
             </el-button>
             <el-button
@@ -955,17 +1272,20 @@
             >
               <el-icon><Bottom /></el-icon>
             </el-button>
-            <el-button link type="danger" size="small" :disabled="evidenceListBusy" @click.stop="removeOverlayFile($index)">
+            <el-button
+              link
+              type="danger"
+              size="small"
+              :disabled="evidenceListBusy"
+              @click.stop="removeOverlayFile($index)"
+            >
               <el-icon><Delete /></el-icon>
             </el-button>
           </template>
         </el-table-column>
       </el-table>
 
-      <div
-        v-else-if="workflowMode !== 'split' && !overlayFiles.length"
-        class="evidence-empty-block"
-      >
+      <div v-else-if="workflowMode !== 'split' && !overlayFiles.length" class="evidence-empty-block">
         <WorkspaceEmptyState
           scene="evidence"
           title="导入待编排证据文件"
@@ -990,7 +1310,9 @@
       <template #header>
         <div class="dialog-title-row">
           <span>页眉页脚格式</span>
-          <el-checkbox :key="`dialog-apply-${globalToggleKey}`" v-model="globalApplyModel" size="small">全局应用</el-checkbox>
+          <el-checkbox :key="`dialog-apply-${globalToggleKey}`" v-model="globalApplyModel" size="small"
+            >全局应用</el-checkbox
+          >
           <el-switch v-model="insertHeaderFooterEnabled" active-text="插入" inactive-text="不插入" />
         </div>
       </template>
@@ -999,7 +1321,7 @@
         :files="globalApplyEnabled ? overlayRows : selectedOverlayFile ? [selectedOverlayFile] : []"
         :file-index-offset="globalApplyEnabled ? 0 : selectedOverlayIndex"
         :header-date-value="splitNameDateValue"
-        :has-header-exceptions="insertExceptions.some(entry => (entry.kinds || []).includes('header'))"
+        :has-header-exceptions="insertExceptions.some((entry) => (entry.kinds || []).includes('header'))"
         v-if="insertHeaderFooterEnabled"
         @header-group-edit="recordHeaderGroupEdit"
         @request-header-numbering="setHeaderNumbering"
@@ -1106,69 +1428,109 @@
       <div class="preview-head">
         <div>
           <h3>位置预览</h3>
-          <p class="hint">{{ listReordering ? '正在调整顺序，松手后更新预览' : activePreviewFilePath ? previewHint : '导入 PDF 后显示页面位置预览' }}</p>
+          <p class="hint">
+            {{
+              listReordering
+                ? '正在调整顺序，松手后更新预览'
+                : activePreviewFilePath
+                  ? previewHint
+                  : '导入 PDF 后显示页面位置预览'
+            }}
+          </p>
         </div>
         <div v-if="activePreviewFilePath" class="preview-controls">
           <div v-if="mergedImportPlan" class="merged-preview-toolbar">
             <div class="merged-preview-primary-row action-row">
-<div class="control-cluster" role="group" aria-label="预览翻页">
-<span class="toolbar-caption">浏览</span><el-button-group>
-<el-button size="small" :disabled="previewPage <= 1" @click="movePreviewPage(-1)">上一页</el-button><el-button size="small" :disabled="previewPage >= previewMaxPage" @click="movePreviewPage(1)"
-                >下一页</el-button
-              >
-</el-button-group><SplitRangeBoundaryInput :value="Number(previewPage)" :max="previewMaxPage" label="预览页码" @commit="previewPage = $event" />
-</div>
-<div class="control-cluster" role="group" aria-label="撤销与重做">
-<el-button-group>
-<el-button size="small" :disabled="mergedBatchBusy || mergedImportPlan.splitRequest || !canUndoMergedImport" @click="undoMergedImportEdit">撤销</el-button><el-button size="small" :disabled="mergedBatchBusy || mergedImportPlan.splitRequest || !canRedoMergedImport" @click="redoMergedImportEdit">重做</el-button>
-</el-button-group>
-</div>
-<div class="control-cluster" role="group" aria-label="预览显示">
-<el-button size="small" :disabled="!activePreviewFilePath" @click="refreshPreview">重新渲染</el-button><el-button
-                size="small"
-                :disabled="!activePreviewFilePath || (!showNextPagePreview && previewPage >= previewMaxPage)"
-                :aria-pressed="showNextPagePreview"
-                @click="showNextPagePreview = !showNextPagePreview"
-              >
-                {{ showNextPagePreview ? '隐藏下一页预览' : '显示下一页预览' }}
-              </el-button>
-</div>
+              <div class="control-cluster" role="group" aria-label="预览翻页">
+                <span class="toolbar-caption">浏览</span
+                ><el-button-group>
+                  <el-button size="small" :disabled="previewPage <= 1" @click="movePreviewPage(-1)">上一页</el-button
+                  ><el-button size="small" :disabled="previewPage >= previewMaxPage" @click="movePreviewPage(1)"
+                    >下一页</el-button
+                  > </el-button-group
+                ><SplitRangeBoundaryInput
+                  :value="Number(previewPage)"
+                  :max="previewMaxPage"
+                  label="预览页码"
+                  @commit="previewPage = $event"
+                />
+              </div>
+              <div class="control-cluster" role="group" aria-label="撤销与重做">
+                <el-button-group>
+                  <el-button
+                    size="small"
+                    :disabled="mergedBatchBusy || mergedImportPlan.splitRequest || !canUndoMergedImport"
+                    @click="undoMergedImportEdit"
+                    >撤销</el-button
+                  ><el-button
+                    size="small"
+                    :disabled="mergedBatchBusy || mergedImportPlan.splitRequest || !canRedoMergedImport"
+                    @click="redoMergedImportEdit"
+                    >重做</el-button
+                  >
+                </el-button-group>
+              </div>
+              <div class="control-cluster" role="group" aria-label="预览显示">
+                <el-button size="small" :disabled="!activePreviewFilePath" @click="refreshPreview">重新渲染</el-button
+                ><el-button
+                  size="small"
+                  :disabled="!activePreviewFilePath || (!showNextPagePreview && previewPage >= previewMaxPage)"
+                  :aria-pressed="showNextPagePreview"
+                  @click="showNextPagePreview = !showNextPagePreview"
+                >
+                  {{ showNextPagePreview ? '隐藏下一页预览' : '显示下一页预览' }}
+                </el-button>
+              </div>
             </div>
-            <fieldset class="merged-preview-secondary-row" :disabled="mergedImportPlan.splitRequest || mergedBatchBusy"><legend class="toolbar-caption">编辑页段</legend>
-<div class="control-cluster" role="group" aria-label="拆分页段">
-<el-button-group>
-<el-button
-                size="small"
-                type="primary"
-                plain
-                :disabled="previewPage <= 1"
-                @click="splitMergedImportFromCurrentPage"
-                :title="previewPage > 1 ? `以 PDF 第 ${previewPage} 页作为新段首页，前段到第 ${previewPage - 1} 页` : '已是文档首页'"
-                >本页前拆</el-button
-              ><el-button
-size="small" type="primary" plain :disabled="previewPage >= previewMaxPage" @click="splitMergedImportAfterCurrentPage"
-                :title="previewPage < previewMaxPage ? `以 PDF 第 ${previewPage} 页作为当前段末页，新段从第 ${previewPage + 1} 页开始` : '已是文档末页'"
-                >本页后拆</el-button
-              >
-</el-button-group>
-</div>
-<div class="control-cluster" role="group" aria-label="设置页段边界">
-<el-button-group>
-<el-button size="small" :disabled="!selectedMergedImportRange" @click="setSelectedMergedRangeStart"
-                >设为起始页</el-button
-              ><el-button size="small" :disabled="!selectedMergedImportRange" @click="setSelectedMergedRangeEnd"
-                >设为结束页</el-button
-              >
-</el-button-group>
-</div>
-<div class="control-cluster" role="group" aria-label="合并所选页段">
-<el-button
-                size="small"
-                :disabled="!canMergeCurrentMergedImportRange"
-                @click="mergeCurrentMergedImportRangeIntoPrevious"
-                >合并所选段到前段</el-button
-              >
-</div></fieldset>
+            <fieldset class="merged-preview-secondary-row" :disabled="mergedImportPlan.splitRequest || mergedBatchBusy">
+              <legend class="toolbar-caption">编辑页段</legend>
+              <div class="control-cluster" role="group" aria-label="拆分页段">
+                <el-button-group>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :disabled="previewPage <= 1"
+                    @click="splitMergedImportFromCurrentPage"
+                    :title="
+                      previewPage > 1
+                        ? `以 PDF 第 ${previewPage} 页作为新段首页，前段到第 ${previewPage - 1} 页`
+                        : '已是文档首页'
+                    "
+                    >本页前拆</el-button
+                  ><el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    :disabled="previewPage >= previewMaxPage"
+                    @click="splitMergedImportAfterCurrentPage"
+                    :title="
+                      previewPage < previewMaxPage
+                        ? `以 PDF 第 ${previewPage} 页作为当前段末页，新段从第 ${previewPage + 1} 页开始`
+                        : '已是文档末页'
+                    "
+                    >本页后拆</el-button
+                  >
+                </el-button-group>
+              </div>
+              <div class="control-cluster" role="group" aria-label="设置页段边界">
+                <el-button-group>
+                  <el-button size="small" :disabled="!selectedMergedImportRange" @click="setSelectedMergedRangeStart"
+                    >设为起始页</el-button
+                  ><el-button size="small" :disabled="!selectedMergedImportRange" @click="setSelectedMergedRangeEnd"
+                    >设为结束页</el-button
+                  >
+                </el-button-group>
+              </div>
+              <div class="control-cluster" role="group" aria-label="合并所选页段">
+                <el-button
+                  size="small"
+                  :disabled="!canMergeCurrentMergedImportRange"
+                  @click="mergeCurrentMergedImportRangeIntoPrevious"
+                  >合并所选段到前段</el-button
+                >
+              </div>
+            </fieldset>
           </div>
           <div v-else class="preview-utility-actions">
             <el-input-number
@@ -1276,7 +1638,13 @@ import { pdfOutputFileName } from '../../../core/outputFiles.js'
 import ImagePdfImportDialog from '../../../shared/pdf-tools/components/ImagePdfImportDialog.vue'
 const imageImportDialog = ref(null)
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
-import { DOCUMENT_FILTERS, appendUniqueDocuments, convertImportDocument, documentKind, reviewImageImports } from '../../../shared/pdf-tools/documentImport.js'
+import {
+  DOCUMENT_FILTERS,
+  appendUniqueDocuments,
+  convertImportDocument,
+  documentKind,
+  reviewImageImports,
+} from '../../../shared/pdf-tools/documentImport.js'
 import { computed, h, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
@@ -1336,11 +1704,14 @@ import {
   optimizeImportsLossless,
   summarizeOptimizedImports,
 } from '../../../shared/pdf-tools/composables/pdfLosslessOptimize.js'
-import { annotationRemovalSummary, formatProcessingWarningSummary } from '../../../shared/pdf-tools/processingWarnings.js'
+import {
+  annotationRemovalSummary,
+  formatProcessingWarningSummary,
+} from '../../../shared/pdf-tools/processingWarnings.js'
 import { elementIdentity } from '../../../shared/pdf-tools/composables/existingPdfElements.js'
 import { usePointerReorder } from '../../../core/composables/usePointerReorder.js'
+import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
 import {
-  openPath,
   tauriCallSafe,
   tauriCallQuiet,
   userFacingError,
@@ -1398,22 +1769,28 @@ const props = defineProps({
 
 const workflowMode = computed(() => (['merge', 'split'].includes(props.workflow) ? props.workflow : 'all'))
 const mergedOperationStatus = computed(() => {
-  if (batchRunning.value) return {
-    title: batchProgress.value || '正在准备文件队列',
-    description: batchStopRequested.value ? '当前文件完成后停止后续任务。' : '按文件顺序处理，结果分别保存在各自分组。',
-  }
-  if (splittingMergedImport.value) return {
-    title: '正在拆分 PDF',
-    description: '正在按确认页段输出文件，原件保持不变。右下角显示任务状态与已用时间。',
-  }
-  if (detectingMergedImport.value) return {
-    title: '正在检测证据页段',
-    description: '正在分析页眉、页脚和证据边界，大文件可能耗时较长。完成后请核对页段，不会自动拆分。',
-  }
-  if (importingMergedPdf.value) return {
-    title: '正在导入合并 PDF',
-    description: '正在读取页数；导入后由你手动启动检测，不会自动扫描全文。',
-  }
+  if (batchRunning.value)
+    return {
+      title: batchProgress.value || '正在准备文件队列',
+      description: batchStopRequested.value
+        ? '当前文件完成后停止后续任务。'
+        : '按文件顺序处理，结果分别保存在各自分组。',
+    }
+  if (splittingMergedImport.value)
+    return {
+      title: '正在拆分 PDF',
+      description: '正在按确认页段输出文件，原件保持不变。右下角显示任务状态与已用时间。',
+    }
+  if (detectingMergedImport.value)
+    return {
+      title: '正在检测证据页段',
+      description: '正在分析页眉、页脚和证据边界，大文件可能耗时较长。完成后请核对页段，不会自动拆分。',
+    }
+  if (importingMergedPdf.value)
+    return {
+      title: '正在导入合并 PDF',
+      description: '正在读取页数；导入后由你手动启动检测，不会自动扫描全文。',
+    }
   return null
 })
 const workflowTitle = computed(() => {
@@ -1436,7 +1813,8 @@ const overlayOutputDir = ref('')
 const importingEvidence = ref(false)
 const checkingOverlayPages = ref(false)
 const overlaying = ref(false)
-const completedMergePath = ref(''), completedEvidencePaths = ref([])
+const completedMergePath = ref(''),
+  completedEvidencePaths = ref([])
 const overlayProgressText = ref('')
 // 后端逐文件上报的真实进度文案（docsy-operation-progress 事件），替换旧的假进度
 const overlayProgressLabel = ref('')
@@ -1480,26 +1858,38 @@ const mergedImportPlans = ref([])
 const splitCleanupVisible = ref(false)
 const splitCleanupScope = ref('current')
 const splitOptionsVisible = ref(false)
-const allSplitCleanupCount = computed(() => mergedImportPlans.value.filter(plan => !plan.splitRequest).reduce((total, plan) => total + (plan.cleanupCandidates?.length || 0), 0))
-const splitCleanupRows = computed(() => (splitCleanupScope.value === 'all' ? mergedImportPlans.value : [mergedImportPlan.value])
-  .filter(plan => plan && !plan.splitRequest)
-  .flatMap(plan => (plan.cleanupCandidates || []).map((candidate, index) => ({
-  key: `${plan.inputPath}|split-cleanup-${index}`,
-  plan,
-  candidate,
-  filePath: plan.inputPath,
-  fileName: fileName(plan.inputPath),
-  element: {
-    kind: candidate.labels?.includes('page-number') ? 'pageNumber' : candidate.region === 'header' ? 'header' : 'footerText',
-    detectedText: candidate.text,
-    normalizedText: candidate.normalizedText,
-    pageStart: candidate.pageRange.start,
-    pageEnd: candidate.pageRange.end,
-    count: candidate.count,
-    decision: candidate.selected ? 'delete' : 'keep',
-    source: candidate.source,
-  },
-}))))
+const allSplitCleanupCount = computed(() =>
+  mergedImportPlans.value
+    .filter((plan) => !plan.splitRequest)
+    .reduce((total, plan) => total + (plan.cleanupCandidates?.length || 0), 0),
+)
+const splitCleanupRows = computed(() =>
+  (splitCleanupScope.value === 'all' ? mergedImportPlans.value : [mergedImportPlan.value])
+    .filter((plan) => plan && !plan.splitRequest)
+    .flatMap((plan) =>
+      (plan.cleanupCandidates || []).map((candidate, index) => ({
+        key: `${plan.inputPath}|split-cleanup-${index}`,
+        plan,
+        candidate,
+        filePath: plan.inputPath,
+        fileName: fileName(plan.inputPath),
+        element: {
+          kind: candidate.labels?.includes('page-number')
+            ? 'pageNumber'
+            : candidate.region === 'header'
+              ? 'header'
+              : 'footerText',
+          detectedText: candidate.text,
+          normalizedText: candidate.normalizedText,
+          pageStart: candidate.pageRange.start,
+          pageEnd: candidate.pageRange.end,
+          count: candidate.count,
+          decision: candidate.selected ? 'delete' : 'keep',
+          source: candidate.source,
+        },
+      })),
+    ),
+)
 function openSplitCleanup(scope = 'current') {
   splitCleanupScope.value = scope
   splitCleanupVisible.value = true
@@ -1515,7 +1905,9 @@ function previewSplitCleanupElement(row) {
   truePreview.value = null
   safeRefreshPreview()
 }
-const splitActionableWarnings = computed(() => mergedImportWarnings.value.filter(message => !message.startsWith('拆分识别概况：')))
+const splitActionableWarnings = computed(() =>
+  mergedImportWarnings.value.filter((message) => !message.startsWith('拆分识别概况：')),
+)
 watch([mergedImportPlan, detectingMergedImport, splittingMergedImport], () => {
   splitCleanupVisible.value = false
   splitOptionsVisible.value = false
@@ -1603,43 +1995,80 @@ let headerRuleChangePending = false
 
 const evidenceStartModel = computed({
   get: () => numberingDefaults.value.evidenceStart,
-  set: value => { void setEvidenceStart(value) },
+  set: (value) => {
+    void setEvidenceStart(value)
+  },
 })
 
 async function setEvidenceStart(value) {
   if (value === null || value === undefined || value === '') return
-  const next = Number(value), before = Number(numberingDefaults.value.evidenceStart)
+  const next = Number(value),
+    before = Number(numberingDefaults.value.evidenceStart)
   if (!Number.isFinite(next) || next === before) return
-  if (headerRuleChangePending) { evidenceStartKey.value++; return }
-  const groups = new Map(), affected = new Map()
+  if (headerRuleChangePending) {
+    evidenceStartKey.value++
+    return
+  }
+  const groups = new Map(),
+    affected = new Map()
   for (const [index, entry] of resolvedHeaderFooter.value.entries()) {
     const file = overlayRows.value[index]
     for (const record of entry.records) {
       const group = record.group
-      if (record.kind !== 'header' || group.mode !== 'per_file' || group.numbering?.source === 'custom' || Number(group.perFileSeqStart || 1) > 1) continue
+      if (
+        record.kind !== 'header' ||
+        group.mode !== 'per_file' ||
+        group.numbering?.source === 'custom' ||
+        Number(group.perFileSeqStart || 1) > 1
+      )
+        continue
       const key = filenameHeaderKey(file)
       const hasOverride = Object.hasOwn(group.fileHeaderOverrides || {}, key)
       if (!hasOverride && file.header == null) continue
       affected.set(key, { file, text: hasOverride ? group.fileHeaderOverrides[key] : file.header })
-      if (!groups.has(group)) groups.set(group, { filePath: file.path, global: globalApplyEnabled.value, kind: 'header', groupId: group.id, oldGroup: cloneData(group), ids: [] })
+      if (!groups.has(group))
+        groups.set(group, {
+          filePath: file.path,
+          global: globalApplyEnabled.value,
+          kind: 'header',
+          groupId: group.id,
+          oldGroup: cloneData(group),
+          ids: [],
+        })
       if (hasOverride) groups.get(group).ids.push(key)
     }
   }
   if (affected.size) {
-    const beforeFiles = JSON.stringify(overlayRows.value.map(file => [filenameHeaderKey(file), file.header]))
+    const beforeFiles = JSON.stringify(overlayRows.value.map((file) => [filenameHeaderKey(file), file.header]))
     const wasGlobal = globalApplyEnabled.value
     headerRuleChangePending = true
     try {
-      await ElMessageBox.confirm(h('div', [
-        h('p', `以下 ${affected.size} 个文件有单独设置的页眉。更改全局起始编号将覆盖它们，可以撤销。`),
-        h('div', { style: 'max-height: 320px; overflow: auto;' }, [...affected.values()].map(({ file, text }) =>
-          h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, `${file.name}：${text}`))),
-      ]), '应用全局编号', { confirmButtonText: '应用全局编号', cancelButtonText: '保留原设置', type: 'warning' })
-    } catch { evidenceStartKey.value++; return }
-    finally { headerRuleChangePending = false }
-    if (Number(numberingDefaults.value.evidenceStart) !== before || globalApplyEnabled.value !== wasGlobal ||
-        JSON.stringify(overlayRows.value.map(file => [filenameHeaderKey(file), file.header])) !== beforeFiles ||
-        [...groups].some(([group, item]) => JSON.stringify(group) !== JSON.stringify(item.oldGroup))) {
+      await ElMessageBox.confirm(
+        h('div', [
+          h('p', `以下 ${affected.size} 个文件有单独设置的页眉。更改全局起始编号将覆盖它们，可以撤销。`),
+          h(
+            'div',
+            { style: 'max-height: 320px; overflow: auto;' },
+            [...affected.values()].map(({ file, text }) =>
+              h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, `${file.name}：${text}`),
+            ),
+          ),
+        ]),
+        '应用全局编号',
+        { confirmButtonText: '应用全局编号', cancelButtonText: '保留原设置', type: 'warning' },
+      )
+    } catch {
+      evidenceStartKey.value++
+      return
+    } finally {
+      headerRuleChangePending = false
+    }
+    if (
+      Number(numberingDefaults.value.evidenceStart) !== before ||
+      globalApplyEnabled.value !== wasGlobal ||
+      JSON.stringify(overlayRows.value.map((file) => [filenameHeaderKey(file), file.header])) !== beforeFiles ||
+      [...groups].some(([group, item]) => JSON.stringify(group) !== JSON.stringify(item.oldGroup))
+    ) {
       ElMessage.warning('页眉设置已变化，请重新操作')
       evidenceStartKey.value++
       return
@@ -1647,57 +2076,99 @@ async function setEvidenceStart(value) {
   }
   const changes = [...groups].map(([group, item]) => {
     const overrides = { ...(group.fileHeaderOverrides || {}) }
-    item.ids.forEach(id => delete overrides[id])
+    item.ids.forEach((id) => delete overrides[id])
     const newGroup = { ...item.oldGroup, fileHeaderOverrides: overrides }
     Object.assign(group, newGroup)
     return { ...item, newGroup }
   })
-  const headerChanges = [...affected.values()].filter(({ file }) => file.header != null).map(({ file }) => ({ path: file.path, before: file.header, after: undefined }))
-  headerChanges.forEach(change => { const file = overlayFiles.value.find(item => item.path === change.path); if (file) file.header = undefined })
+  const headerChanges = [...affected.values()]
+    .filter(({ file }) => file.header != null)
+    .map(({ file }) => ({ path: file.path, before: file.header, after: undefined }))
+  headerChanges.forEach((change) => {
+    const file = overlayFiles.value.find((item) => item.path === change.path)
+    if (file) file.header = undefined
+  })
   pushEditUndo({ type: 'evidence-start', oldValue: before, newValue: next, changes, headerChanges })
   numberingDefaults.value.evidenceStart = next
 }
 
 const globalApplyModel = computed({
   get: () => globalApplyEnabled.value,
-  set: value => { void changeGlobalApply(value) },
+  set: (value) => {
+    void changeGlobalApply(value)
+  },
 })
 
 async function changeGlobalApply(value) {
-  const next = Boolean(value), before = globalApplyEnabled.value
+  const next = Boolean(value),
+    before = globalApplyEnabled.value
   if (next === before) return
-  if (headerRuleChangePending) { globalToggleKey.value++; return }
+  if (headerRuleChangePending) {
+    globalToggleKey.value++
+    return
+  }
   if (next && overlayRows.value.length) {
     const files = overlayRows.value
     const existing = buildHeaderFooterItems(files, currentRules.value)
-    const proposedRules = { ...currentRules.value, _globalApply: true,
-      headerGroups: globalHeaderGroups.value, footerTextGroups: globalFooterTextGroups.value,
+    const proposedRules = {
+      ...currentRules.value,
+      _globalApply: true,
+      headerGroups: globalHeaderGroups.value,
+      footerTextGroups: globalFooterTextGroups.value,
       pageNumberGroups: globalPageNumberGroups.value,
-      _globalHeaderGroup: globalHeaderGroups.value.find(group => group.id === globalSelectedHeaderGroupId.value) || globalHeaderGroups.value[0],
-      _globalFooterTextGroup: globalFooterTextGroups.value.find(group => group.id === globalSelectedFooterTextGroupId.value) || globalFooterTextGroups.value[0],
-      _globalPageNumberGroup: globalPageNumberGroups.value.find(group => group.id === globalSelectedPageNumberGroupId.value) || globalPageNumberGroups.value[0] }
+      _globalHeaderGroup:
+        globalHeaderGroups.value.find((group) => group.id === globalSelectedHeaderGroupId.value) ||
+        globalHeaderGroups.value[0],
+      _globalFooterTextGroup:
+        globalFooterTextGroups.value.find((group) => group.id === globalSelectedFooterTextGroupId.value) ||
+        globalFooterTextGroups.value[0],
+      _globalPageNumberGroup:
+        globalPageNumberGroups.value.find((group) => group.id === globalSelectedPageNumberGroupId.value) ||
+        globalPageNumberGroups.value[0],
+    }
     const nextJobs = buildHeaderFooterItems(files, proposedRules)
-    const content = job => JSON.stringify([job.header, job.footer, job.extraOverlays])
-    const changed = files.map((file, index) => ({ file, before: existing[index], after: nextJobs[index] }))
-      .filter(item => content(item.before) !== content(item.after))
+    const content = (job) => JSON.stringify([job.header, job.footer, job.extraOverlays])
+    const changed = files
+      .map((file, index) => ({ file, before: existing[index], after: nextJobs[index] }))
+      .filter((item) => content(item.before) !== content(item.after))
     if (changed.length) {
       headerRuleChangePending = true
       try {
-        await ElMessageBox.confirm(h('div', [
-          h('p', `以下 ${changed.length} 个文件的页眉、页脚或页码将改为全局设置；原单文件设置会保留，可以撤销。`),
-          h('div', { style: 'max-height: 320px; overflow: auto;' }, changed.map(({ file, before: oldJob, after: newJob }) => {
-            const summary = job => [job.header, job.footer, ...job.extraOverlays].filter(Boolean).map(item => item.text).filter(Boolean).join('；') || '无'
-            return h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, [
-              h('strong', file.name), h('div', `当前：${summary(oldJob)}`), h('div', `全局：${summary(newJob)}`),
-            ])
-          })),
-        ]), '应用全局设置', { confirmButtonText: '应用全局设置', cancelButtonText: '保留当前设置', type: 'warning' })
+        await ElMessageBox.confirm(
+          h('div', [
+            h('p', `以下 ${changed.length} 个文件的页眉、页脚或页码将改为全局设置；原单文件设置会保留，可以撤销。`),
+            h(
+              'div',
+              { style: 'max-height: 320px; overflow: auto;' },
+              changed.map(({ file, before: oldJob, after: newJob }) => {
+                const summary = (job) =>
+                  [job.header, job.footer, ...job.extraOverlays]
+                    .filter(Boolean)
+                    .map((item) => item.text)
+                    .filter(Boolean)
+                    .join('；') || '无'
+                return h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, [
+                  h('strong', file.name),
+                  h('div', `当前：${summary(oldJob)}`),
+                  h('div', `全局：${summary(newJob)}`),
+                ])
+              }),
+            ),
+          ]),
+          '应用全局设置',
+          { confirmButtonText: '应用全局设置', cancelButtonText: '保留当前设置', type: 'warning' },
+        )
       } catch {
         globalToggleKey.value++
         return
-      } finally { headerRuleChangePending = false }
-      if (globalApplyEnabled.value !== before || JSON.stringify(buildHeaderFooterItems(overlayRows.value, currentRules.value)) !== JSON.stringify(existing) ||
-          JSON.stringify(buildHeaderFooterItems(overlayRows.value, proposedRules)) !== JSON.stringify(nextJobs)) {
+      } finally {
+        headerRuleChangePending = false
+      }
+      if (
+        globalApplyEnabled.value !== before ||
+        JSON.stringify(buildHeaderFooterItems(overlayRows.value, currentRules.value)) !== JSON.stringify(existing) ||
+        JSON.stringify(buildHeaderFooterItems(overlayRows.value, proposedRules)) !== JSON.stringify(nextJobs)
+      ) {
         ElMessage.warning('文件或设置已变化，请重新操作')
         globalToggleKey.value++
         return
@@ -1710,22 +2181,43 @@ async function changeGlobalApply(value) {
 
 async function setHeaderRulePatch(patch) {
   const group = selectedHeaderGroup.value
-  if (!group || Object.entries(patch).every(([key, value]) => JSON.stringify(group[key]) === JSON.stringify(value))) return
-  if (headerRuleChangePending) { headerRuleRenderKey.value++; return }
+  if (!group || Object.entries(patch).every(([key, value]) => JSON.stringify(group[key]) === JSON.stringify(value)))
+    return
+  if (headerRuleChangePending) {
+    headerRuleRenderKey.value++
+    return
+  }
   const original = cloneData(group)
-  const scopedFiles = globalApplyEnabled.value ? overlayRows.value : selectedOverlayFile.value ? [selectedOverlayFile.value] : []
+  const scopedFiles = globalApplyEnabled.value
+    ? overlayRows.value
+    : selectedOverlayFile.value
+      ? [selectedOverlayFile.value]
+      : []
   const nextMode = patch.mode ?? group.mode
-  const affected = scopedFiles.filter(file => (!group.fileIds?.length || group.fileIds.includes(filenameHeaderKey(file))) &&
-    (Object.hasOwn(group.fileHeaderOverrides || {}, filenameHeaderKey(file)) || (nextMode === 'per_file' && file.header != null)))
-  const beforeFiles = JSON.stringify(scopedFiles.map(file => [filenameHeaderKey(file), file.header]))
+  const affected = scopedFiles.filter(
+    (file) =>
+      (!group.fileIds?.length || group.fileIds.includes(filenameHeaderKey(file))) &&
+      (Object.hasOwn(group.fileHeaderOverrides || {}, filenameHeaderKey(file)) ||
+        (nextMode === 'per_file' && file.header != null)),
+  )
+  const beforeFiles = JSON.stringify(scopedFiles.map((file) => [filenameHeaderKey(file), file.header]))
   if (globalApplyEnabled.value && affected.length) {
     headerRuleChangePending = true
     try {
       await ElMessageBox.confirm(
         h('div', [
           h('p', `以下 ${affected.length} 个文件有单独设置的页眉。应用全局设置将覆盖这些页眉，可以撤销。`),
-          h('div', { style: 'max-height: 320px; overflow: auto; padding: 4px 0;' }, affected.map(file =>
-            h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, `${file.name}：${group.fileHeaderOverrides[filenameHeaderKey(file)] ?? file.header}`))),
+          h(
+            'div',
+            { style: 'max-height: 320px; overflow: auto; padding: 4px 0;' },
+            affected.map((file) =>
+              h(
+                'div',
+                { style: 'padding: 6px 0; overflow-wrap: anywhere;' },
+                `${file.name}：${group.fileHeaderOverrides[filenameHeaderKey(file)] ?? file.header}`,
+              ),
+            ),
+          ),
         ]),
         '应用全局页眉设置',
         { confirmButtonText: '应用全局设置', cancelButtonText: '保留原设置', type: 'warning' },
@@ -1736,9 +2228,16 @@ async function setHeaderRulePatch(patch) {
     } finally {
       headerRuleChangePending = false
     }
-    const currentFiles = globalApplyEnabled.value ? overlayRows.value : selectedOverlayFile.value ? [selectedOverlayFile.value] : []
-    if (selectedHeaderGroup.value !== group || JSON.stringify(group) !== JSON.stringify(original) ||
-        JSON.stringify(currentFiles.map(file => [filenameHeaderKey(file), file.header])) !== beforeFiles) {
+    const currentFiles = globalApplyEnabled.value
+      ? overlayRows.value
+      : selectedOverlayFile.value
+        ? [selectedOverlayFile.value]
+        : []
+    if (
+      selectedHeaderGroup.value !== group ||
+      JSON.stringify(group) !== JSON.stringify(original) ||
+      JSON.stringify(currentFiles.map((file) => [filenameHeaderKey(file), file.header])) !== beforeFiles
+    ) {
       ElMessage.warning('页眉设置已变化，请重新操作')
       headerRuleRenderKey.value++
       return
@@ -1746,11 +2245,16 @@ async function setHeaderRulePatch(patch) {
   }
   if (affected.length) {
     const remaining = { ...(group.fileHeaderOverrides || {}) }
-    affected.forEach(file => delete remaining[filenameHeaderKey(file)])
+    affected.forEach((file) => delete remaining[filenameHeaderKey(file)])
     const after = { ...original, ...patch, fileHeaderOverrides: remaining }
-    const headerChanges = affected.filter(file => nextMode === 'per_file' && file.header != null).map(file => ({ path: file.path, before: file.header, after: undefined }))
+    const headerChanges = affected
+      .filter((file) => nextMode === 'per_file' && file.header != null)
+      .map((file) => ({ path: file.path, before: file.header, after: undefined }))
     recordHeaderGroupEdit({ before: original, after, headerChanges })
-    headerChanges.forEach(change => { const file = overlayFiles.value.find(item => item.path === change.path); if (file) file.header = undefined })
+    headerChanges.forEach((change) => {
+      const file = overlayFiles.value.find((item) => item.path === change.path)
+      if (file) file.header = undefined
+    })
     Object.assign(group, after)
   } else Object.assign(group, patch)
 }
@@ -1764,25 +2268,62 @@ async function setOtherTextRulePatch(kind, patch) {
   const group = kind === 'footerText' ? selectedFooterTextGroup.value : selectedPageNumberGroup.value
   const mapKey = kind === 'footerText' ? 'fileFooterOverrides' : 'filePageNumberOverrides'
   const label = kind === 'footerText' ? '页脚' : '页码格式'
-  if (!group || Object.entries(patch).every(([key, value]) => JSON.stringify(group[key]) === JSON.stringify(value))) return
-  if (headerRuleChangePending) { headerRuleRenderKey.value++; return }
+  if (!group || Object.entries(patch).every(([key, value]) => JSON.stringify(group[key]) === JSON.stringify(value)))
+    return
+  if (headerRuleChangePending) {
+    headerRuleRenderKey.value++
+    return
+  }
   const before = cloneData(group)
-  const files = globalApplyEnabled.value ? overlayRows.value : selectedOverlayFile.value ? [selectedOverlayFile.value] : []
-  const affected = files.filter(file => (!group.fileIds?.length || group.fileIds.includes(filenameHeaderKey(file))) && Object.hasOwn(group[mapKey] || {}, filenameHeaderKey(file)))
-  const beforeFiles = JSON.stringify(files.map(file => filenameHeaderKey(file)))
+  const files = globalApplyEnabled.value
+    ? overlayRows.value
+    : selectedOverlayFile.value
+      ? [selectedOverlayFile.value]
+      : []
+  const affected = files.filter(
+    (file) =>
+      (!group.fileIds?.length || group.fileIds.includes(filenameHeaderKey(file))) &&
+      Object.hasOwn(group[mapKey] || {}, filenameHeaderKey(file)),
+  )
+  const beforeFiles = JSON.stringify(files.map((file) => filenameHeaderKey(file)))
   if (globalApplyEnabled.value && affected.length) {
     headerRuleChangePending = true
     try {
-      await ElMessageBox.confirm(h('div', [
-        h('p', `以下 ${affected.length} 个文件有单独设置的${label}。应用全局设置将覆盖它们，可以撤销。`),
-        h('div', { style: 'max-height: 320px; overflow: auto;' }, affected.map(file =>
-          h('div', { style: 'padding: 6px 0; overflow-wrap: anywhere;' }, `${file.name}：${group[mapKey][filenameHeaderKey(file)]}`))),
-      ]), `应用全局${label}设置`, { confirmButtonText: '应用全局设置', cancelButtonText: '保留原设置', type: 'warning' })
-    } catch { headerRuleRenderKey.value++; return }
-    finally { headerRuleChangePending = false }
+      await ElMessageBox.confirm(
+        h('div', [
+          h('p', `以下 ${affected.length} 个文件有单独设置的${label}。应用全局设置将覆盖它们，可以撤销。`),
+          h(
+            'div',
+            { style: 'max-height: 320px; overflow: auto;' },
+            affected.map((file) =>
+              h(
+                'div',
+                { style: 'padding: 6px 0; overflow-wrap: anywhere;' },
+                `${file.name}：${group[mapKey][filenameHeaderKey(file)]}`,
+              ),
+            ),
+          ),
+        ]),
+        `应用全局${label}设置`,
+        { confirmButtonText: '应用全局设置', cancelButtonText: '保留原设置', type: 'warning' },
+      )
+    } catch {
+      headerRuleRenderKey.value++
+      return
+    } finally {
+      headerRuleChangePending = false
+    }
     const current = kind === 'footerText' ? selectedFooterTextGroup.value : selectedPageNumberGroup.value
-    const currentFiles = globalApplyEnabled.value ? overlayRows.value : selectedOverlayFile.value ? [selectedOverlayFile.value] : []
-    if (current !== group || JSON.stringify(group) !== JSON.stringify(before) || JSON.stringify(currentFiles.map(file => filenameHeaderKey(file))) !== beforeFiles) {
+    const currentFiles = globalApplyEnabled.value
+      ? overlayRows.value
+      : selectedOverlayFile.value
+        ? [selectedOverlayFile.value]
+        : []
+    if (
+      current !== group ||
+      JSON.stringify(group) !== JSON.stringify(before) ||
+      JSON.stringify(currentFiles.map((file) => filenameHeaderKey(file))) !== beforeFiles
+    ) {
       ElMessage.warning('规则已变化，请重新操作')
       headerRuleRenderKey.value++
       return
@@ -1790,10 +2331,19 @@ async function setOtherTextRulePatch(kind, patch) {
   }
   if (affected.length) {
     const remaining = { ...(group[mapKey] || {}) }
-    affected.forEach(file => delete remaining[filenameHeaderKey(file)])
+    affected.forEach((file) => delete remaining[filenameHeaderKey(file)])
     const after = { ...before, ...patch, [mapKey]: remaining }
     const file = selectedOverlayFile.value || overlayFiles.value[0]
-    if (file) pushEditUndo({ type: 'group', filePath: file.path, kind, groupId: group.id, global: globalApplyEnabled.value, oldGroup: before, newGroup: cloneData(after) })
+    if (file)
+      pushEditUndo({
+        type: 'group',
+        filePath: file.path,
+        kind,
+        groupId: group.id,
+        global: globalApplyEnabled.value,
+        oldGroup: before,
+        newGroup: cloneData(after),
+      })
     Object.assign(group, after)
   } else Object.assign(group, patch)
 }
@@ -2407,15 +2957,26 @@ function pushEditUndo(snap) {
 function recordHeaderGroupEdit({ before, after, headerChanges = [] }) {
   const file = selectedOverlayFile.value || overlayFiles.value[0]
   if (!file) return
-  pushEditUndo({ type: 'group', filePath: file.path, kind: 'header', groupId: before.id,
-    global: globalApplyEnabled.value, oldGroup: cloneData(before), newGroup: cloneData(after), headerChanges })
+  pushEditUndo({
+    type: 'group',
+    filePath: file.path,
+    kind: 'header',
+    groupId: before.id,
+    global: globalApplyEnabled.value,
+    oldGroup: cloneData(before),
+    newGroup: cloneData(after),
+    headerChanges,
+  })
 }
 
 function undoEdit() {
   const snap = editUndoStack.value.pop()
   if (!snap) return false
   editRedoStack.value.push(snap)
-  if (snap.type === 'evidence-start') { restoreEvidenceStartEdit(snap, false); return true }
+  if (snap.type === 'evidence-start') {
+    restoreEvidenceStartEdit(snap, false)
+    return true
+  }
   if (snap.type === 'global-apply') {
     if (globalApplyEnabled.value === snap.newValue) globalApplyEnabled.value = snap.oldValue
     return true
@@ -2440,7 +3001,10 @@ function redoEdit() {
   const snap = editRedoStack.value.pop()
   if (!snap) return false
   editUndoStack.value.push(snap)
-  if (snap.type === 'evidence-start') { restoreEvidenceStartEdit(snap, true); return true }
+  if (snap.type === 'evidence-start') {
+    restoreEvidenceStartEdit(snap, true)
+    return true
+  }
   if (snap.type === 'global-apply') {
     if (globalApplyEnabled.value === snap.oldValue) globalApplyEnabled.value = snap.newValue
     return true
@@ -2466,7 +3030,7 @@ function restoreEvidenceStartEdit(snapshot, redo) {
   if (Number(numberingDefaults.value.evidenceStart) === expected)
     numberingDefaults.value.evidenceStart = redo ? snapshot.newValue : snapshot.oldValue
   for (const change of snapshot.changes) {
-    const file = overlayFiles.value.find(item => item.path === change.filePath)
+    const file = overlayFiles.value.find((item) => item.path === change.filePath)
     if (file) restoreContentGroupEdit(file, change, redo)
   }
   restoreHeaderValues(snapshot.headerChanges, redo)
@@ -2474,7 +3038,7 @@ function restoreEvidenceStartEdit(snapshot, redo) {
 
 function restoreHeaderValues(changes = [], redo) {
   for (const change of changes) {
-    const file = overlayFiles.value.find(item => item.path === change.path)
+    const file = overlayFiles.value.find((item) => item.path === change.path)
     const expected = redo ? change.before : change.after
     if (file && file.header === expected) file.header = redo ? change.after : change.before
   }
@@ -2482,9 +3046,11 @@ function restoreHeaderValues(changes = [], redo) {
 
 function restoreContentGroupEdit(file, snapshot, redo) {
   const groups = snapshot.global
-    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[snapshot.kind].value
+    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[
+        snapshot.kind
+      ].value
     : groupsFor(file, snapshot.kind)
-  const group = groups.find(item => item.id === snapshot.groupId)
+  const group = groups.find((item) => item.id === snapshot.groupId)
   if (!group) return
   const state = redo ? snapshot.newGroup : snapshot.oldGroup
   const expected = redo ? snapshot.oldGroup : snapshot.newGroup
@@ -2492,7 +3058,9 @@ function restoreContentGroupEdit(file, snapshot, redo) {
   if (state && expected) {
     for (const key of new Set([...Object.keys(state), ...Object.keys(expected)])) {
       if (['fileHeaderOverrides', 'fileFooterOverrides', 'filePageNumberOverrides'].includes(key)) {
-        const oldMap = expected[key] || {}, newMap = state[key] || {}, current = { ...(group[key] || {}) }
+        const oldMap = expected[key] || {},
+          newMap = state[key] || {},
+          current = { ...(group[key] || {}) }
         for (const id of new Set([...Object.keys(oldMap), ...Object.keys(newMap)])) {
           if (equal(oldMap[id], newMap[id]) || !equal(current[id], oldMap[id])) continue
           if (Object.hasOwn(newMap, id)) current[id] = newMap[id]
@@ -2505,8 +3073,7 @@ function restoreContentGroupEdit(file, snapshot, redo) {
         else delete group[key]
       }
     }
-  }
-  else group[snapshot.kind === 'pageNumber' ? 'template' : 'text'] = redo ? snapshot.newValue : snapshot.oldValue
+  } else group[snapshot.kind === 'pageNumber' ? 'template' : 'text'] = redo ? snapshot.newValue : snapshot.oldValue
   if (snapshot.kind === 'header' && Object.hasOwn(snapshot, 'oldHeader')) {
     const expectedHeader = redo ? snapshot.oldHeader : snapshot.newHeader
     if (equal(file.header, expectedHeader)) file.header = redo ? snapshot.newHeader : snapshot.oldHeader
@@ -2609,7 +3176,11 @@ const previewMaxPage = computed(() => {
 const previewPanelStyle = computed(() => ({
   flexBasis: `${Math.round(clampPreviewPanelRatio(previewPanelRatio.value) * 100)}%`,
 }))
-const previewHint = computed(() => (mergedImportPlan.value ? `正在编辑：${selectedMergedImportRange.value?.name || '未选择页段'} ｜ PDF 第 ${previewPage.value} 页 / ${previewMaxPage.value}` : '实时位置；真实预览需手动生成'))
+const previewHint = computed(() =>
+  mergedImportPlan.value
+    ? `正在编辑：${selectedMergedImportRange.value?.name || '未选择页段'} ｜ PDF 第 ${previewPage.value} 页 / ${previewMaxPage.value}`
+    : '实时位置；真实预览需手动生成',
+)
 const totalOverlayPages = computed(() => totalPages(overlayFiles.value))
 const previewSamplePage = computed(() => {
   const numbering = effectivePageNumbering(selectedPageNumberGroup.value, numberingDefaults.value)
@@ -2617,35 +3188,62 @@ const previewSamplePage = computed(() => {
     numbering.sequence === 'continuous'
       ? Number(selectedOverlayFile.value?.pageStart || 1) + Number(previewPage.value || 1) - 2
       : Number(previewPage.value || 1) - 1
-  const precedingBlanks = numbering.sequence === 'continuous' && outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value
-    ? overlayFiles.value.slice(0, selectedOverlayIndex.value).filter(file => Number(file.pages) % 2 === 1).length : 0
+  const precedingBlanks =
+    numbering.sequence === 'continuous' &&
+    outputMode.value !== 'files_only' &&
+    duplexSeparate.value &&
+    duplexCountBlankPages.value
+      ? overlayFiles.value.slice(0, selectedOverlayIndex.value).filter((file) => Number(file.pages) % 2 === 1).length
+      : 0
   return numbering.pageStart + Math.max(0, preceding) + precedingBlanks
 })
 const previewSampleTotal = computed(() => {
   const numbering = effectivePageNumbering(selectedPageNumberGroup.value, numberingDefaults.value)
   const pages =
     numbering.totalMode === 'combined' ? totalOverlayPages.value : Number(selectedOverlayFile.value?.pages || 1)
-  const blanks = numbering.sequence === 'continuous' && numbering.totalMode === 'combined' && outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value
-    ? overlayFiles.value.filter(file => Number(file.pages) % 2 === 1).length : 0
+  const blanks =
+    numbering.sequence === 'continuous' &&
+    numbering.totalMode === 'combined' &&
+    outputMode.value !== 'files_only' &&
+    duplexSeparate.value &&
+    duplexCountBlankPages.value
+      ? overlayFiles.value.filter((file) => Number(file.pages) % 2 === 1).length
+      : 0
   return numbering.pageStart + Math.max(0, pages + blanks - 1)
 })
 const plannedOutputDir = computed(() => buildOutputDir(overlayRows.value, overlayOutputDir.value))
 const mergeNameError = computed(() => {
-  try { pdfOutputFileName(mergeFileName.value, '合并证据.pdf'); return '' } catch (error) { return error.message }
+  try {
+    pdfOutputFileName(mergeFileName.value, '合并证据.pdf')
+    return ''
+  } catch (error) {
+    return error.message
+  }
 })
-const plannedMergeOutputPath = computed(() => mergeNameError.value ? '请修正合并文件名' :
-  buildMergeOutputPath(overlayRows.value, overlayOutputDir.value, mergeFileName.value),
+const plannedMergeOutputPath = computed(() =>
+  mergeNameError.value
+    ? '请修正合并文件名'
+    : buildMergeOutputPath(overlayRows.value, overlayOutputDir.value, mergeFileName.value),
 )
 const firstHeaderPreview = computed(() => {
   const first = overlayRows.value[0]
   if (!first) return ''
-  const row = contentRowsForFile(first).find(item => item.kind === 'header' && item.source === 'new' && (item.pageStart || 1) <= 1 && (!item.textSegments || item.textSegments.some(segment => segment.pageStart <= 1 && segment.pageEnd >= 1)))
-  return row?.textSegments?.find(segment => segment.pageStart <= 1 && segment.pageEnd >= 1)?.text || row?.text || ''
+  const row = contentRowsForFile(first).find(
+    (item) =>
+      item.kind === 'header' &&
+      item.source === 'new' &&
+      (item.pageStart || 1) <= 1 &&
+      (!item.textSegments || item.textSegments.some((segment) => segment.pageStart <= 1 && segment.pageEnd >= 1)),
+  )
+  return row?.textSegments?.find((segment) => segment.pageStart <= 1 && segment.pageEnd >= 1)?.text || row?.text || ''
 })
 const firstFooterPreview = computed(() => {
   const first = overlayRows.value[0]
   if (!first) return ''
-  const overlay = contentRowsForFile(first).filter(item => item.kind === 'pageNumber' && item.source === 'new').flatMap(item => item.numberOverlays || []).find(item => item.pageStart <= 1 && item.pageEnd >= 1)
+  const overlay = contentRowsForFile(first)
+    .filter((item) => item.kind === 'pageNumber' && item.source === 'new')
+    .flatMap((item) => item.numberOverlays || [])
+    .find((item) => item.pageStart <= 1 && item.pageEnd >= 1)
   if (!overlay) return ''
   return renderPageNumberTemplate(
     overlay.text,
@@ -2680,10 +3278,7 @@ const showProcessingControls = computed(
   () => overlayFiles.value.length > 0 && !mergedImportPlan.value && workflowMode.value !== 'split',
 )
 const showSessionSummary = computed(
-  () =>
-    overlayFiles.value.length > 0 &&
-    !mergedImportPlan.value &&
-    workflowMode.value !== 'split',
+  () => overlayFiles.value.length > 0 && !mergedImportPlan.value && workflowMode.value !== 'split',
 )
 const showSplitResultActions = computed(
   () =>
@@ -2693,7 +3288,9 @@ const showSplitResultActions = computed(
     !mergedImportPlan.value &&
     hasSourceSplitRanges.value,
 )
-const showExistingHeaderFooterControls = computed(() => workflowMode.value !== 'split' && overlayFiles.value.length > 0 && !mergedImportPlan.value)
+const showExistingHeaderFooterControls = computed(
+  () => workflowMode.value !== 'split' && overlayFiles.value.length > 0 && !mergedImportPlan.value,
+)
 const showRuleActionNotes = computed(
   () => (showProcessingControls.value || showSplitResultActions.value) && processingNotes.value.length > 0,
 )
@@ -2783,10 +3380,31 @@ const hasUnresolvedExistingOverlapRisk = computed(() => {
       (insertsFooter && hasExistingPageNumber(file) && !file.removeExistingPageNumber && !file.convertPlainPageNumber),
   )
 })
-const evidenceListBusy = computed(() => importingEvidence.value || checkingOverlayPages.value || overlaying.value || deepDetecting.value || mergedBatchBusy.value)
+const clearingBookmarks = ref(false)
+const exportingCatalog = ref(false)
+const evidenceListBusy = computed(
+  () =>
+    importingEvidence.value ||
+    checkingOverlayPages.value ||
+    overlaying.value ||
+    deepDetecting.value ||
+    clearingBookmarks.value ||
+    exportingCatalog.value ||
+    mergedBatchBusy.value,
+)
 const filenameExtractionErrors = computed(() => filenameHeaderErrors(overlayRows.value, currentRules.value))
 const canApplyOverlay = computed(
-  () => !filenameExtractionErrors.value.length && (outputMode.value === 'files_only' || !mergeNameError.value) && !failedDocumentImports.value.length && overlayFiles.value.length > 0 && overlayFiles.value.every(file => Number(file.pages) > 0) && !importingEvidence.value && !checkingOverlayPages.value && !overlaying.value && !deepDetecting.value && hasApplicableProcessingRule.value,
+  () =>
+    !filenameExtractionErrors.value.length &&
+    (outputMode.value === 'files_only' || !mergeNameError.value) &&
+    !failedDocumentImports.value.length &&
+    overlayFiles.value.length > 0 &&
+    overlayFiles.value.every((file) => Number(file.pages) > 0) &&
+    !importingEvidence.value &&
+    !checkingOverlayPages.value &&
+    !overlaying.value &&
+    !deepDetecting.value &&
+    hasApplicableProcessingRule.value,
 )
 const canApplySplitReplacement = computed(
   () =>
@@ -2892,12 +3510,24 @@ const currentRules = computed(() => ({
   fileSuffixText: fileSuffixText.value,
 }))
 
-const numberedSeparatorMode = computed(() => workflowMode.value === 'merge' && outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value)
-const numberedSeparatorFiles = computed(() => numberedSeparatorMode.value
-  ? overlayRows.value.map(file => ({ ...file, pages: Number(file.pages) + (Number(file.pages) % 2) }))
-  : overlayRows.value)
-const numberedSeparatorRules = computed(() => numberedSeparatorMode.value ? { ...currentRules.value, duplexCountBlankPages: false } : currentRules.value)
-const resolvedHeaderFooter = computed(() => resolveHeaderFooterItems(numberedSeparatorFiles.value, numberedSeparatorRules.value, overlayOutputDir.value))
+const numberedSeparatorMode = computed(
+  () =>
+    workflowMode.value === 'merge' &&
+    outputMode.value !== 'files_only' &&
+    duplexSeparate.value &&
+    duplexCountBlankPages.value,
+)
+const numberedSeparatorFiles = computed(() =>
+  numberedSeparatorMode.value
+    ? overlayRows.value.map((file) => ({ ...file, pages: Number(file.pages) + (Number(file.pages) % 2) }))
+    : overlayRows.value,
+)
+const numberedSeparatorRules = computed(() =>
+  numberedSeparatorMode.value ? { ...currentRules.value, duplexCountBlankPages: false } : currentRules.value,
+)
+const resolvedHeaderFooter = computed(() =>
+  resolveHeaderFooterItems(numberedSeparatorFiles.value, numberedSeparatorRules.value, overlayOutputDir.value),
+)
 
 const {
   detectAllHeaderFooter,
@@ -3069,9 +3699,16 @@ function handleMergedRangeCommand(command, row, index) {
 function applyMergedRangeBatchAndClose(payload) {
   if (applyMergedRangeBatch(payload)) mergedRangeBatchVisible.value = false
 }
-watch(() => mergedImportPlan.value?.inputPath, () => { mergedRangeBatchVisible.value = false })
+watch(
+  () => mergedImportPlan.value?.inputPath,
+  () => {
+    mergedRangeBatchVisible.value = false
+  },
+)
 
-const mergedBatchBusy = computed(() => batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value)
+const mergedBatchBusy = computed(
+  () => batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value,
+)
 function retryMergedPlan(plan) {
   if (mergedBatchBusy.value) return
   activateMergedImportPlan(plan)
@@ -3081,14 +3718,19 @@ watch(
   () => ({
     plan: mergedImportPlan.value,
     contents: JSON.stringify([
-      mergedImportPlan.value?.items?.map(row => [row.name, row.pageStart, row.pageEnd, row.source]),
+      mergedImportPlan.value?.items?.map((row) => [row.name, row.pageStart, row.pageEnd, row.source]),
       mergedImportPlan.value?.outputDir,
-      splitNamePrefix.value, splitNameSuffix.value, splitNameDateValue.value,
-      splitNameSeparator.value, splitNameCustomSeparator.value, removeBlankPages.value,
+      splitNamePrefix.value,
+      splitNameSuffix.value,
+      splitNameDateValue.value,
+      splitNameSeparator.value,
+      splitNameCustomSeparator.value,
+      removeBlankPages.value,
     ]),
   }),
   (current, previous) => {
-    if (current.plan && current.plan === previous?.plan && current.contents !== previous.contents) current.plan.reviewed = false
+    if (current.plan && current.plan === previous?.plan && current.contents !== previous.contents)
+      current.plan.reviewed = false
   },
 )
 
@@ -3174,7 +3816,7 @@ async function handleEvidenceDrop(paths) {
     if (pdfPaths.length) await importMergedPdfAsEvidence(pdfPaths)
     return
   }
-  const supported = paths.filter(path => documentKind(path))
+  const supported = paths.filter((path) => documentKind(path))
   if (supported.length < paths.length) ElMessage.warning('已忽略不支持的格式；可添加 PDF、Word、JPG、PNG、WebP 或 BMP')
   if (supported.length) await loadEvidenceFiles(supported)
 }
@@ -3184,27 +3826,36 @@ async function addManualEvidencePdf(failure) {
   const path = Array.isArray(selected) ? selected[0] : selected
   if (!path) return
   await loadEvidenceFiles([path])
-  if (overlayFiles.value.some(file => file.path === path)) {
-    failedDocumentImports.value = failedDocumentImports.value.filter(item => item.path !== failure.path)
+  if (overlayFiles.value.some((file) => file.path === path)) {
+    failedDocumentImports.value = failedDocumentImports.value.filter((item) => item.path !== failure.path)
     ElMessage.success('手动 PDF 已添加，可在文件列表中拖动调整顺序')
   }
 }
 
 async function loadEvidenceFiles(paths) {
-  if (importingEvidence.value || mergedBatchBusy.value || checkingOverlayPages.value || overlaying.value || deepDetecting.value) {
+  if (
+    importingEvidence.value ||
+    mergedBatchBusy.value ||
+    checkingOverlayPages.value ||
+    overlaying.value ||
+    deepDetecting.value
+  ) {
     ElMessage.warning('当前正在读取或处理证据，请完成后再导入')
     return
   }
   importingEvidence.value = true
   let loadingId = null
   try {
-    const existing = new Set(overlayFiles.value.flatMap(file => [file.path, file.sourcePath].filter(Boolean)))
+    const existing = new Set(overlayFiles.value.flatMap((file) => [file.path, file.sourcePath].filter(Boolean)))
     const imageSources = new Map()
-    const candidates = await reviewImageImports([...new Set(paths)].filter(path => documentKind(path) && !existing.has(path)), async group => {
-      const path = await imageImportDialog.value.open(group)
-      if (path) imageSources.set(path, group)
-      return path
-    })
+    const candidates = await reviewImageImports(
+      [...new Set(paths)].filter((path) => documentKind(path) && !existing.has(path)),
+      async (group) => {
+        const path = await imageImportDialog.value.open(group)
+        if (path) imageSources.set(path, group)
+        return path
+      },
+    )
     const converted = []
     for (const [index, path] of candidates.entries()) {
       try {
@@ -3214,10 +3865,10 @@ async function loadEvidenceFiles(paths) {
         }
         const resolved = await convertImportDocument(path, tauriCallQuiet)
         converted.push({ ...createEvidenceFile(resolved), sourcePath: path, sourcePaths: imageSources.get(path) })
-        failedDocumentImports.value = failedDocumentImports.value.filter(item => item.path !== path)
+        failedDocumentImports.value = failedDocumentImports.value.filter((item) => item.path !== path)
       } catch (error) {
         const failure = { path, error: userFacingError(error, '自动转换失败') }
-        failedDocumentImports.value = [...failedDocumentImports.value.filter(item => item.path !== path), failure]
+        failedDocumentImports.value = [...failedDocumentImports.value.filter((item) => item.path !== path), failure]
       }
     }
     if (!converted.length) return
@@ -3314,22 +3965,41 @@ async function checkExistingBookmarks() {
 }
 
 async function clearExistingBookmarks() {
-  const files = overlayFiles.value
-  let cleared = 0
-  for (const file of files) {
-    try {
-      const result = await tauriCallSafe('has_pdf_bookmarks', { input: file.path })
-      if (result.ok && result.data) {
-        const rm = await tauriCallSafe('remove_pdf_bookmarks', { input: file.path })
-        if (rm.ok) cleared++
-      }
-    } catch {
-      // 忽略单个文件失败
-    }
+  if (clearingBookmarks.value || evidenceListBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确认清除这 ${existingBookmarkCount.value} 个 PDF 文件中的已有书签吗？此操作将直接更新原文件书签。`,
+      '清除书签确认',
+      {
+        confirmButtonText: '清除书签',
+        cancelButtonText: '取消',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
   }
-  existingBookmarkCount.value = 0
-  existingBookmarkAlertVisible.value = false
-  ElMessage.success(`已清除 ${cleared} 个文件的书签`)
+  clearingBookmarks.value = true
+  let cleared = 0
+  try {
+    const files = overlayFiles.value
+    for (const file of files) {
+      try {
+        const result = await tauriCallSafe('has_pdf_bookmarks', { input: file.path })
+        if (result.ok && result.data) {
+          const rm = await tauriCallSafe('remove_pdf_bookmarks', { input: file.path })
+          if (rm.ok) cleared++
+        }
+      } catch {
+        // 忽略单个文件失败
+      }
+    }
+    existingBookmarkCount.value = 0
+    existingBookmarkAlertVisible.value = false
+    ElMessage.success(`已清除 ${cleared} 个文件的书签`)
+  } finally {
+    clearingBookmarks.value = false
+  }
 }
 
 useWindowFileDrop({
@@ -3347,21 +4017,19 @@ async function selectOverlayOutputDir() {
   if (selected) overlayOutputDir.value = selected
 }
 
+async function openWorkbenchPath(path, fallback = '无法打开目标路径') {
+  if (path) await openPathWithFeedback(path, fallback)
+}
+
 async function openPlannedOutputDir() {
   if (!overlayFiles.value.length) return
-  const result = await openPath(plannedOutputDir.value)
-  if (!result.ok) {
-    ElMessage.error(userFacingError(result.error, '无法打开文件夹'))
-  }
+  await openPathWithFeedback(plannedOutputDir.value, '无法打开文件夹')
 }
 
 async function openEvidenceFile(row) {
   const path = row?.outputPath || row?.path
   if (!path) return
-  const result = await openPath(path)
-  if (!result.ok) {
-    ElMessage.error(userFacingError(result.error, '无法打开 PDF 文件'))
-  }
+  await openPathWithFeedback(path, '无法打开 PDF 文件')
 }
 
 async function selectSplitReplacementOutputDir() {
@@ -3559,7 +4227,12 @@ async function applySplitHeaderFooterReplacement() {
         file.outputPath = success.outputPath
         file.name = fileName(success.outputPath)
         const warnings = success.warnings || []
-        file.statusDetail = [annotationRemovalSummary([success]), ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }])].filter(Boolean).join('；')
+        file.statusDetail = [
+          annotationRemovalSummary([success]),
+          ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }]),
+        ]
+          .filter(Boolean)
+          .join('；')
         file.statusText = warnings.length ? '已替换，需注意' : '已替换'
         file.statusType = warnings.length ? 'warning' : 'success'
       } else if (failed) {
@@ -3606,7 +4279,11 @@ async function applyHeaderFooter() {
       overlaying.value = false
       return
     }
-    let payload = buildEvidencePdfRulePayload(numberedSeparatorFiles.value, numberedSeparatorRules.value, overlayOutputDir.value)
+    let payload = buildEvidencePdfRulePayload(
+      numberedSeparatorFiles.value,
+      numberedSeparatorRules.value,
+      overlayOutputDir.value,
+    )
     if (numberedSeparatorMode.value) payload.session.outputRule.duplexCountBlankPages = true
     const catalogFileSnapshot = catalogFilesForCurrentRules()
     if (payload.merge.enabled && payload.merge.duplexSeparate && currentRules.value.duplexCountBlankPages) {
@@ -3662,7 +4339,12 @@ async function applyHeaderFooter() {
       if (success) {
         file.outputPath = success.outputPath
         const warnings = success.warnings || []
-        file.statusDetail = [annotationRemovalSummary([success]), ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }])].filter(Boolean).join('；')
+        file.statusDetail = [
+          annotationRemovalSummary([success]),
+          ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }]),
+        ]
+          .filter(Boolean)
+          .join('；')
         file.statusText = warnings.length ? '完成，需注意' : '完成'
         file.statusType = warnings.length ? 'warning' : 'success'
       } else if (failed) {
@@ -3682,15 +4364,37 @@ async function applyHeaderFooter() {
         const duplex = Boolean(payload.merge?.duplexSeparate)
         const count = await tauriCallQuiet('get_pdf_page_count', { input: completedMergePath.value })
         if (!count.ok) throw new Error('无法读取合并 PDF 的总页数')
-        const rows = catalogFromMerge(result.data.results || [], catalogFileSnapshot, duplex, count.data, Boolean(payload.session?.outputRule?.duplexCountBlankPages))
-        const catalog = await tauriCallSafe('export_merged_evidence_catalog', { mergedPath: completedMergePath.value, rows })
+        const rows = catalogFromMerge(
+          result.data.results || [],
+          catalogFileSnapshot,
+          duplex,
+          count.data,
+          Boolean(payload.session?.outputRule?.duplexCountBlankPages),
+        )
+        const catalog = await tauriCallSafe('export_merged_evidence_catalog', {
+          mergedPath: completedMergePath.value,
+          rows,
+        })
         if (!catalog.ok) throw new Error(userFacingError(catalog.error, '目录保存失败'))
-        ElNotification({ title: '证据目录已生成', message: `目录与合并 PDF 保存在同一文件夹：${catalog.data}`, type: 'success', duration: 0 })
+        ElNotification({
+          title: '证据目录已生成',
+          message: `目录与合并 PDF 保存在同一文件夹：${catalog.data}`,
+          type: 'success',
+          duration: 0,
+        })
       } catch (error) {
-        ElNotification({ title: '合并完成，但目录未生成', message: error.message || '无法核对页码', type: 'warning', duration: 0 })
+        ElNotification({
+          title: '合并完成，但目录未生成',
+          message: error.message || '无法核对页码',
+          type: 'warning',
+          duration: 0,
+        })
       }
     }
-    completedEvidencePaths.value = merge?.status === 'done' && merge.outputMode === 'merge_only' ? [] : (result.data.results || []).map(item => item.outputPath).filter(Boolean)
+    completedEvidencePaths.value =
+      merge?.status === 'done' && merge.outputMode === 'merge_only'
+        ? []
+        : (result.data.results || []).map((item) => item.outputPath).filter(Boolean)
 
     // 诊断日志：记录处理结果
     diagLog.info(
@@ -3720,7 +4424,8 @@ async function applyHeaderFooter() {
     // 收集所有有 warning 的文件的具体提示
     const warningDetails = formatProcessingWarningSummary(result.data.results || [])
     const annotationSummary = annotationRemovalSummary(result.data.results || [])
-    if (annotationSummary) ElNotification({ title: '批注清理结果', message: annotationSummary, type: 'info', duration: 0 })
+    if (annotationSummary)
+      ElNotification({ title: '批注清理结果', message: annotationSummary, type: 'info', duration: 0 })
 
     if (result.data.cancelled) {
       ElNotification({
@@ -4325,7 +5030,11 @@ function sortOverlayFiles({ prop, order }) {
 }
 
 function overlaySortValue(row, prop, index) {
-  if (prop === 'header') return contentRowsForFile(row).filter(item => item.kind === 'header' && item.source === 'new').map(item => contentRowDisplayText(item, row)).join(' ')
+  if (prop === 'header')
+    return contentRowsForFile(row)
+      .filter((item) => item.kind === 'header' && item.source === 'new')
+      .map((item) => contentRowDisplayText(item, row))
+      .join(' ')
   if (prop === 'footer') return displayRowFooter(row, index)
   if (prop === 'pages') return Number(row?.pages || 0)
   if (prop === 'pageRange') return Number(row?.pageStart || 0)
@@ -4403,7 +5112,9 @@ function mergedReorderRowClass({ rowIndex }) {
   return [
     rowIndex === selectedMergedImportIndex.value ? 'is-selected-range' : '',
     reorderRowClass(rowIndex, mergedDragFrom.value, mergedDragOver.value, mergedDragPlacement.value),
-  ].filter(Boolean).join(' ')
+  ]
+    .filter(Boolean)
+    .join(' ')
 }
 
 function clearEvidenceFiles() {
@@ -4443,17 +5154,26 @@ function removeOverlayFile(index) {
 
 function contentGroupCount(row, kind) {
   if (!globalApplyEnabled.value) return groupsFor(row, kind).length
-  return { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[kind].value.length
+  return { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[kind]
+    .value.length
 }
 
 function removeGroupFromFile(row, kind, groupId) {
-  const globalGroups = { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[kind]
+  const globalGroups = {
+    header: globalHeaderGroups,
+    footerText: globalFooterTextGroups,
+    pageNumber: globalPageNumberGroups,
+  }[kind]
   const groups = globalApplyEnabled.value ? globalGroups.value : groupsFor(row, kind)
   if (groups.length <= 1) return
   const updated = groups.filter((g) => g.id !== groupId)
   if (globalApplyEnabled.value) {
     globalGroups.value = updated
-    const selectedId = { header: globalSelectedHeaderGroupId, footerText: globalSelectedFooterTextGroupId, pageNumber: globalSelectedPageNumberGroupId }[kind]
+    const selectedId = {
+      header: globalSelectedHeaderGroupId,
+      footerText: globalSelectedFooterTextGroupId,
+      pageNumber: globalSelectedPageNumberGroupId,
+    }[kind]
     if (selectedId.value === groupId) selectedId.value = updated[0]?.id || ''
     refreshPreview()
     return
@@ -4492,29 +5212,43 @@ function contentStatusTagType(status) {
   return 'info'
 }
 
-const fileContentRows = computed(() => new Map(overlayRows.value.map((file, index) => [
-  file.path, buildFileContentRows(file, index, currentRules.value, overlayRows.value, resolvedHeaderFooter.value[index]),
-])))
+const fileContentRows = computed(
+  () =>
+    new Map(
+      overlayRows.value.map((file, index) => [
+        file.path,
+        buildFileContentRows(file, index, currentRules.value, overlayRows.value, resolvedHeaderFooter.value[index]),
+      ]),
+    ),
+)
 
 function contentRowsForFile(file) {
   return fileContentRows.value.get(file.path) || []
 }
 
-
 function displayContentRowText(file, index, cr) {
-  return cr.source === 'new' ? contentRowDisplayText(cr, { ...file, pageStart: resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart }) || '—' : existingContentRange(cr)
+  return cr.source === 'new'
+    ? contentRowDisplayText(cr, {
+        ...file,
+        pageStart: resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart,
+      }) || '—'
+    : existingContentRange(cr)
 }
 
 function fileContentSummary(file, index) {
   const rows = contentRowsForFile(file)
-  return ['header', 'footer'].map(region => ({
-    region, label: region === 'header' ? '页眉' : '页脚',
-    entries: rows.filter(row => row.region === region).map(row => ({
-      id: row.id, row,
-      text: displayContentRowText(file, index, row),
-      oldText: existingContentRange(row, row.originalText),
-      title: `${contentKindLabel(row.kind)} · ${contentStatusLabel(row.status)}`,
-    })),
+  return ['header', 'footer'].map((region) => ({
+    region,
+    label: region === 'header' ? '页眉' : '页脚',
+    entries: rows
+      .filter((row) => row.region === region)
+      .map((row) => ({
+        id: row.id,
+        row,
+        text: displayContentRowText(file, index, row),
+        oldText: existingContentRange(row, row.originalText),
+        title: `${contentKindLabel(row.kind)} · ${contentStatusLabel(row.status)}`,
+      })),
   }))
 }
 
@@ -4522,15 +5256,23 @@ function catalogFilesForCurrentRules() {
   return overlayRows.value.map((file, index) => {
     const records = resolvedHeaderFooter.value[index]?.records || []
     const rangeFile = { ...file, pageStart: resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart }
-    const ranges = [...new Set(records.filter(record => record.kind === 'pageNumber')
-      .map(record => {
-        return catalogNumberRange(record.overlays, rangeFile.pageStart)
-      }).filter(Boolean))]
+    const ranges = [
+      ...new Set(
+        records
+          .filter((record) => record.kind === 'pageNumber')
+          .map((record) => {
+            return catalogNumberRange(record.overlays, rangeFile.pageStart)
+          })
+          .filter(Boolean),
+      ),
+    ]
     return { ...file, catalogPageRange: ranges.join('；') }
   })
 }
 
 async function exportEvidenceCatalog() {
+  if (exportingCatalog.value || evidenceListBusy.value) return
+  exportingCatalog.value = true
   try {
     if (failedDocumentImports.value.length) throw new Error('有文件导入失败，请先处理或移除失败项')
     checkingOverlayPages.value = true
@@ -4546,8 +5288,13 @@ async function exportEvidenceCatalog() {
     } finally {
       checkingOverlayPages.value = false
     }
-    const rows = catalogRows(catalogFilesForCurrentRules(), outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value)
-    const sourcePaths = overlayFiles.value.flatMap(file => [file.path, file.sourcePath, ...(file.sourcePaths || [])].filter(Boolean))
+    const rows = catalogRows(
+      catalogFilesForCurrentRules(),
+      outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value,
+    )
+    const sourcePaths = overlayFiles.value.flatMap((file) =>
+      [file.path, file.sourcePath, ...(file.sourcePaths || [])].filter(Boolean),
+    )
     const path = await save({ defaultPath: '证据目录.docx', filters: [{ name: 'Word 文档', extensions: ['docx'] }] })
     if (!path) return
     const result = await tauriCallSafe('export_evidence_catalog', { outputPath: path, rows, sourcePaths })
@@ -4555,6 +5302,8 @@ async function exportEvidenceCatalog() {
     ElMessage.success('已按当前列表导出目录；合并设置或列表改变后请重新导出')
   } catch (error) {
     ElMessage.error(error.message || '证据目录导出失败')
+  } finally {
+    exportingCatalog.value = false
   }
 }
 
@@ -4563,17 +5312,25 @@ function filePageRangeText(file) {
   let physical
   try {
     const index = overlayRows.value.indexOf(file)
-    physical = workflowMode.value === 'merge' && outputMode.value !== 'files_only'
-      ? catalogRows(overlayRows.value, duplexSeparate.value)[index]?.pageRange
-      : `${file.pageStart || 1}–${file.pageEnd || Number(file.pageStart || 1) + file.pages - 1}`
-  } catch { physical = '页数待确认' }
+    physical =
+      workflowMode.value === 'merge' && outputMode.value !== 'files_only'
+        ? catalogRows(overlayRows.value, duplexSeparate.value)[index]?.pageRange
+        : `${file.pageStart || 1}–${file.pageEnd || Number(file.pageStart || 1) + file.pages - 1}`
+  } catch {
+    physical = '页数待确认'
+  }
   const index = overlayRows.value.indexOf(file)
   const rangeFile = { ...file, pageStart: resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart }
-  const ranges = [...new Set(contentRowsForFile(file).filter(row => row.source === 'new' && row.kind === 'pageNumber')
-    .map(row => contentRowNumberRange(row, rangeFile)).filter(Boolean))]
+  const ranges = [
+    ...new Set(
+      contentRowsForFile(file)
+        .filter((row) => row.source === 'new' && row.kind === 'pageNumber')
+        .map((row) => contentRowNumberRange(row, rangeFile))
+        .filter(Boolean),
+    ),
+  ]
   return ranges.length ? `${ranges.join('；')}（${physical}）` : physical
 }
-
 
 function finishMainColumnContentEdit(row) {
   // Find the currently editing content row by id prefix
@@ -4608,7 +5365,8 @@ function startContentRowEdit(row, cr) {
     editingContentRowValue.value = cr.element?.editedText || cr.element?.detectedText || ''
   } else if (cr.kind === 'pageNumber') {
     // Show template in edit mode
-    editingContentRowValue.value = cr.group?.filePageNumberOverrides?.[filenameHeaderKey(row)] ?? cr.group?.template ?? '{page}/{total}'
+    editingContentRowValue.value =
+      cr.group?.filePageNumberOverrides?.[filenameHeaderKey(row)] ?? cr.group?.template ?? '{page}/{total}'
   } else {
     editingContentRowValue.value = cr.text || ''
   }
@@ -4633,13 +5391,15 @@ function finishNewContentRowEdit(row, cr, value) {
   // Fallback: if group reference is stale (e.g. groups array was rebuilt),
   // resolve it from the file's current groups.
   const currentGroups = globalApplyEnabled.value
-    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[cr.kind].value
+    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[cr.kind]
+        .value
     : groupsFor(row, cr.kind)
-  if (cr.group?.id && !currentGroups.some(item => item.id === cr.group.id)) {
+  if (cr.group?.id && !currentGroups.some((item) => item.id === cr.group.id)) {
     ElMessage.warning('该规则已变化，请重新选择后编辑')
     return
   }
-  let group = currentGroups.find(item => item.id === cr.group?.id) || selectedGroupFor(row, cr.kind) || currentGroups[0]
+  let group =
+    currentGroups.find((item) => item.id === cr.group?.id) || selectedGroupFor(row, cr.kind) || currentGroups[0]
   if (!group) {
     // No groups exist for this kind — auto-create a default one
     if (cr.kind === 'header') {
@@ -4657,7 +5417,8 @@ function finishNewContentRowEdit(row, cr, value) {
     }
   }
   // Record old value for undo
-  const oldValue = cr.kind === 'header' ? cr.text : cr.kind === 'pageNumber' ? group.template || '{page}/{total}' : group.text || ''
+  const oldValue =
+    cr.kind === 'header' ? cr.text : cr.kind === 'pageNumber' ? group.template || '{page}/{total}' : group.text || ''
   const oldGroup = cloneData(group)
   const oldHeader = row.header
   if (cr.kind === 'header') {
@@ -4677,7 +5438,10 @@ function finishNewContentRowEdit(row, cr, value) {
     kind: cr.kind,
     groupId: group.id,
     global: globalApplyEnabled.value,
-    oldGroup, newGroup: cloneData(group), oldHeader, newHeader: row.header,
+    oldGroup,
+    newGroup: cloneData(group),
+    oldHeader,
+    newHeader: row.header,
     oldValue,
     newValue: value,
   })
@@ -4739,6 +5503,7 @@ function finishExistingContentRowEdit(row, cr, value) {
 }
 
 function cancelExistingDecision(row, cr) {
+  if (evidenceListBusy.value) return
   const element = cr.element
   if (!element) return
   element.decision = 'keep'
@@ -4752,18 +5517,24 @@ function cancelExistingDecision(row, cr) {
 }
 
 async function removeContentRowNew(row, cr) {
+  if (evidenceListBusy.value) return
   if (!cr.group || contentGroupCount(row, cr.kind) <= 1) return
   if (globalApplyEnabled.value) {
     try {
       await ElMessageBox.confirm('这是一条全局规则，删除后会影响全部证据。是否继续？', '删除全局规则', {
-        confirmButtonText: '删除规则', cancelButtonText: '取消', type: 'warning',
+        confirmButtonText: '删除规则',
+        cancelButtonText: '取消',
+        type: 'warning',
       })
-    } catch { return }
+    } catch {
+      return
+    }
   }
   removeGroupFromFile(row, cr.kind, cr.group.id)
 }
 
 async function removeContentRowExisting(row, cr) {
+  if (evidenceListBusy.value) return
   const element = cr.element
   if (!element) return
   try {
@@ -4866,14 +5637,31 @@ function observePanelResize() {
 
 let workbenchActive = true
 let startup = Promise.resolve()
-onActivated(() => { workbenchActive = true })
-onDeactivated(() => { workbenchActive = false; stopWorkbenchResize?.() })
+onActivated(() => {
+  workbenchActive = true
+})
+onDeactivated(() => {
+  workbenchActive = false
+  stopWorkbenchResize?.()
+})
 async function receiveFiles(paths) {
   await startup
   await loadEvidenceFiles(paths)
-  return paths.every(path => overlayFiles.value.some(file => file.path === path || file.sourcePath === path || file.sourcePaths?.includes(path)))
+  return paths.every((path) =>
+    overlayFiles.value.some(
+      (file) => file.path === path || file.sourcePath === path || file.sourcePaths?.includes(path),
+    ),
+  )
 }
-defineExpose({ receiveFiles, isBusy: () => importingEvidence.value || mergedBatchBusy.value || checkingOverlayPages.value || overlaying.value || deepDetecting.value })
+defineExpose({
+  receiveFiles,
+  isBusy: () =>
+    importingEvidence.value ||
+    mergedBatchBusy.value ||
+    checkingOverlayPages.value ||
+    overlaying.value ||
+    deepDetecting.value,
+})
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
   observePanelResize()
@@ -4955,8 +5743,8 @@ onUnmounted(() => {
 }
 
 .group-subrow.selected .group-kind {
-  background: var(--docsy-accent-subtle, rgba(64, 158, 255, 0.15));
-  color: var(--docsy-accent, #409eff);
+  background: var(--docsy-primary-soft);
+  color: var(--docsy-primary);
 }
 
 .group-label {
@@ -5133,7 +5921,6 @@ h3 {
   background: transparent;
 }
 
-
 .session-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -5173,6 +5960,21 @@ h3 {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.preset-bar :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.keep-conflict-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.keep-conflict-toolbar :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .preset-label {
@@ -5222,7 +6024,9 @@ h3 {
   min-width: 0;
 }
 
-.hf-control-center :deep(.el-button + .el-button) { margin-left: 0; }
+.hf-control-center :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 
 .hf-control-right {
   display: flex;
@@ -5259,10 +6063,15 @@ h3 {
 
 .block-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-bottom: 10px;
+}
+
+.block-title-row :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .block-title-row .block-title {
@@ -5300,7 +6109,9 @@ h3 {
   color: inherit;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s, background-color 0.15s;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
 }
 
 .summary-pill:hover {
@@ -5411,7 +6222,9 @@ h3 {
   min-width: 0;
 }
 
-.rule-grid > .merge-row { grid-column: 1 / -1; }
+.rule-grid > .merge-row {
+  grid-column: 1 / -1;
+}
 
 .rule-item label {
   font-size: 12px;
@@ -5627,12 +6440,34 @@ h3 {
   padding: 0 8px;
 }
 
-
-.split-plan-feedback { height: 32px; margin: 4px 0 8px; display: flex; align-items: center; padding: 0 10px; background: var(--el-fill-color-light); border-radius: var(--el-border-radius-base); font-size: 12px; color: var(--el-text-color-secondary); }
-.split-plan-feedback.has-warning { color: var(--el-color-warning-dark-2); background: var(--el-color-warning-light-9); }
-.split-plan-feedback > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.merged-range-tools { display: flex; gap: 6px; align-items: center; }
-.merged-range-tools :deep(.el-button + .el-button) { margin-left: 0; }
+.split-plan-feedback {
+  height: 32px;
+  margin: 4px 0 8px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  background: var(--el-fill-color-light);
+  border-radius: var(--el-border-radius-base);
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.split-plan-feedback.has-warning {
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+}
+.split-plan-feedback > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.merged-range-tools {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.merged-range-tools :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 
 .split-ranges-section {
   margin-top: 20px;
@@ -5655,9 +6490,19 @@ h3 {
   gap: 4px;
   flex-wrap: nowrap;
 }
-.merged-range-actions :deep(.el-button) { height: 24px; margin-left: 0; padding: 0 7px; }
-.merged-range-actions :deep(.el-button-group) { display: inline-flex; flex-shrink: 0; }
-.merged-range-actions :deep(.el-dropdown) { display: inline-flex; align-items: center; }
+.merged-range-actions :deep(.el-button) {
+  height: 24px;
+  margin-left: 0;
+  padding: 0 7px;
+}
+.merged-range-actions :deep(.el-button-group) {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.merged-range-actions :deep(.el-dropdown) {
+  display: inline-flex;
+  align-items: center;
+}
 
 .split-summary-grid div.summary-pill {
   cursor: default;
@@ -5882,8 +6727,8 @@ h3 {
 }
 
 .content-kind-tag.source-new {
-  background: var(--docsy-accent-subtle, rgba(64, 158, 255, 0.15));
-  color: var(--docsy-accent, #409eff);
+  background: var(--docsy-primary-soft);
+  color: var(--docsy-primary);
 }
 
 .preview-controls {
@@ -5938,6 +6783,10 @@ h3 {
 
 .preview-utility-actions {
   width: 100%;
+}
+
+.preview-utility-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .footer-candidate-panel {
@@ -6005,7 +6854,7 @@ h3 {
   display: flex;
   justify-content: center;
   padding: 18px;
-  background: #e8e6df;
+  background: var(--docsy-surface-muted);
   border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
   min-height: 520px;
@@ -6016,7 +6865,7 @@ h3 {
   justify-content: center;
   align-items: flex-start;
   padding: 18px;
-  background: #e8e6df;
+  background: var(--docsy-surface-muted);
   border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
   min-height: 520px;
@@ -6057,14 +6906,35 @@ h3 {
   font-family: Arial, 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
-
-
-.file-content-summary { display: grid; gap: 3px; padding: 3px 0; }
-.file-content-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; line-height: 1.5; }
-.file-content-label { color: var(--docsy-text-muted); font-size: 11px; flex: 0 0 28px; }
-.file-content-entry { overflow-wrap: anywhere; cursor: text; }
-.file-content-old, .file-content-empty { color: var(--docsy-text-muted); }
-.content-deleted { text-decoration: line-through; text-decoration-color: var(--el-color-danger); }
+.file-content-summary {
+  display: grid;
+  gap: 3px;
+  padding: 3px 0;
+}
+.file-content-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  line-height: 1.5;
+}
+.file-content-label {
+  color: var(--docsy-text-muted);
+  font-size: 11px;
+  flex: 0 0 28px;
+}
+.file-content-entry {
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.file-content-old,
+.file-content-empty {
+  color: var(--docsy-text-muted);
+}
+.content-deleted {
+  text-decoration: line-through;
+  text-decoration-color: var(--el-color-danger);
+}
 
 .delete-preview-marker {
   position: absolute;
@@ -6089,7 +6959,10 @@ h3 {
   white-space: nowrap;
 }
 
-.delete-preview-marker.caption-right span { left: auto; right: 0; }
+.delete-preview-marker.caption-right span {
+  left: auto;
+  right: 0;
+}
 
 .delete-preview-marker.caption-below span {
   bottom: auto;
@@ -6105,8 +6978,8 @@ h3 {
   padding: 1px 4px;
   border: 2px solid var(--docsy-info);
   border-radius: var(--docsy-radius);
-  background: rgba(219, 234, 254, 0.42);
-  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--docsy-info) 16%, transparent);
+  color: var(--docsy-info);
   font-size: 11px;
   line-height: 1.2;
   pointer-events: none;
@@ -6135,20 +7008,31 @@ h3 {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(37, 99, 235, 0.08);
-  border: 2px dashed var(--docsy-primary, #2563eb);
+  background: color-mix(in srgb, var(--docsy-primary) 10%, transparent);
+  border: 2px dashed var(--docsy-primary);
   border-radius: var(--docsy-radius);
   pointer-events: none;
 }
 
 .evidence-drop-message {
   padding: 16px 32px;
-  background: var(--docsy-surface-elevated, #fff);
+  background: var(--docsy-surface-elevated);
   border-radius: var(--docsy-radius);
   font-size: 15px;
   font-weight: 500;
-  color: var(--docsy-primary, #2563eb);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+  color: var(--docsy-primary);
+  box-shadow: 0 4px 16px rgba(48, 41, 32, 0.12);
+}
+
+@media (max-width: 900px) {
+  .existing-hf-block .block-title-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .existing-hf-block .block-actions {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  }
 }
 
 @media (max-width: 1180px) {
@@ -6181,26 +7065,56 @@ h3 {
     display: none;
   }
 }
-</style>
 
-<style scoped>
-.merged-preview-secondary-row { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 8px; border-top: 1px solid var(--docsy-border-subtle); }
-.merged-preview-secondary-row legend { padding-right: 8px; }
-.merged-preview-primary-row { gap: 8px 14px; }
-.merged-preview-toolbar :deep(.el-button-group .el-button + .el-button) { margin-left: -1px; }
-.rule-item > label { display: inline-flex; align-items: center; }
-.duplex-item, .suffix-item { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 4px; }
-.suffix-item { flex-wrap: wrap; }
-.duplex-item > .el-checkbox, .suffix-item > .el-checkbox { flex: 0 0 auto; margin-right: 0; }
-</style>
+.merged-preview-secondary-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--docsy-border-subtle);
+}
+.merged-preview-secondary-row legend {
+  padding-right: 8px;
+}
+.merged-preview-primary-row {
+  gap: 8px 14px;
+}
+.merged-preview-toolbar :deep(.el-button-group .el-button + .el-button) {
+  margin-left: -1px;
+}
+.rule-item > label {
+  display: inline-flex;
+  align-items: center;
+}
+.duplex-item,
+.suffix-item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+}
+.suffix-item {
+  flex-wrap: wrap;
+}
+.duplex-item > .el-checkbox,
+.suffix-item > .el-checkbox {
+  flex: 0 0 auto;
+  margin-right: 0;
+}
 
-<style scoped>
-.hf-panel > .section-head { flex-wrap: wrap; }
-.hf-panel > .section-head > div:first-child { flex: 1 1 240px; min-width: 0; }
-.hf-panel > .section-head > .section-actions { flex: 0 1 auto; align-items: center; }
-</style>
+.hf-panel > .section-head {
+  flex-wrap: wrap;
+}
+.hf-panel > .section-head > div:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.hf-panel > .section-head > .section-actions {
+  flex: 0 1 auto;
+  align-items: center;
+}
 
-<style scoped>
 .rule-grid > .rule-item:has(> label:not(.el-checkbox)) {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
@@ -6208,14 +7122,37 @@ h3 {
   gap: 4px 8px;
   min-height: 28px;
 }
-.rule-grid > .rule-item:has(> label:not(.el-checkbox)) > :is(.el-input, .el-select, .el-input-number) { width: 100%; min-width: 0; }
-.rule-grid > .rule-item:not(:has(> label:not(.el-checkbox))) { min-height: 28px; }
-</style>
+.rule-grid > .rule-item:has(> label:not(.el-checkbox)) > :is(.el-input, .el-select, .el-input-number) {
+  width: 100%;
+  min-width: 0;
+}
+.rule-grid > .rule-item:not(:has(> label:not(.el-checkbox))) {
+  min-height: 28px;
+}
 
-<style scoped>
-.import-recovery { margin: 10px 0; padding: 12px; border: 1px solid var(--docsy-danger-border); border-radius: var(--docsy-radius); background: var(--docsy-danger-soft); font-size: 12px; line-height: 1.6; }
-.import-recovery > p { margin: 4px 0 8px; }
-.import-recovery-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.import-recovery-item > span { flex: 1 1 240px; overflow-wrap: anywhere; }
-.import-recovery-item > .el-button + .el-button { margin-left: 0; }
+.import-recovery {
+  margin: 10px 0;
+  padding: 12px;
+  border: 1px solid var(--docsy-danger-border);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-danger-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.import-recovery > p {
+  margin: 4px 0 8px;
+}
+.import-recovery-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.import-recovery-item > span {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+.import-recovery-item > .el-button + .el-button {
+  margin-left: 0;
+}
 </style>

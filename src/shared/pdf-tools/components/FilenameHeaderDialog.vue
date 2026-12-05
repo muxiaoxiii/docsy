@@ -29,7 +29,7 @@
       <el-checkbox v-model="draft.removeOrder">去掉开头排序号（如 9.）</el-checkbox>
       <label>替换文字<el-input v-model="draft.replaceFrom" aria-label="查找文字" placeholder="可留空" /></label>
       <label>替换为<el-input v-model="draft.replaceTo" aria-label="替换为" placeholder="留空表示删除" /></label>
-      <el-button size="small" @click="useComparisonNames">证据文件 → 对比文件</el-button>
+      <el-button @click="useComparisonNames">证据文件 → 对比文件</el-button>
     </div>
     <p class="filename-rule-note">
       先按分隔符分段，再截取、替换。这里只设置页眉，不重命名原文件；页眉前缀、后缀会另行添加。

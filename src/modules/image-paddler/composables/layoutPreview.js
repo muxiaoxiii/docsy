@@ -144,8 +144,8 @@ export function detectPageConflicts({
   const hasAnyCaptionText = showFilename || images.some((img) => Boolean(img?.description || img?.note))
   const captionH = hasAnyCaptionText ? Math.max(0, Number(captionReserveMm) || 0) : 0
   const cellH = Math.max(1, Number(imageCellHeight) || 1) + captionH
-  const pageW = Number(pageWidth) || (cols * cellW + margin * 2)
-  const pageH = Number(pageHeight) || (rows * cellH + margin * 2)
+  const pageW = Number(pageWidth) || cols * cellW + margin * 2
+  const pageH = Number(pageHeight) || rows * cellH + margin * 2
 
   const effectiveW = effectivePageWidth(fixedWidthMm, pageScale, 500)
   const offsets = pairOffsets(images.length, rows, cols, pairMode)
@@ -267,12 +267,13 @@ export function detectPageConflicts({
     }
     if (captionOverlap) hasAnyCaptionOverlap = true
 
-    const caption = captionBoxes.find(cap => cap.index === idx)
+    const caption = captionBoxes.find((cap) => cap.index === idx)
     const captionOverflow = Boolean(caption?.outsideCell)
-    const captionCollision = Boolean(caption && captionBoxes.some(other => other.index !== idx && aabbIntersect(caption, other)))
+    const captionCollision = Boolean(
+      caption && captionBoxes.some((other) => other.index !== idx && aabbIntersect(caption, other)),
+    )
     const captionCovered = Boolean(
-      caption &&
-        imageBoxes.some((other, otherIdx) => otherIdx !== idx && aabbIntersect(other, caption, 0.05)),
+      caption && imageBoxes.some((other, otherIdx) => otherIdx !== idx && aabbIntersect(other, caption, 0.05)),
     )
     captionOverlap ||= captionCollision || captionCovered
     if (captionOverlap) hasAnyCaptionOverlap = true

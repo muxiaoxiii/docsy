@@ -2,14 +2,22 @@ import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { fileName, parentDir, stripPdf } from '../../../core/filePath.js'
-import { emitOperationUpdate, hideLoading, showLoading, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import {
-  insertRangeAtPage,
-  pageCount,
-} from '../../../core/pdfUtils.js'
+  emitOperationUpdate,
+  hideLoading,
+  showLoading,
+  tauriCallSafe,
+  userFacingError,
+} from '../../../core/tauriBridge.js'
+import { insertRangeAtPage, pageCount } from '../../../core/pdfUtils.js'
 import { createEvidenceFile, naturalCompare, sortByNatural } from './useEvidencePdfSession.js'
 import { formatSplitFileName, cleanSplitBaseName } from './splitFileName.js'
-import { editSplitRangeBoundary, splitRangeRowKey, splitRangeAfterDefaults, unassignedSplitRanges } from './splitRangeEditing.js'
+import {
+  editSplitRangeBoundary,
+  splitRangeRowKey,
+  splitRangeAfterDefaults,
+  unassignedSplitRanges,
+} from './splitRangeEditing.js'
 import { validRangeSubdivision } from './batchSplitRanges.js'
 import { splitRangeWarnings } from './usePdfSplitRanges.js'
 import { headerFooterDetectionZoneMm } from './useEvidencePdfDetection.js'
@@ -51,9 +59,22 @@ export function useEvidencePdfMergedImport({
   const batchRunning = ref(false)
   const batchStopRequested = ref(false)
   const batchProgress = ref('')
-  const optionBindings = { splitNamePrefix, splitNameSuffix, splitNameDateValue, splitNameSeparator, splitNameCustomSeparator, removeBlankPages }
-  const reviewedPlanCount = computed(() => mergedImportPlans.value.filter(plan => plan.reviewed && plan.splitStatus !== 'complete').length)
-  const pendingDetectionCount = computed(() => mergedImportPlans.value.filter(plan => !plan.splitRequest && (!plan.pagesAnalyzed || plan.detectionError)).length)
+  const optionBindings = {
+    splitNamePrefix,
+    splitNameSuffix,
+    splitNameDateValue,
+    splitNameSeparator,
+    splitNameCustomSeparator,
+    removeBlankPages,
+  }
+  const reviewedPlanCount = computed(
+    () => mergedImportPlans.value.filter((plan) => plan.reviewed && plan.splitStatus !== 'complete').length,
+  )
+  const pendingDetectionCount = computed(
+    () =>
+      mergedImportPlans.value.filter((plan) => !plan.splitRequest && (!plan.pagesAnalyzed || plan.detectionError))
+        .length,
+  )
 
   function saveActivePlanSettings() {
     const plan = mergedImportPlan.value
@@ -63,7 +84,11 @@ export function useEvidencePdfMergedImport({
   }
 
   function activateMergedImportPlan(plan, internal = false) {
-    if (!internal && (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value)) return
+    if (
+      !internal &&
+      (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value)
+    )
+      return
     if (!mergedImportPlans.value.includes(plan)) return
     saveActivePlanSettings()
     mergedImportPlan.value = plan
@@ -87,10 +112,13 @@ export function useEvidencePdfMergedImport({
   }
 
   async function runMergedBatch(mode) {
-    if (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value) return
-    const queue = mergedImportPlans.value.filter(plan => mode === 'detect'
-      ? !plan.splitRequest && (!plan.pagesAnalyzed || plan.detectionError)
-      : plan.reviewed && plan.splitStatus !== 'complete')
+    if (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value)
+      return
+    const queue = mergedImportPlans.value.filter((plan) =>
+      mode === 'detect'
+        ? !plan.splitRequest && (!plan.pagesAnalyzed || plan.detectionError)
+        : plan.reviewed && plan.splitStatus !== 'complete',
+    )
     if (!queue.length) return
     batchRunning.value = true
     batchStopRequested.value = false
@@ -145,10 +173,11 @@ export function useEvidencePdfMergedImport({
   const mergedImportWarnings = computed(() => {
     if (!mergedImportPlan.value) return []
     return [
-      ...(mergedImportPlan.value.warnings || []).map(message =>
+      ...(mergedImportPlan.value.warnings || []).map((message) =>
         mergedImportPlan.value.items?.length > 1 && message.includes('仅生成一个默认页段')
           ? `未识别到稳定页眉，当前按手动设置的 ${mergedImportPlan.value.items.length} 个页段拆分`
-          : message),
+          : message,
+      ),
       ...splitRangeWarnings(mergedImportPlan.value.items || [], mergedImportPlan.value.totalPages),
     ]
   })
@@ -158,19 +187,28 @@ export function useEvidencePdfMergedImport({
   )
   const mergedImportUndoStack = computed({
     get: () => mergedImportPlan.value?.undoStack || [],
-    set: value => { if (mergedImportPlan.value) mergedImportPlan.value.undoStack = value },
+    set: (value) => {
+      if (mergedImportPlan.value) mergedImportPlan.value.undoStack = value
+    },
   })
   const mergedImportRedoStack = computed({
     get: () => mergedImportPlan.value?.redoStack || [],
-    set: value => { if (mergedImportPlan.value) mergedImportPlan.value.redoStack = value },
+    set: (value) => {
+      if (mergedImportPlan.value) mergedImportPlan.value.redoStack = value
+    },
   })
   const canUndoMergedImport = computed(() => mergedImportUndoStack.value.length > 0)
   const canRedoMergedImport = computed(() => mergedImportRedoStack.value.length > 0)
   const canMergeCurrentMergedImportRange = computed(() => {
     const selected = selectedMergedImportRange.value
-    return Boolean(selected && [...(mergedImportPlan.value?.items || [])].some(row => row !== selected && row.pageStart < selected.pageStart))
+    return Boolean(
+      selected &&
+      [...(mergedImportPlan.value?.items || [])].some((row) => row !== selected && row.pageStart < selected.pageStart),
+    )
   })
-  const mergedImportGaps = computed(() => unassignedSplitRanges(mergedImportPlan.value?.items || [], mergedImportPlan.value?.totalPages || 0))
+  const mergedImportGaps = computed(() =>
+    unassignedSplitRanges(mergedImportPlan.value?.items || [], mergedImportPlan.value?.totalPages || 0),
+  )
 
   function mergedImportSnapshot() {
     return {
@@ -183,22 +221,35 @@ export function useEvidencePdfMergedImport({
   function restoreMergedImportSnapshot(snapshot) {
     if (!mergedImportPlan.value || !snapshot) return false
     mergedImportPlan.value.reviewed = false
-    const existing = new Map(mergedImportPlan.value.items.map(row => [splitRangeRowKey(row), row]))
-    mergedImportPlan.value.items.splice(0, mergedImportPlan.value.items.length, ...snapshot.items.map(item => {
-      const row = existing.get(item.rangeId) || {}
-      return Object.assign(row, item)
-    }))
+    const existing = new Map(mergedImportPlan.value.items.map((row) => [splitRangeRowKey(row), row]))
+    mergedImportPlan.value.items.splice(
+      0,
+      mergedImportPlan.value.items.length,
+      ...snapshot.items.map((item) => {
+        const row = existing.get(item.rangeId) || {}
+        return Object.assign(row, item)
+      }),
+    )
     selectedMergedImportIndex.value = Math.min(
       Math.max(0, Number(snapshot.selectedIndex || 0)),
       Math.max(0, mergedImportPlan.value.items.length - 1),
     )
-    previewPage.value = Math.min(Number(mergedImportPlan.value.totalPages || previewMaxPage.value), Math.max(1, Number(snapshot.previewPage || 1)))
+    previewPage.value = Math.min(
+      Number(mergedImportPlan.value.totalPages || previewMaxPage.value),
+      Math.max(1, Number(snapshot.previewPage || 1)),
+    )
     truePreview.value = null
     return true
   }
 
   function runMergedImportMutation(mutate) {
-    if (batchRunning.value || mergedImportPlan.value?.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return
+    if (
+      batchRunning.value ||
+      mergedImportPlan.value?.splitRequest ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value
+    )
+      return
     if (!Array.isArray(mergedImportPlan.value.undoStack)) mergedImportPlan.value.undoStack = []
     if (!Array.isArray(mergedImportPlan.value.redoStack)) mergedImportPlan.value.redoStack = []
     const before = mergedImportSnapshot()
@@ -220,7 +271,13 @@ export function useEvidencePdfMergedImport({
   }
 
   function undoMergedImportEdit() {
-    if (batchRunning.value || mergedImportPlan.value?.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return false
+    if (
+      batchRunning.value ||
+      mergedImportPlan.value?.splitRequest ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value
+    )
+      return false
     const snapshot = mergedImportUndoStack.value.pop()
     if (!snapshot || !mergedImportPlan.value) return false
     mergedImportRedoStack.value.push(mergedImportSnapshot())
@@ -228,7 +285,13 @@ export function useEvidencePdfMergedImport({
   }
 
   function redoMergedImportEdit() {
-    if (batchRunning.value || mergedImportPlan.value?.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return false
+    if (
+      batchRunning.value ||
+      mergedImportPlan.value?.splitRequest ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value
+    )
+      return false
     const snapshot = mergedImportRedoStack.value.pop()
     if (!snapshot || !mergedImportPlan.value) return false
     mergedImportUndoStack.value.push(mergedImportSnapshot())
@@ -236,17 +299,21 @@ export function useEvidencePdfMergedImport({
   }
 
   async function importMergedPdfAsEvidence(providedPaths) {
-    if (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value) return
+    if (batchRunning.value || importingMergedPdf.value || detectingMergedImport.value || splittingMergedImport.value)
+      return
     importingMergedPdf.value = true
     saveActivePlanSettings()
     try {
-      const selected = Array.isArray(providedPaths) ? providedPaths : await open({
-        multiple: true,
-        filters: [{ name: 'PDF', extensions: ['pdf'] }],
-      })
+      const selected = Array.isArray(providedPaths)
+        ? providedPaths
+        : await open({
+            multiple: true,
+            filters: [{ name: 'PDF', extensions: ['pdf'] }],
+          })
       if (!selected) return
-      const paths = [...new Set(Array.isArray(selected) ? selected : [selected])]
-        .filter(path => !mergedImportPlans.value.some(plan => plan.inputPath === path))
+      const paths = [...new Set(Array.isArray(selected) ? selected : [selected])].filter(
+        (path) => !mergedImportPlans.value.some((plan) => plan.inputPath === path),
+      )
       const imported = []
       for (const inputPath of paths) {
         const countResult = await tauriCallSafe('get_pdf_page_count', { input: inputPath })
@@ -260,10 +327,13 @@ export function useEvidencePdfMergedImport({
         mergedImportPlans.value.push(plan)
         imported.push(plan)
       }
-      mergedImportPlans.value.sort((left, right) =>
-        naturalCompare(fileName(left.inputPath), fileName(right.inputPath)) || naturalCompare(left.inputPath, right.inputPath))
+      mergedImportPlans.value.sort(
+        (left, right) =>
+          naturalCompare(fileName(left.inputPath), fileName(right.inputPath)) ||
+          naturalCompare(left.inputPath, right.inputPath),
+      )
       if (imported.length) {
-        if (!overlayFiles.value.some(file => file.sourceInputPath)) overlayFiles.value = []
+        if (!overlayFiles.value.some((file) => file.sourceInputPath)) overlayFiles.value = []
         activateMergedImportPlan(imported[0], true)
         ElMessage.success(`已导入 ${imported.length} 份 PDF，请手动检测页段`)
       }
@@ -275,8 +345,17 @@ export function useEvidencePdfMergedImport({
   }
 
   async function detectMergedImportPlan(options = {}) {
+    const safeOptions = options && typeof options === 'object' && !('target' in options) ? options : {}
     const plan = mergedImportPlan.value
-    if (!plan || plan.splitRequest || (batchRunning.value && !options.fromBatch) || detectingMergedImport.value || splittingMergedImport.value || importingMergedPdf.value) return
+    if (
+      !plan ||
+      plan.splitRequest ||
+      (batchRunning.value && !safeOptions.fromBatch) ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value ||
+      importingMergedPdf.value
+    )
+      return
     detectingMergedImport.value = true
     plan.reviewed = false
     plan.detectionError = ''
@@ -323,8 +402,8 @@ export function useEvidencePdfMergedImport({
       plan.pageNumberFooterPages = Number(inspect.data.pageNumberFooterPages || 0)
       plan.warnings = [...(inspect.data.warnings || [])]
       plan.cleanupCandidates = (inspect.data.cleanupCandidates || [])
-        .filter(candidate => candidate.source === 'artifact')
-        .map(candidate => ({ ...candidate, selected: false }))
+        .filter((candidate) => candidate.source === 'artifact')
+        .map((candidate) => ({ ...candidate, selected: false }))
       mergedImportUndoStack.value.push(mergedImportSnapshot())
       mergedImportRedoStack.value = []
       plan.items = items
@@ -371,12 +450,28 @@ export function useEvidencePdfMergedImport({
   }
 
   async function executeMergedImportPlan(options = {}) {
+    const safeOptions = options && typeof options === 'object' && !('target' in options) ? options : {}
     const plan = mergedImportPlan.value
-    if (!plan || plan.splitStatus === 'complete' || (batchRunning.value && !options.fromBatch) ||
-        splittingMergedImport.value || detectingMergedImport.value || importingMergedPdf.value) return
+    if (
+      !plan ||
+      plan.splitStatus === 'complete' ||
+      (batchRunning.value && !safeOptions.fromBatch) ||
+      splittingMergedImport.value ||
+      detectingMergedImport.value ||
+      importingMergedPdf.value
+    )
+      return
     saveActivePlanSettings()
-    const directoryKey = path => String(path || '').replace(/\\/g, '/').replace(/\/$/, '').toLowerCase()
-    if (mergedImportPlans.value.some(other => other !== plan && directoryKey(other.outputDir) === directoryKey(plan.outputDir))) {
+    const directoryKey = (path) =>
+      String(path || '')
+        .replace(/\\/g, '/')
+        .replace(/\/$/, '')
+        .toLowerCase()
+    if (
+      mergedImportPlans.value.some(
+        (other) => other !== plan && directoryKey(other.outputDir) === directoryKey(plan.outputDir),
+      )
+    ) {
       plan.splitError = '不同源文件需要独立的输出目录'
       ElMessage.warning(plan.splitError)
       return
@@ -386,7 +481,8 @@ export function useEvidencePdfMergedImport({
     try {
       if (!plan.splitRequest) {
         const items = normalizedMergedImportItems()
-        const invalid = !items.length || items.some(item => !item.name || item.pageStart < 1 || item.pageEnd < item.pageStart)
+        const invalid =
+          !items.length || items.some((item) => !item.name || item.pageStart < 1 || item.pageEnd < item.pageStart)
         const warnings = splitRangeWarnings(items, plan.totalPages)
         if (invalid || warnings.length) {
           plan.splitError = warnings[0] || '请先修正文件名或页码范围'
@@ -407,8 +503,8 @@ export function useEvidencePdfMergedImport({
           headerZoneMm: headerScanMm,
           footerZoneMm: footerScanMm,
           cleanupTargets: (plan.cleanupCandidates || [])
-            .filter(candidate => candidate.selected)
-            .map(candidate => ({
+            .filter((candidate) => candidate.selected)
+            .map((candidate) => ({
               region: candidate.region,
               normalizedText: candidate.normalizedText,
               pageStart: candidate.pageRange?.start || candidate.pageStart,
@@ -420,7 +516,7 @@ export function useEvidencePdfMergedImport({
         }
       }
       const finished = new Set((plan.outputs || []).map(sourcePageRangeKey))
-      const remaining = plan.splitRequest.items.filter(item => !finished.has(sourcePageRangeKey(item)))
+      const remaining = plan.splitRequest.items.filter((item) => !finished.has(sourcePageRangeKey(item)))
       plan.splitStatus = 'running'
       const split = await tauriCallSafe('split_merged_evidence_pdf', {
         args: { ...plan.splitRequest, items: remaining },
@@ -434,18 +530,27 @@ export function useEvidencePdfMergedImport({
       const outputs = split.data.outputs || []
       plan.outputs = [...(plan.outputs || []), ...outputs]
       const itemOrder = new Map(plan.splitRequest.items.map((item, index) => [sourcePageRangeKey(item), index]))
-      plan.outputs.sort((left, right) => itemOrder.get(sourcePageRangeKey(left)) - itemOrder.get(sourcePageRangeKey(right)))
+      plan.outputs.sort(
+        (left, right) => itemOrder.get(sourcePageRangeKey(left)) - itemOrder.get(sourcePageRangeKey(right)),
+      )
       plan.splitWarnings = [...(split.data.warnings || [])]
       const completed = new Set(plan.outputs.map(sourcePageRangeKey))
-      const complete = plan.splitRequest.items.every(item => completed.has(sourcePageRangeKey(item)))
+      const complete = plan.splitRequest.items.every((item) => completed.has(sourcePageRangeKey(item)))
       plan.splitStatus = complete ? 'complete' : 'partial'
-      const failures = (split.data.failed || []).map(failure => typeof failure === 'string' ? failure : JSON.stringify(failure))
+      const failures = (split.data.failed || []).map((failure) =>
+        typeof failure === 'string' ? failure : JSON.stringify(failure),
+      )
       plan.splitError = complete ? '' : failures.join('；') || '部分页段未输出，可重试剩余页段'
-      const rawItemByRange = new Map(plan.items.map(item => [sourcePageRangeKey(item), item]))
-      const newFiles = outputs.map(output => {
+      const rawItemByRange = new Map(plan.items.map((item) => [sourcePageRangeKey(item), item]))
+      const newFiles = outputs.map((output) => {
         const sourceItem = rawItemByRange.get(sourcePageRangeKey(output)) || {}
-        const pages = Math.max(0, Number(output.pageEnd || 0) - Number(output.pageStart || 0) + 1 - Number(output.removedBlankPages || 0))
-        const needsReview = sourceItem.source === 'fallback' || sourceItem.source === 'manual' ||
+        const pages = Math.max(
+          0,
+          Number(output.pageEnd || 0) - Number(output.pageStart || 0) + 1 - Number(output.removedBlankPages || 0),
+        )
+        const needsReview =
+          sourceItem.source === 'fallback' ||
+          sourceItem.source === 'manual' ||
           hasSplitWarning(plan.splitWarnings, output)
         return {
           ...createEvidenceFile(output.outputPath),
@@ -460,7 +565,7 @@ export function useEvidencePdfMergedImport({
           statusType: needsReview ? 'warning' : 'success',
         }
       })
-      const previous = overlayFiles.value.filter(file => file.sourceInputPath)
+      const previous = overlayFiles.value.filter((file) => file.sourceInputPath)
       overlayFiles.value = [...previous, ...newFiles]
       overlayOutputDir.value = plan.outputDir
       splitReplacementOutputDir.value = ''
@@ -483,7 +588,13 @@ export function useEvidencePdfMergedImport({
   }
 
   async function selectMergedImportOutputDir() {
-    if (batchRunning.value || detectingMergedImport.value || splittingMergedImport.value || mergedImportPlan.value?.splitRequest) return
+    if (
+      batchRunning.value ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value ||
+      mergedImportPlan.value?.splitRequest
+    )
+      return
     if (!mergedImportPlan.value) return
     const selected = await open({ directory: true })
     if (!selected) return
@@ -495,10 +606,11 @@ export function useEvidencePdfMergedImport({
   }
 
   function removeMergedImportPlan(plan) {
-    if (batchRunning.value || detectingMergedImport.value || splittingMergedImport.value || importingMergedPdf.value) return
+    if (batchRunning.value || detectingMergedImport.value || splittingMergedImport.value || importingMergedPdf.value)
+      return
     if (!plan) return
-    mergedImportPlans.value = mergedImportPlans.value.filter(item => item !== plan)
-    overlayFiles.value = overlayFiles.value.filter(file => file.sourceInputPath !== plan.inputPath)
+    mergedImportPlans.value = mergedImportPlans.value.filter((item) => item !== plan)
+    overlayFiles.value = overlayFiles.value.filter((file) => file.sourceInputPath !== plan.inputPath)
     if (mergedImportPlan.value !== plan) return
     mergedImportPlan.value = null
     resetMergedImportHistory()
@@ -617,7 +729,7 @@ export function useEvidencePdfMergedImport({
 
   function nextManualRangeName() {
     const items = mergedImportPlan.value?.items || []
-    const names = new Set(items.map(item => item.name))
+    const names = new Set(items.map((item) => item.name))
     let number = items.length + 1
     while (names.has(`文件${number}`)) number += 1
     return `文件${number}`
@@ -625,21 +737,26 @@ export function useEvidencePdfMergedImport({
 
   function splitMergedImportAtPage(page, displayPage = page) {
     const plan = mergedImportPlan.value
-    if (!plan || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return false
+    if (!plan || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value)
+      return false
     const target = Math.round(Number(page))
     if (!Number.isInteger(target) || target <= 1 || target > plan.totalPages) return false
     const items = plan.items
-    const alreadySplit = items.some(item => Number(item.pageStart) === target)
-    if (!alreadySplit && items.filter(item => target >= item.pageStart && target <= item.pageEnd).length !== 1) {
+    const alreadySplit = items.some((item) => Number(item.pageStart) === target)
+    if (!alreadySplit && items.filter((item) => target >= item.pageStart && target <= item.pageEnd).length !== 1) {
       ElMessage.warning('当前页存在重叠或尚未分配，请先修正范围或使用“补齐空缺”')
       return false
     }
-    const newIndex = runMergedImportMutation(() => insertRangeAtPage(items, target, plan.totalPages, {
-      name: nextManualRangeName(), extra: { source: 'manual' }, reuseBoundary: true,
-    }))
+    const newIndex = runMergedImportMutation(() =>
+      insertRangeAtPage(items, target, plan.totalPages, {
+        name: nextManualRangeName(),
+        extra: { source: 'manual' },
+        reuseBoundary: true,
+      }),
+    )
     if (!Number.isInteger(newIndex) || newIndex < 0) return false
     const displayed = Math.max(1, Math.min(plan.totalPages, Number(displayPage) || target))
-    const activeIndex = items.findIndex(item => displayed >= item.pageStart && displayed <= item.pageEnd)
+    const activeIndex = items.findIndex((item) => displayed >= item.pageStart && displayed <= item.pageEnd)
     selectedMergedImportIndex.value = activeIndex >= 0 ? activeIndex : newIndex
     previewPage.value = displayed
     truePreview.value = null
@@ -660,7 +777,8 @@ export function useEvidencePdfMergedImport({
     if (!plan?.items?.length) return
     const current = selectedMergedImportRange.value
     if (!current) return false
-    const previous = [...plan.items].filter(row => row !== current && row.pageStart < current.pageStart)
+    const previous = [...plan.items]
+      .filter((row) => row !== current && row.pageStart < current.pageStart)
       .sort((a, b) => b.pageStart - a.pageStart)[0]
     if (!previous) return false
     runMergedImportMutation(() => {
@@ -679,17 +797,26 @@ export function useEvidencePdfMergedImport({
     if (!plan) return
     if (typeof index === 'object') index = plan.items.indexOf(index)
     if (!plan.items[index]) return
-    const newIndex = runMergedImportMutation(() => editSplitRangeBoundary(plan.items, index, value, plan.totalPages, boundary))
+    const newIndex = runMergedImportMutation(() =>
+      editSplitRangeBoundary(plan.items, index, value, plan.totalPages, boundary),
+    )
     if (Number.isInteger(newIndex) && newIndex >= 0) selectMergedImportRange(plan.items[newIndex], boundary)
   }
 
-  function onMergedRangeStartChanged(index, value) { updateMergedRangeBoundary(index, value, 'start') }
-  function onMergedRangeEndChanged(index, value) { updateMergedRangeBoundary(index, value, 'end') }
+  function onMergedRangeStartChanged(index, value) {
+    updateMergedRangeBoundary(index, value, 'start')
+  }
+  function onMergedRangeEndChanged(index, value) {
+    updateMergedRangeBoundary(index, value, 'end')
+  }
 
   function applyMergedRangeBatch({ inputPath, rangeId, pageStart, pageEnd, items }) {
     const plan = mergedImportPlan.value
     if (!plan || inputPath !== plan.inputPath) return false
-    const index = plan.items.findIndex(item => (!rangeId || splitRangeRowKey(item) === rangeId) && item.pageStart === pageStart && item.pageEnd === pageEnd)
+    const index = plan.items.findIndex(
+      (item) =>
+        (!rangeId || splitRangeRowKey(item) === rangeId) && item.pageStart === pageStart && item.pageEnd === pageEnd,
+    )
     if (index < 0 || !validRangeSubdivision(plan.items[index], items)) {
       ElMessage.warning('原页段已变化，请重新打开批量分段')
       return false
@@ -697,21 +824,31 @@ export function useEvidencePdfMergedImport({
     const applied = runMergedImportMutation(() => {
       const original = plan.items[index]
       const first = Object.assign(original, items[0], { source: 'manual' })
-      plan.items.splice(index, 1, first, ...items.slice(1).map(item => ({ ...item, rangeId: undefined, source: 'manual' })))
+      plan.items.splice(
+        index,
+        1,
+        first,
+        ...items.slice(1).map((item) => ({ ...item, rangeId: undefined, source: 'manual' })),
+      )
       return true
     })
     if (!applied) return false
-    const selected = plan.items.findIndex(item => previewPage.value >= item.pageStart && previewPage.value <= item.pageEnd)
+    const selected = plan.items.findIndex(
+      (item) => previewPage.value >= item.pageStart && previewPage.value <= item.pageEnd,
+    )
     selectedMergedImportIndex.value = selected >= 0 ? selected : index
     truePreview.value = null
     return true
   }
 
-  function addMergedImportRange() { return insertMergedImportRangeAfter() }
+  function addMergedImportRange() {
+    return insertMergedImportRangeAfter()
+  }
 
   function insertMergedImportRangeAfter(index = selectedMergedImportIndex.value) {
     const plan = mergedImportPlan.value
-    if (!plan || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return false
+    if (!plan || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value)
+      return false
     if (typeof index === 'object') index = plan.items.indexOf(index)
     const defaults = splitRangeAfterDefaults(plan.items, index, plan.totalPages)
     if (!defaults) return false
@@ -729,15 +866,25 @@ export function useEvidencePdfMergedImport({
 
   function fillMergedImportGaps() {
     const plan = mergedImportPlan.value
-    if (!plan || !mergedImportGaps.value.length || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return false
-    if (plan.items.some(row => !row.pageStart || !row.pageEnd || row.pageStart > row.pageEnd)) {
+    if (
+      !plan ||
+      !mergedImportGaps.value.length ||
+      batchRunning.value ||
+      plan.splitRequest ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value
+    )
+      return false
+    if (plan.items.some((row) => !row.pageStart || !row.pageEnd || row.pageStart > row.pageEnd)) {
       ElMessage.warning('请先补全待设置的页段，并修正起始页大于结束页的范围')
       return false
     }
     const selected = selectedMergedImportRange.value
     runMergedImportMutation(() => {
       for (const gap of mergedImportGaps.value) {
-        const next = [...plan.items].filter(row => row.pageStart > gap.pageEnd).sort((a, b) => a.pageStart - b.pageStart)[0]
+        const next = [...plan.items]
+          .filter((row) => row.pageStart > gap.pageEnd)
+          .sort((a, b) => a.pageStart - b.pageStart)[0]
         const index = next ? plan.items.indexOf(next) : plan.items.length
         plan.items.splice(index, 0, { ...gap, name: nextManualRangeName(), source: 'manual' })
       }
@@ -747,7 +894,14 @@ export function useEvidencePdfMergedImport({
   }
 
   function removeMergedImportRange(index) {
-    if (!mergedImportPlan.value || batchRunning.value || mergedImportPlan.value.splitRequest || detectingMergedImport.value || splittingMergedImport.value) return
+    if (
+      !mergedImportPlan.value ||
+      batchRunning.value ||
+      mergedImportPlan.value.splitRequest ||
+      detectingMergedImport.value ||
+      splittingMergedImport.value
+    )
+      return
     const items = mergedImportPlan.value.items
     if (items.length <= 1) {
       ElMessage.info?.('至少保留一个页段；如不处理此文件，可移除源文件')
@@ -765,7 +919,8 @@ export function useEvidencePdfMergedImport({
       }
       const sorted = [...items].sort((a, b) => a.pageStart - b.pageStart)
       const physicalIndex = sorted.indexOf(removed)
-      const previous = sorted[physicalIndex - 1], next = sorted[physicalIndex + 1]
+      const previous = sorted[physicalIndex - 1],
+        next = sorted[physicalIndex + 1]
       recipient = previous || next
       items.splice(index, 1)
       if (previous) {
@@ -802,7 +957,9 @@ export function useEvidencePdfMergedImport({
       (row, index) => mergedImportSortValue(row, prop, index),
       order,
     )
-    runMergedImportMutation(() => mergedImportPlan.value.items.splice(0, mergedImportPlan.value.items.length, ...sorted))
+    runMergedImportMutation(() =>
+      mergedImportPlan.value.items.splice(0, mergedImportPlan.value.items.length, ...sorted),
+    )
     if (selected) {
       selectedMergedImportIndex.value = Math.max(0, mergedImportPlan.value.items.indexOf(selected))
     }

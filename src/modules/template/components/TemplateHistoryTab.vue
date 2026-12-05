@@ -6,7 +6,16 @@
           <h3>完整表单历史</h3>
           <p>按模板分组保存每次生成文书时填写的完整表单。点击记录可直接带入字段并切到填写页。</p>
         </div>
-        <el-button :loading="historyRunsLoading" @click="$emit('refresh-history')">刷新</el-button>
+        <div class="history-toolbar-actions">
+          <el-input
+            :model-value="historySearch"
+            clearable
+            placeholder="搜索模板名、输出文件名或填写内容…"
+            class="history-search-input"
+            @update:model-value="$emit('update:historySearch', $event)"
+          />
+          <el-button :loading="historyRunsLoading" @click="$emit('refresh-history')">刷新</el-button>
+        </div>
       </div>
 
       <div v-if="groupedHistoryRuns.length" class="history-group-list">
@@ -16,9 +25,14 @@
               <h4>{{ group.templateName }}</h4>
               <span>{{ group.runs.length }} 条记录</span>
             </div>
-            <el-button size="small" text @click="$emit('open-history-template', group.templatePath)"
-              >打开模板</el-button
+            <el-button
+              size="small"
+              text
+              :disabled="!group.templatePath"
+              @click="$emit('open-history-template', group.templatePath)"
             >
+              打开模板
+            </el-button>
           </div>
           <div class="history-run-list">
             <article
@@ -47,8 +61,13 @@
                 </div>
               </div>
               <div class="history-run-actions">
-                <el-button size="small" type="primary" @click.stop="$emit('apply-history-run', run)">填入</el-button>
+                <el-button size="small" type="primary" plain @click.stop="$emit('apply-history-run', run)"
+                  >填入</el-button
+                >
                 <el-button size="small" text @click.stop="$emit('open-path', run.outputPath)">打开文件</el-button>
+                <el-button size="small" text type="danger" @click.stop="$emit('delete-history-run', run)"
+                  >删除</el-button
+                >
               </div>
             </article>
             <div
@@ -65,7 +84,13 @@
           </div>
         </section>
       </div>
-      <WorkspaceEmptyState v-else compact :state="historyRunsLoading ? 'loading' : 'empty'" :title="historyRunsLoading ? '正在加载填写历史' : '还没有生成记录'" description="生成文档后，可在这里查看和复用填写内容。" />
+      <WorkspaceEmptyState
+        v-else
+        compact
+        :state="historyRunsLoading ? 'loading' : 'empty'"
+        :title="historyRunsLoading ? '正在加载填写历史' : '还没有生成记录'"
+        description="生成文档后，可在这里查看和复用填写内容。"
+      />
     </div>
   </section>
 </template>
@@ -79,13 +104,16 @@ const HISTORY_PAGE_SIZE = 20
 
 const props = defineProps({
   historyRunsLoading: { type: Boolean, default: false },
+  historySearch: { type: String, default: '' },
   groupedHistoryRuns: { type: Array, default: () => [] },
   expandedHistoryGroups: { type: Object, default: () => new Set() },
 })
 
 defineEmits([
   'refresh-history',
+  'update:historySearch',
   'apply-history-run',
+  'delete-history-run',
   'open-history-template',
   'open-path',
   'expand-history-group',
@@ -118,7 +146,19 @@ function visibleGroupRuns(group) {
   justify-content: space-between;
   gap: 16px;
   align-items: flex-start;
+  flex-wrap: wrap;
   margin-bottom: 12px;
+}
+
+.history-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.history-search-input {
+  width: min(300px, 60vw);
 }
 
 h3 {

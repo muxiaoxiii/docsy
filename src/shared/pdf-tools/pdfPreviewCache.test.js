@@ -36,7 +36,9 @@ describe('versioned bounded PDF page cache', () => {
   })
   it('preserves explicit refresh when retrying a changed file', async () => {
     const cache = setup()
-    cache.statFile.mockResolvedValueOnce({ size: 100, mtime: new Date(1) }).mockResolvedValue({ size: 101, mtime: new Date(2) })
+    cache.statFile
+      .mockResolvedValueOnce({ size: 100, mtime: new Date(1) })
+      .mockResolvedValue({ size: 101, mtime: new Date(2) })
     await cache.load({ ...args, forceRefresh: true })
     expect(cache.renderPage).toHaveBeenCalledTimes(2)
     expect(cache.renderPage.mock.calls[1][0].forceRefresh).toBe(true)

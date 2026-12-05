@@ -1,6 +1,5 @@
 <template>
   <ToolWorkspaceShell class="settings-view" title="设置" description="管理外部工具、下载方式、工作空间偏好与诊断日志。">
-
     <!-- External Tools Status -->
     <el-card class="settings-section" shadow="never">
       <template #header>
@@ -9,7 +8,7 @@
             <span>外部工具状态（环境检测）</span>
           </div>
           <div class="card-header-actions">
-            <el-button type="primary" size="small" @click="runOnboardingWizard">
+            <el-button v-if="!hasMissingTools" size="small" type="primary" plain @click="runOnboardingWizard">
               <el-icon><Compass /></el-icon>
               启动引导 (一键安装组件)
             </el-button>
@@ -28,13 +27,16 @@
         自动安装时会强制校验）。第三方工具的使用风险由您自行承担。
       </el-alert>
       <p class="section-desc">
-        Windows 支持自动下载安装工具包到 Docsy 托管目录；macOS 推荐使用 Homebrew 安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。如果某个工具出现问题，可以清除托管版本后重新安装。
+        Windows 支持自动下载安装工具包到 Docsy 托管目录；macOS 推荐使用 Homebrew
+        安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。如果某个工具出现问题，可以清除托管版本后重新安装。
       </p>
       <div v-if="managedToolsDir" class="managed-dir">{{ managedToolsDir }}</div>
       <div v-if="hasMissingTools" class="quick-setup-banner">
         <div class="quick-setup-text">
           <span class="quick-setup-title">💡 组件一键安装与环境配置引导</span>
-          <span class="quick-setup-desc">检测到部分关键组件尚未就绪。您可以点击启动引导向导，按向导一键自动安装配置所需组件。</span>
+          <span class="quick-setup-desc"
+            >检测到部分关键组件尚未就绪。您可以点击启动引导向导，按向导一键自动安装配置所需组件。</span
+          >
         </div>
         <el-button type="primary" size="small" @click="runOnboardingWizard">
           <el-icon><Compass /></el-icon>
@@ -61,7 +63,13 @@
           <div class="tool-desc">{{ tool.description }}</div>
           <div v-if="tool.probeState === 'error'" class="install-hint">{{ tool.probeError }}</div>
           <div class="tool-actions action-row">
-            <el-button size="small" :loading="tool.checking" @click="checkTool(tool)">检测此工具</el-button>
+            <el-button
+              size="small"
+              :loading="tool.checking"
+              :disabled="tool.checking || tool.installing || tool.installingLocal || tool.removing"
+              @click="checkTool(tool)"
+              >检测此工具</el-button
+            >
             <el-button
               v-if="tool.status.available && tool.status.managed && tool.autoInstall"
               size="small"
@@ -69,6 +77,7 @@
               text
               class="remove-tool-action"
               :loading="tool.removing"
+              :disabled="tool.installing || tool.installingLocal || tool.removing"
               @click="removeManagedTool(tool)"
             >
               清除此工具
@@ -80,16 +89,18 @@
               v-if="tool.autoInstall"
               size="small"
               type="primary"
-              @click="installTool(tool.name)"
               :loading="tool.installing"
+              :disabled="tool.installing || tool.installingLocal"
+              @click="installTool(tool.name)"
             >
               {{ isMac ? '终端安装 (Homebrew)' : '下载安装到 Docsy' }}
             </el-button>
             <el-button
               v-if="tool.autoInstall"
               size="small"
-              @click="installToolFromPackage(tool.name)"
               :loading="tool.installingLocal"
+              :disabled="tool.installing || tool.installingLocal"
+              @click="installToolFromPackage(tool.name)"
             >
               本地安装
             </el-button>
@@ -131,18 +142,27 @@
       </template>
       <el-form class="compact-options" label-width="132px" size="small">
         <el-form-item>
-          <template #label><span class="form-label-help">LibreOffice 路径<HelpTooltip content="用于 DOC/DOCX 转 PDF；留空时自动检测本机安装路径。" /></span></template>
+          <template #label
+            ><span class="form-label-help"
+              >LibreOffice 路径<HelpTooltip content="用于 DOC/DOCX 转 PDF；留空时自动检测本机安装路径。" /></span
+          ></template>
           <el-input v-model="settings.libreoffice_path" placeholder="留空则自动检测" />
         </el-form-item>
         <el-form-item>
-          <template #label><span class="form-label-help">工具清单地址<HelpTooltip content="用于 qpdf、Poppler、FFmpeg 在线安装。留空使用默认清单，也可填写镜像或内网清单地址。" /></span></template>
+          <template #label
+            ><span class="form-label-help"
+              >工具清单地址<HelpTooltip
+                content="用于 qpdf、Poppler、FFmpeg 在线安装。留空使用默认清单，也可填写镜像或内网清单地址。" /></span
+          ></template>
           <el-input
             v-model="settings.tool_manifest_url"
             placeholder="留空使用默认清单；国内环境可填写 Gitee、对象存储或内网清单地址"
           />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="saveSettings">保存设置</el-button>
+          <el-button type="primary" :loading="savingSettings" :disabled="savingSettings" @click="() => saveSettings()"
+            >保存设置</el-button
+          >
         </el-form-item>
       </el-form>
     </el-card>
@@ -152,13 +172,7 @@
       <template #header>
         <div class="card-header">
           <span>GitHub 镜像与下载加速 (网络优化)</span>
-          <el-button
-            size="small"
-            type="primary"
-            plain
-            :loading="testingProxies"
-            @click="runProxySpeedTest"
-          >
+          <el-button size="small" type="primary" plain :loading="testingProxies" @click="runProxySpeedTest">
             <el-icon><Refresh /></el-icon>
             测试各节点延迟
           </el-button>
@@ -171,7 +185,7 @@
 
       <div class="proxy-selection-row">
         <span class="label">首选下载通道：</span>
-        <el-radio-group v-model="settings.selected_gh_proxy" @change="saveSettings">
+        <el-radio-group v-model="settings.selected_gh_proxy" @change="() => saveSettings()">
           <el-radio-button value="auto">自动选择最快 / 智能回退</el-radio-button>
           <el-radio-button value="direct">直连 GitHub (官方源)</el-radio-button>
         </el-radio-group>
@@ -213,13 +227,7 @@
               设为首选
             </el-button>
             <span v-else-if="isProxySelected(p)" class="selected-badge">✓ 当前首选</span>
-            <el-button
-              v-if="p.isCustom"
-              size="small"
-              text
-              type="danger"
-              @click="removeCustomProxy(p.proxyUrl)"
-            >
+            <el-button v-if="p.isCustom" size="small" text type="danger" @click="removeCustomProxy(p.proxyUrl)">
               删除
             </el-button>
           </div>
@@ -239,9 +247,7 @@
             clearable
             @keyup.enter="addCustomProxy"
           />
-          <el-button type="primary" :disabled="!newCustomProxy.trim()" @click="addCustomProxy">
-            添加镜像
-          </el-button>
+          <el-button type="primary" :disabled="!newCustomProxy.trim()" @click="addCustomProxy"> 添加镜像 </el-button>
         </div>
         <div v-if="settings.custom_gh_proxies?.length" class="custom-proxy-tags">
           <el-tag
@@ -263,10 +269,6 @@
       <template #header>
         <div class="card-header">
           <span>系统与环境诊断信息</span>
-          <el-button size="small" type="primary" plain @click="runOnboardingWizard">
-            <el-icon><Compass /></el-icon>
-            启动引导向导 (一键安装组件)
-          </el-button>
         </div>
       </template>
       <el-descriptions :column="2" border size="small">
@@ -299,11 +301,13 @@ import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
 import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
 import { defaultMenuOrder, getMenuModules } from '../../../core/moduleRegistry.js'
+import { useAppStore } from '../../../stores/app.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Message, Compass, Refresh } from '@element-plus/icons-vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { isMac, installToolViaTerminal, openToolDownloadWithGuide } from '../../../core/terminalInstall.js'
 
+const appStore = useAppStore()
 const settings = ref({
   menu_visibility: {},
   menu_order: [],
@@ -314,6 +318,7 @@ const settings = ref({
 })
 const managedToolsDir = ref('')
 const checkingTools = ref(false)
+const savingSettings = ref(false)
 const composingLogEmail = ref(false)
 const testingProxies = ref(false)
 const proxyResults = ref([])
@@ -440,48 +445,106 @@ function defaultToolStatus() {
 }
 
 async function loadSettings() {
-  const result = await tauriCallSafe('get_app_settings')
-  if (result.ok) {
-    settings.value = { ...settings.value, ...result.data }
+  const data = await appStore.loadSettings({ force: true })
+  if (data) {
+    settings.value = { ...settings.value, ...data }
     settings.value.menu_visibility = settings.value.menu_visibility || {}
     settings.value.menu_order = Array.isArray(settings.value.menu_order) ? settings.value.menu_order : []
     settings.value.libreoffice_path = settings.value.libreoffice_path || ''
     settings.value.tool_manifest_url = settings.value.tool_manifest_url || ''
-    settings.value.custom_gh_proxies = Array.isArray(settings.value.custom_gh_proxies) ? settings.value.custom_gh_proxies : []
+    settings.value.custom_gh_proxies = Array.isArray(settings.value.custom_gh_proxies)
+      ? settings.value.custom_gh_proxies
+      : []
     settings.value.selected_gh_proxy = settings.value.selected_gh_proxy || 'auto'
-  } else {
-    ElMessage.warning('设置加载失败')
   }
 }
 
-async function saveSettings() {
-  // 简单验证
-  const manifestUrl = (settings.value.tool_manifest_url || '').trim()
-  if (manifestUrl && !manifestUrl.startsWith('https://')) {
-    ElMessage.warning('工具清单地址必须使用以 https:// 开头的安全地址')
-    return
-  }
-  const loPath = (settings.value.libreoffice_path || '').trim()
-  if (loPath && !loPath.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(loPath)) {
-    ElMessage.warning('LibreOffice 路径格式不正确，应以 / 或盘符（如 C:\\ 或 C:/）开头')
-    return
-  }
+let settingsSaveQueue = Promise.resolve()
 
-  const payload = {
+function enqueueSettingsSave(task) {
+  const run = settingsSaveQueue.then(task, task)
+  settingsSaveQueue = run.catch(() => {})
+  return run
+}
+
+function isValidManifestUrl(manifestUrl) {
+  return !manifestUrl || manifestUrl.startsWith('https://')
+}
+
+function isValidLibreOfficePath(loPath) {
+  return !loPath || loPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(loPath)
+}
+
+function buildPayload({ preserveInvalidTextInputs = false } = {}) {
+  const manifestUrl = (settings.value.tool_manifest_url || '').trim()
+  const loPath = (settings.value.libreoffice_path || '').trim()
+  return {
+    ...appStore.settings,
     ...settings.value,
+    menu_visibility: { ...(settings.value.menu_visibility || {}) },
     menu_order: normalizedMenuOrder(),
-    libreoffice_path: settings.value.libreoffice_path || null,
-    tool_manifest_url: settings.value.tool_manifest_url || null,
+    libreoffice_path:
+      preserveInvalidTextInputs && !isValidLibreOfficePath(loPath)
+        ? appStore.settings.libreoffice_path || null
+        : loPath || null,
+    tool_manifest_url:
+      preserveInvalidTextInputs && !isValidManifestUrl(manifestUrl)
+        ? appStore.settings.tool_manifest_url || null
+        : manifestUrl || null,
     custom_gh_proxies: settings.value.custom_gh_proxies || [],
     selected_gh_proxy: settings.value.selected_gh_proxy || null,
   }
-  const result = await tauriCallSafe('set_app_settings', { settings: payload })
+}
+
+async function saveSettings(options = {}) {
+  const silent = Boolean(options && typeof options === 'object' && !('target' in options) && options.silent)
+  const manifestUrl = (settings.value.tool_manifest_url || '').trim()
+  if (!isValidManifestUrl(manifestUrl)) {
+    ElMessage.warning('工具清单地址必须使用以 https:// 开头的安全地址')
+    return false
+  }
+  const loPath = (settings.value.libreoffice_path || '').trim()
+  if (!isValidLibreOfficePath(loPath)) {
+    ElMessage.warning('LibreOffice 路径格式不正确，应以 / 或盘符（如 C:\\ 或 C:/）开头')
+    return false
+  }
+
+  savingSettings.value = true
+  try {
+    const payload = buildPayload()
+    const result = await enqueueSettingsSave(() => tauriCallSafe('set_app_settings', { settings: payload }))
+    if (result.ok) {
+      settings.value = {
+        ...settings.value,
+        ...payload,
+        libreoffice_path: payload.libreoffice_path || '',
+        tool_manifest_url: payload.tool_manifest_url || '',
+      }
+      appStore.applySettingsPatch(payload)
+      window.dispatchEvent(new CustomEvent('docsy-settings-updated', { detail: payload }))
+      if (!silent) ElMessage.success('设置已保存')
+      return true
+    } else {
+      ElMessage.error(userFacingError(result.error, '保存设置失败'))
+      return false
+    }
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+async function persistMenuSettings() {
+  const payload = buildPayload({ preserveInvalidTextInputs: true })
+  appStore.applySettingsPatch({
+    menu_visibility: payload.menu_visibility,
+    menu_order: payload.menu_order,
+  })
+  const result = await enqueueSettingsSave(() => tauriCallSafe('set_app_settings', { settings: payload }))
   if (result.ok) {
-    settings.value = { ...settings.value, ...payload }
+    appStore.applySettingsPatch(payload)
     window.dispatchEvent(new CustomEvent('docsy-settings-updated', { detail: payload }))
-    ElMessage.success('设置已保存')
   } else {
-    ElMessage.error(userFacingError(result.error, '保存设置失败'))
+    ElMessage.error(userFacingError(result.error, '保存菜单设置失败'))
   }
 }
 
@@ -502,10 +565,12 @@ function moveMenuItem(index, delta) {
   const next = [...order]
   ;[next[index], next[target]] = [next[target], next[index]]
   settings.value.menu_order = next
+  void persistMenuSettings()
 }
 
 function resetMenuOrder() {
   settings.value.menu_order = defaultMenuOrder()
+  void persistMenuSettings()
 }
 
 function isMenuVisible(id) {
@@ -517,6 +582,7 @@ function setMenuVisible(id, value) {
     ...(settings.value.menu_visibility || {}),
     [id]: Boolean(value),
   }
+  void persistMenuSettings()
 }
 
 async function checkTools() {
@@ -735,13 +801,14 @@ function isProxySelected(p) {
   return false
 }
 
-function selectSpecificProxy(p) {
-  if (p.isDirect) {
-    settings.value.selected_gh_proxy = 'direct'
-  } else {
-    settings.value.selected_gh_proxy = p.proxyUrl
+async function selectSpecificProxy(p) {
+  const prev = settings.value.selected_gh_proxy
+  settings.value.selected_gh_proxy = p.isDirect ? 'direct' : p.proxyUrl
+  const ok = await saveSettings({ silent: true })
+  if (!ok) {
+    settings.value.selected_gh_proxy = prev
+    return
   }
-  saveSettings()
   ElMessage.success(`已将 ${p.name} 设为首选下载通道`)
 }
 
@@ -752,26 +819,35 @@ async function addCustomProxy() {
     ElMessage.warning('出于安全性考虑，自定义代理镜像必须使用以 https:// 开头的地址')
     return
   }
-  const current = Array.isArray(settings.value.custom_gh_proxies) ? [...settings.value.custom_gh_proxies] : []
-  if (current.includes(url)) {
+  const prev = Array.isArray(settings.value.custom_gh_proxies) ? [...settings.value.custom_gh_proxies] : []
+  if (prev.includes(url)) {
     ElMessage.info('该代理地址已存在')
     return
   }
-  current.push(url)
-  settings.value.custom_gh_proxies = current
+  settings.value.custom_gh_proxies = [...prev, url]
+  const ok = await saveSettings({ silent: true })
+  if (!ok) {
+    settings.value.custom_gh_proxies = prev
+    return
+  }
   newCustomProxy.value = ''
-  await saveSettings()
   ElMessage.success('已添加自定义代理镜像')
   runProxySpeedTest()
 }
 
 async function removeCustomProxy(url) {
-  const current = (settings.value.custom_gh_proxies || []).filter((u) => u !== url)
-  settings.value.custom_gh_proxies = current
-  if (settings.value.selected_gh_proxy === url) {
+  const prevProxies = Array.isArray(settings.value.custom_gh_proxies) ? [...settings.value.custom_gh_proxies] : []
+  const prevSelected = settings.value.selected_gh_proxy
+  settings.value.custom_gh_proxies = prevProxies.filter((u) => u !== url)
+  if (prevSelected === url) {
     settings.value.selected_gh_proxy = 'auto'
   }
-  await saveSettings()
+  const ok = await saveSettings({ silent: true })
+  if (!ok) {
+    settings.value.custom_gh_proxies = prevProxies
+    settings.value.selected_gh_proxy = prevSelected
+    return
+  }
   proxyResults.value = proxyResults.value.filter((p) => p.proxyUrl !== url)
   ElMessage.success('已移除自定义代理')
 }
@@ -814,7 +890,7 @@ onUnmounted(() => {
 }
 
 .proxy-selection-row .label {
-  color: var(--docsy-text-regular);
+  color: var(--docsy-text);
   font-weight: 500;
 }
 
@@ -894,7 +970,7 @@ onUnmounted(() => {
 
 .custom-proxy-title {
   font-size: 13px;
-  color: var(--docsy-text-regular);
+  color: var(--docsy-text);
   margin-bottom: 6px;
   font-weight: 500;
 }
@@ -1060,8 +1136,8 @@ onUnmounted(() => {
   gap: 12px;
   padding: 12px 16px;
   margin-bottom: 12px;
-  background: var(--docsy-primary-light, rgba(59, 130, 246, 0.08));
-  border: 1px solid var(--docsy-primary-border, rgba(59, 130, 246, 0.25));
+  background: var(--docsy-primary-soft);
+  border: 1px solid color-mix(in srgb, var(--docsy-primary) 26%, transparent);
   border-radius: var(--docsy-radius);
 }
 
@@ -1146,16 +1222,32 @@ onUnmounted(() => {
     width: auto !important;
   }
 }
-</style>
 
-<style scoped>
-.tool-item { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
-.tool-info { flex-wrap: wrap; min-height: 24px; }
-.tool-actions { gap: 8px; }
-.tool-actions > .install-hint { flex-basis: 100%; }
-.tool-actions + .tool-actions { margin-top: 0; }
-.tool-actions > .remove-tool-action { margin-left: auto; }
+.tool-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.tool-info {
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+.tool-actions {
+  gap: 8px;
+}
+.tool-actions > .install-hint {
+  flex-basis: 100%;
+}
+.tool-actions + .tool-actions {
+  margin-top: 0;
+}
+.tool-actions > .remove-tool-action {
+  margin-left: auto;
+}
 .card-header-actions :deep(.el-button + .el-button),
 .menu-order-actions :deep(.el-button + .el-button),
-.diag-actions :deep(.el-button + .el-button) { margin-left: 0; }
+.diag-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
 </style>

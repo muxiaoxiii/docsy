@@ -9,22 +9,12 @@
     }"
   >
     <!-- Animation Stage -->
-    <div
-      ref="sceneStageRef"
-      class="scene-stage"
-      :class="{ 'is-nodding': nodActive }"
-      @pointerdown="handlePointerDown"
-    >
+    <div ref="sceneStageRef" class="scene-stage" :class="{ 'is-nodding': nodActive }" @pointerdown="handlePointerDown">
       <!-- Ambient Glow Behind Stage -->
       <div class="stage-ambient-glow" />
 
       <!-- Click Ripple Effects -->
-      <div
-        v-for="r in ripples"
-        :key="r.id"
-        class="click-ripple"
-        :style="{ left: `${r.x}px`, top: `${r.y}px` }"
-      >
+      <div v-for="r in ripples" :key="r.id" class="click-ripple" :style="{ left: `${r.x}px`, top: `${r.y}px` }">
         <span class="ripple-wave" />
         <span class="ripple-glyph">{{ r.glyph }}</span>
       </div>
@@ -34,35 +24,51 @@
         <div class="card-header">
           <span class="card-badge badge-md">.md</span>
           <div class="card-dots">
-            <span class="dot red" /><span class="dot yellow" /><span class="dot green" />
+            <span class="dot dot-accent" />
+            <span class="dot dot-warm" />
+            <span class="dot dot-pine" />
           </div>
         </div>
         <div class="card-body">
           <div class="code-line line-h1" />
           <div class="code-line line-text" />
           <div class="code-line line-formula">
-            <span class="math-symbol">∑</span>
+            <svg class="formula-svg" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path
+                d="M 9.5 2.5 H 3 L 6.8 6 L 3 9.5 H 9.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
             <div class="line-sub" />
           </div>
           <div class="code-line line-code" />
-          <div class="code-line line-table">
-            <span class="tbl-cell" /><span class="tbl-cell" />
-          </div>
+          <div class="code-line line-table"><span class="tbl-cell" /><span class="tbl-cell" /></div>
         </div>
         <div class="card-corner-fold" />
       </div>
 
       <!-- Center Transformation Stream / Energy Rings -->
       <div class="transform-portal">
-        <SceneFlow class="portal-svg" :active="converting && motionActive" />
+        <SceneFlow class="portal-svg" :active="converting && motionActive" :ambient="motionActive && !reduced" />
 
-        <!-- Dynamic Floating Glyphs during converting -->
-        <div v-if="converting" class="floating-glyphs">
-          <span class="glyph g1">✨</span>
-          <span class="glyph g2">§</span>
-          <span class="glyph g3">f(x)</span>
-          <span class="glyph g4">✦</span>
-        </div>
+        <!-- Dynamic Vector Sparks during converting -->
+        <svg v-if="converting" class="floating-glyphs-svg" viewBox="0 0 140 40" fill="none" aria-hidden="true">
+          <path
+            class="portal-spark s1"
+            d="M 28 6 L 30 10 L 34 12 L 30 14 L 28 18 L 26 14 L 22 12 L 26 10 Z"
+            fill="var(--docsy-primary)"
+          />
+          <path
+            class="portal-spark s2"
+            d="M 108 6 L 109.8 9.2 L 113 11 L 109.8 12.8 L 108 16 L 106.2 12.8 L 103 11 L 106.2 9.2 Z"
+            fill="var(--docsy-accent)"
+          />
+          <circle class="portal-spark s3" cx="62" cy="34" r="2.2" fill="var(--docsy-accent)" />
+          <circle class="portal-spark s4" cx="84" cy="30" r="1.8" fill="var(--docsy-primary)" />
+        </svg>
       </div>
 
       <!-- Mascot Doclet with Dynamic Motion -->
@@ -71,13 +77,37 @@
       </div>
 
       <!-- Right Floating Converted Document Card -->
-      <div
-        class="doc-card doc-card-office"
-        :class="[`format-${targetFormat}`, { 'card-received': converting }]"
-      >
+      <div class="doc-card doc-card-office" :class="[`format-${targetFormat}`, { 'card-received': converting }]">
         <div class="card-header">
           <span class="card-badge" :class="`badge-${targetFormat}`">.{{ targetFormat }}</span>
-          <span class="format-icon">{{ formatGlyph }}</span>
+          <svg class="format-svg" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <template v-if="targetFormat === 'xlsx'">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.4" />
+              <path d="M 2 6.5 H 14 M 7.5 6.5 V 13.5" stroke="currentColor" stroke-width="1.2" />
+            </template>
+            <template v-else-if="targetFormat === 'pptx'">
+              <rect x="2" y="3" width="12" height="8.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
+              <path d="M 8 11.5 V 14 M 5.5 14 H 10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </template>
+            <template v-else-if="targetFormat === 'html'">
+              <path
+                d="M 5.5 4.5 L 2.2 8 L 5.5 11.5 M 10.5 4.5 L 13.8 8 L 10.5 11.5 M 9 3.5 L 7 12.5"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </template>
+            <template v-else>
+              <rect x="3" y="2" width="10" height="12" rx="1.6" stroke="currentColor" stroke-width="1.4" />
+              <path
+                d="M 5.5 5.8 H 10.5 M 5.5 8.5 H 10.5 M 5.5 11.2 H 8.5"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linecap="round"
+              />
+            </template>
+          </svg>
         </div>
         <div class="card-body">
           <div class="doc-title-bar" />
@@ -138,7 +168,10 @@ const sceneStageRef = ref(null)
 const { active: motionActive, reduced } = useMotionActivity(sceneStageRef)
 const interactionTimers = new Set()
 function later(callback, delay) {
-  const timer = setTimeout(() => { interactionTimers.delete(timer); callback() }, delay)
+  const timer = setTimeout(() => {
+    interactionTimers.delete(timer)
+    callback()
+  }, delay)
   interactionTimers.add(timer)
 }
 onBeforeUnmount(() => interactionTimers.forEach(clearTimeout))
@@ -154,7 +187,7 @@ function handlePointerDown(e) {
   const x = Math.round(e.clientX - rect.left)
   const y = Math.round(e.clientY - rect.top)
   const id = Date.now() + Math.random()
-  const glyphs = ['✨', '✦', '📝', '📊', '🌐']
+  const glyphs = ['✦', '❖', '◈', '∑']
   const randomGlyph = glyphs[Math.floor(Math.random() * glyphs.length)]
   ripples.value.push({ id, x, y, glyph: randomGlyph })
   later(() => {
@@ -171,19 +204,6 @@ const mascotMotion = computed(() => {
   if (nodActive.value) return clickMotion.value
   return 'look'
 })
-
-const formatGlyph = computed(() => {
-  switch (props.targetFormat) {
-    case 'xlsx':
-      return '📊'
-    case 'pptx':
-      return '📽️'
-    case 'html':
-      return '🌐'
-    default:
-      return '📝'
-  }
-})
 </script>
 
 <style scoped>
@@ -198,7 +218,6 @@ const formatGlyph = computed(() => {
   min-height: 260px;
 }
 
-/* ── Stage Layout ── */
 .scene-stage {
   position: relative;
   display: flex;
@@ -212,7 +231,6 @@ const formatGlyph = computed(() => {
   cursor: pointer;
 }
 
-/* ── Click Ripple & Floating Glyphs ── */
 .click-ripple {
   position: absolute;
   pointer-events: none;
@@ -249,15 +267,26 @@ const formatGlyph = computed(() => {
   position: absolute;
   top: -8px;
   left: 0;
-  font-size: 15px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--docsy-accent);
   user-select: none;
   animation: ripple-float-up 0.8s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
 }
 
 @keyframes ripple-float-up {
-  0% { transform: translate(-50%, 0) scale(0.6); opacity: 0; }
-  25% { transform: translate(-50%, -10px) scale(1.2); opacity: 1; }
-  100% { transform: translate(-50%, -32px) scale(0.8); opacity: 0; }
+  0% {
+    transform: translate(-50%, 0) scale(0.6);
+    opacity: 0;
+  }
+  25% {
+    transform: translate(-50%, -10px) scale(1.2);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -32px) scale(0.8);
+    opacity: 0;
+  }
 }
 
 .stage-ambient-glow {
@@ -288,14 +317,14 @@ const formatGlyph = computed(() => {
   );
 }
 
-/* ── Mascot Container ── */
 .scene-mascot {
   position: relative;
   z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
-  transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) rotate(calc(var(--look-x, 0) * 6deg));
+  transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0)
+    rotate(calc(var(--look-x, 0) * 6deg));
   transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.4, 1);
 }
 
@@ -304,59 +333,58 @@ const formatGlyph = computed(() => {
 }
 
 @keyframes doclet-nod {
-  0%, 100% { transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) scale(1); }
-  45% { transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px - 9px), 0) scale(1.08) rotate(calc(var(--look-x, 0) * 8deg)); }
+  0%,
+  100% {
+    transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px), 0) scale(1);
+  }
+  45% {
+    transform: translate3d(calc(var(--look-x, 0) * 8px), calc(var(--look-y, 0) * 5px - 9px), 0) scale(1.08)
+      rotate(calc(var(--look-x, 0) * 8deg));
+  }
 }
 
-.mascot-shadow {
-  width: 72px;
-  height: 10px;
-  margin-top: -6px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.14) 0%, transparent 75%);
-  animation: shadow-breathe 3s ease-in-out infinite;
-}
-
-/* ── Floating Document Cards ── */
 .doc-card {
   position: relative;
   z-index: 1;
-  width: 82px;
-  height: 104px;
+  width: 84px;
+  height: 106px;
   padding: 8px 9px;
-  border-radius: 8px;
+  border-radius: var(--docsy-radius);
   border: 1px solid var(--docsy-border-subtle);
   background: var(--docsy-surface-elevated);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--docsy-shadow-soft);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.4s ease;
+  transition:
+    transform 0.35s var(--ease-out),
+    box-shadow 0.3s ease;
 }
 
 .doc-card-md {
-  transform: translate3d(calc(var(--look-x, 0) * 4px), calc(var(--look-y, 0) * 3px), 0) rotateY(calc(var(--look-x, 0) * 10deg)) rotateX(calc(var(--look-y, 0) * -6deg)) rotate(-5deg);
-  animation: card-float-left 4.2s ease-in-out infinite;
+  animation: card-float-left 4.8s ease-in-out infinite;
   background: linear-gradient(175deg, var(--docsy-surface-elevated) 60%, var(--docsy-surface-muted));
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.4, 1), box-shadow 0.3s ease;
 }
 
 .doc-card-office {
-  transform: translate3d(calc(var(--look-x, 0) * 4px), calc(var(--look-y, 0) * 3px), 0) rotateY(calc(var(--look-x, 0) * 10deg)) rotateX(calc(var(--look-y, 0) * -6deg)) rotate(5deg);
-  animation: card-float-right 4.5s ease-in-out infinite;
+  animation: card-float-right 5.2s ease-in-out infinite;
   background: linear-gradient(175deg, var(--docsy-surface-elevated) 60%, var(--docsy-surface-muted));
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.4, 1), box-shadow 0.3s ease;
 }
 
 .md-convert-scene.is-dragging .doc-card-md {
-  transform: translateY(-8px) rotate(-10deg) scale(1.05);
+  animation: none;
+  transform: translateY(-8px) rotate(-6deg) scale(1.04);
 }
 
 .md-convert-scene.is-dragging .doc-card-office {
-  transform: translateY(-8px) rotate(10deg) scale(1.05);
+  animation: none;
+  transform: translateY(-4px) rotate(5deg) scale(1.04);
 }
 
-/* Corner fold effect */
+.md-convert-scene.is-celebrating .doc-card-office {
+  animation: docsy-result-arrive 460ms cubic-bezier(0.2, 0.9, 0.3, 1.2) 1;
+}
+
 .card-corner-fold {
   position: absolute;
   top: 0;
@@ -366,10 +394,9 @@ const formatGlyph = computed(() => {
   border-style: solid;
   border-width: 0 12px 12px 0;
   border-color: transparent var(--docsy-surface-muted) transparent transparent;
-  box-shadow: -1px 1px 2px rgba(0, 0, 0, 0.05);
+  box-shadow: -1px 1px 2px rgba(48, 41, 32, 0.06);
 }
 
-/* Card Header & Badges */
 .card-header {
   display: flex;
   align-items: center;
@@ -380,45 +407,45 @@ const formatGlyph = computed(() => {
 .card-badge {
   font-size: 9.5px;
   font-weight: 700;
-  font-family: var(--docsy-font-mono, monospace);
+  font-family: var(--docsy-font-mono);
   padding: 1px 4px;
   border-radius: 4px;
   letter-spacing: -0.2px;
 }
 
 .badge-md {
-  background: #3b82f618;
-  color: #2563eb;
-  border: 1px solid #3b82f630;
+  background: var(--docsy-primary-soft);
+  color: var(--docsy-primary);
+  border: 1px solid color-mix(in srgb, var(--docsy-primary) 26%, transparent);
 }
 
 .badge-docx {
-  background: #2563eb18;
-  color: #1d4ed8;
-  border: 1px solid #2563eb30;
+  background: var(--docsy-primary-soft);
+  color: var(--docsy-primary);
+  border: 1px solid color-mix(in srgb, var(--docsy-primary) 28%, transparent);
 }
 
 .badge-xlsx {
-  background: #05966918;
-  color: #047857;
-  border: 1px solid #05966930;
+  background: var(--docsy-success-soft);
+  color: var(--docsy-success);
+  border: 1px solid color-mix(in srgb, var(--docsy-success) 28%, transparent);
 }
 
 .badge-pptx {
-  background: #ea580c18;
-  color: #c2410c;
-  border: 1px solid #ea580c30;
+  background: var(--docsy-accent-soft);
+  color: var(--docsy-accent);
+  border: 1px solid color-mix(in srgb, var(--docsy-accent) 28%, transparent);
 }
 
 .badge-html {
-  background: #7c3aed18;
-  color: #6d28d9;
-  border: 1px solid #7c3aed30;
+  background: var(--docsy-token-purple);
+  color: var(--docsy-token-purple-text);
+  border: 1px solid var(--docsy-token-purple-border);
 }
 
 .card-dots {
   display: flex;
-  gap: 2px;
+  gap: 2.5px;
 }
 
 .card-dots .dot {
@@ -427,15 +454,32 @@ const formatGlyph = computed(() => {
   border-radius: 50%;
 }
 
-.dot.red { background: #ef4444; }
-.dot.yellow { background: #f59e0b; }
-.dot.green { background: #10b981; }
-
-.format-icon {
-  font-size: 11px;
+.dot-accent {
+  background: var(--docsy-accent);
+}
+.dot-warm {
+  background: var(--docsy-warning);
+}
+.dot-pine {
+  background: var(--docsy-primary);
 }
 
-/* Card Body Content Lines */
+.format-svg {
+  width: 13px;
+  height: 13px;
+  color: var(--docsy-primary);
+}
+
+.format-xlsx .format-svg {
+  color: var(--docsy-success);
+}
+.format-pptx .format-svg {
+  color: var(--docsy-accent);
+}
+.format-html .format-svg {
+  color: var(--docsy-token-purple-text);
+}
+
 .card-body {
   display: flex;
   flex-direction: column;
@@ -447,18 +491,26 @@ const formatGlyph = computed(() => {
   height: 3px;
   border-radius: 1.5px;
   background: var(--docsy-border-strong);
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
 .line-h1 {
-  width: 55%;
+  width: 58%;
   height: 4.5px;
   background: var(--docsy-primary);
   opacity: 0.9;
 }
 
-.line-text { width: 85%; }
-.line-code { width: 70%; background: #64748b; }
+.line-text {
+  width: 85%;
+  transform-origin: left center;
+  animation: ink-draw-x 3.4s ease-in-out infinite;
+}
+
+.line-code {
+  width: 70%;
+  background: var(--docsy-text-muted);
+}
 
 .line-formula {
   display: flex;
@@ -468,18 +520,18 @@ const formatGlyph = computed(() => {
   height: auto;
 }
 
-.math-symbol {
-  font-size: 8px;
-  font-weight: 700;
-  color: #8b5cf6;
-  line-height: 1;
+.formula-svg {
+  width: 10px;
+  height: 10px;
+  color: var(--docsy-accent);
+  flex: none;
 }
 
 .line-sub {
   height: 3px;
   width: 60%;
   border-radius: 1.5px;
-  background: #8b5cf680;
+  background: color-mix(in srgb, var(--docsy-accent) 45%, transparent);
 }
 
 .line-table {
@@ -493,22 +545,27 @@ const formatGlyph = computed(() => {
   flex: 1;
   height: 4px;
   border-radius: 1px;
-  background: var(--docsy-border-subtle);
+  background: var(--docsy-surface-muted);
   border: 0.5px solid var(--docsy-border-strong);
 }
 
-/* Office Card Styled Content */
 .doc-title-bar {
   width: 65%;
   height: 5px;
   border-radius: 2px;
-  background: #1e40af;
+  background: var(--docsy-primary);
   margin-bottom: 2px;
 }
 
-.format-xlsx .doc-title-bar { background: #065f46; }
-.format-pptx .doc-title-bar { background: #9a3412; }
-.format-html .doc-title-bar { background: #5b21b6; }
+.format-xlsx .doc-title-bar {
+  background: var(--docsy-success);
+}
+.format-pptx .doc-title-bar {
+  background: var(--docsy-accent);
+}
+.format-html .doc-title-bar {
+  background: var(--docsy-token-purple-text);
+}
 
 .doc-text-row {
   width: 90%;
@@ -516,9 +573,13 @@ const formatGlyph = computed(() => {
   border-radius: 1.5px;
   background: var(--docsy-border-strong);
   opacity: 0.75;
+  transform-origin: left center;
+  animation: ink-draw-x 3.4s ease-in-out infinite 0.5s;
 }
 
-.doc-text-row.short { width: 60%; }
+.doc-text-row.short {
+  width: 60%;
+}
 
 .doc-rich-preview {
   margin-top: 3px;
@@ -542,12 +603,18 @@ const formatGlyph = computed(() => {
   flex: 1;
   height: 3px;
   border-radius: 1px;
-  background: #93c5fd;
+  background: color-mix(in srgb, var(--docsy-primary) 42%, var(--docsy-surface-elevated));
 }
 
-.format-xlsx .tbl-row.th span { background: #6ee7b7; }
-.format-pptx .tbl-row.th span { background: #fdba74; }
-.format-html .tbl-row.th span { background: #c4b5fd; }
+.format-xlsx .tbl-row.th span {
+  background: color-mix(in srgb, var(--docsy-success) 42%, var(--docsy-surface-elevated));
+}
+.format-pptx .tbl-row.th span {
+  background: color-mix(in srgb, var(--docsy-accent) 42%, var(--docsy-surface-elevated));
+}
+.format-html .tbl-row.th span {
+  background: var(--docsy-token-purple-border);
+}
 
 .tbl-row.td span {
   flex: 1;
@@ -556,7 +623,6 @@ const formatGlyph = computed(() => {
   background: var(--docsy-border-subtle);
 }
 
-/* ── Central Particle Stream ── */
 .transform-portal {
   position: absolute;
   top: 50%;
@@ -574,38 +640,38 @@ const formatGlyph = computed(() => {
 .portal-svg {
   width: 100%;
   height: 100%;
-  color: var(--docsy-primary);
-  opacity: 0.35;
-}
-
-.flow-particle {
-  fill: var(--docsy-primary);
+  color: color-mix(in srgb, var(--docsy-primary) 38%, transparent);
 }
 
 .is-converting .portal-svg {
-  opacity: 0.8;
+  color: color-mix(in srgb, var(--docsy-primary) 75%, transparent);
 }
 
-.floating-glyphs {
+.floating-glyphs-svg {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   pointer-events: none;
 }
 
-.glyph {
-  position: absolute;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--docsy-primary);
+.portal-spark {
+  transform-box: fill-box;
+  transform-origin: center;
   animation: glyph-pulse 1.6s ease-in-out infinite alternate;
 }
 
-.g1 { top: -8px; left: 20%; animation-delay: 0s; }
-.g2 { bottom: -6px; left: 45%; animation-delay: 0.4s; color: #8b5cf6; }
-.g3 { top: -10px; right: 25%; animation-delay: 0.8s; font-size: 9px; color: #10b981; }
-.g4 { bottom: -8px; right: 15%; animation-delay: 1.2s; color: #f59e0b; }
+.portal-spark.s2 {
+  animation-delay: 0.4s;
+}
+.portal-spark.s3 {
+  animation-delay: 0.8s;
+}
+.portal-spark.s4 {
+  animation-delay: 1.2s;
+}
 
-/* ── Scene Meta Text & Actions ── */
 .scene-meta {
   display: flex;
   flex-direction: column;
@@ -632,15 +698,8 @@ const formatGlyph = computed(() => {
   font-weight: 600;
   padding: 8px 20px;
   border-radius: var(--docsy-radius);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.select-btn:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px color-mix(in srgb, var(--docsy-primary) 20%, transparent);
-}
-
-/* Converting Indicator */
 .converting-indicator {
   display: flex;
   align-items: center;
@@ -669,40 +728,42 @@ const formatGlyph = computed(() => {
   margin: 0;
 }
 
-/* ── Keyframes ── */
 @keyframes card-float-left {
-  0%, 100% {
-    transform: translateY(0) rotate(-5deg);
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
   }
   50% {
-    transform: translateY(-7px) rotate(-3deg);
+    transform: translateY(-5px) rotate(-2deg);
   }
 }
 
 @keyframes card-float-right {
-  0%, 100% {
-    transform: translateY(0) rotate(5deg);
+  0%,
+  100% {
+    transform: translateY(0) rotate(4deg);
   }
   50% {
-    transform: translateY(-9px) rotate(7deg);
+    transform: translateY(-6px) rotate(6deg);
   }
 }
 
-@keyframes shadow-breathe {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.8;
+@keyframes ink-draw-x {
+  0%,
+  100% {
+    transform: scaleX(0.92);
+    opacity: 0.65;
   }
   50% {
-    transform: scale(0.9);
-    opacity: 0.5;
+    transform: scaleX(1);
+    opacity: 0.9;
   }
 }
 
 @keyframes glyph-pulse {
   0% {
     transform: translateY(0) scale(0.85);
-    opacity: 0.3;
+    opacity: 0.35;
   }
   100% {
     transform: translateY(-6px) scale(1.15);
@@ -724,14 +785,26 @@ const formatGlyph = computed(() => {
     box-shadow: 0 0 0 0 transparent;
   }
 }
-</style>
 
-<style scoped>
-.doc-card-md, .doc-card-office { animation-iteration-count: 1; }
-.md-convert-scene:not(.is-converting) :is(.stream-flow-line, .flow-track) { animation: none; }
-.md-convert-scene.is-dragging .doc-card-md { animation: none; transform: translateY(-8px) rotate(-6deg) scale(1.04); }
-.md-convert-scene.is-dragging .doc-card-office { animation: none; transform: translateY(-4px) rotate(5deg); }
-.md-convert-scene.is-celebrating .doc-card-office { animation: docsy-result-arrive 460ms cubic-bezier(.2,.9,.3,1.2) 1; }
-@keyframes docsy-result-arrive { from { opacity: .4; translate: -8px 4px; scale: .94; } to { opacity: 1; translate: 0 0; scale: 1; } }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@keyframes docsy-result-arrive {
+  from {
+    opacity: 0.4;
+    translate: -8px 4px;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
 </style>

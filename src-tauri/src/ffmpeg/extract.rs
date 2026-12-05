@@ -391,7 +391,7 @@ fn list_output_frames_path(dir: &Path) -> Result<Vec<String>> {
             .and_then(|v| v.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if matches!(ext.as_str(), "jpg" | "jpeg" | "png") {
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "bmp") {
             frames.push(path.display().to_string());
         }
     }
@@ -537,5 +537,24 @@ mod tests {
         assert!(err.to_string().contains("开始时间格式无效"));
         let err = time_range_args(&serde_json::json!({ "endTime": "01:99" })).unwrap_err();
         assert!(err.to_string().contains("结束时间格式无效"));
+    }
+
+    #[test]
+    fn lists_supported_image_frames_in_sorted_order() {
+        let dir = crate::util::fs::temp_named_path("docsy-list-frames", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["c.bmp", "a.jpg", "ignore.txt", "b.webp"] {
+            std::fs::write(dir.join(name), b"stub").unwrap();
+        }
+        let listed = list_output_frames(dir.to_str().unwrap()).unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                dir.join("a.jpg").display().to_string(),
+                dir.join("b.webp").display().to_string(),
+                dir.join("c.bmp").display().to_string(),
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

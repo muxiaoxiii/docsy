@@ -34,12 +34,12 @@
     </div>
 
     <!-- Right: Buttons -->
-    <div class="fn-btn-col">
-      <span class="fn-btn fn-btn-template" @click="addPreset('preset', '模板名')">模板名</span>
+    <div ref="btnColRef" class="fn-btn-col">
+      <button type="button" class="fn-btn fn-btn-template" @click="addPreset('preset', '模板名')">模板名</button>
 
       <div class="fn-btn-group">
         <span class="fn-btn fn-btn-date fn-btn-split" @click="addPreset('preset', '日期')">
-          <span class="fn-btn-main">📅</span>
+          <span class="fn-btn-main">日期</span>
           <span class="fn-btn-arrow" @click.stop.prevent="toggleDatePopover">▾</span>
         </span>
         <div v-if="datePopover" class="fn-popover">
@@ -51,7 +51,7 @@
 
       <div class="fn-btn-group">
         <span class="fn-btn fn-btn-seq fn-btn-split" @click="addPreset('preset', '序号')">
-          <span class="fn-btn-main">🔢</span>
+          <span class="fn-btn-main">序号</span>
           <span class="fn-btn-arrow" @click.stop.prevent="toggleSeqPopover">▾</span>
         </span>
         <div v-if="seqPopover" class="fn-popover">
@@ -62,14 +62,20 @@
         </div>
       </div>
 
-      <span class="fn-btn fn-btn-lit" @click="addPreset('literal', '-')">-</span>
-      <span class="fn-btn fn-btn-lit" @click="addPreset('literal', '_')">_</span>
-      <span class="fn-btn fn-btn-lit" @click="addPreset('literal', '丨')">丨</span>
+      <button type="button" class="fn-btn fn-btn-lit" @click="addPreset('literal', '-')">-</button>
+      <button type="button" class="fn-btn fn-btn-lit" @click="addPreset('literal', '_')">_</button>
+      <button type="button" class="fn-btn fn-btn-lit" @click="addPreset('literal', '丨')">丨</button>
 
-      <el-dropdown trigger="click" @command="addField" :teleported="false">
-        <span class="fn-btn fn-btn-field" style="min-width: 56px; justify-content: space-between">
+      <el-dropdown trigger="click" :disabled="!availableFields.length" @command="addField" :teleported="false">
+        <button
+          type="button"
+          class="fn-btn fn-btn-field"
+          :class="{ 'is-disabled': !availableFields.length }"
+          :disabled="!availableFields.length"
+          style="min-width: 56px; justify-content: space-between"
+        >
           <span>字段</span><span style="font-size: 9px">▾</span>
-        </span>
+        </button>
         <template #dropdown>
           <el-dropdown-menu class="fn-field-menu">
             <el-dropdown-item v-for="f in availableFields" :key="f.name" :command="f.name">
@@ -83,7 +89,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { toChineseNumber } from '../../core/numberFormat.js'
 
 const props = defineProps({
@@ -96,10 +102,37 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 const inputRef = ref(null)
+const btnColRef = ref(null)
 const showAc = ref(false)
 const inputFocused = ref(false)
 const seqPopover = ref(false)
 const datePopover = ref(false)
+
+function closePopovers() {
+  seqPopover.value = false
+  datePopover.value = false
+}
+
+function handleOutsidePointerDown(event) {
+  if (!btnColRef.value || !btnColRef.value.contains(event.target)) {
+    closePopovers()
+  }
+}
+
+watch(
+  () => datePopover.value || seqPopover.value,
+  (open) => {
+    if (typeof document === 'undefined') return
+    document.removeEventListener('pointerdown', handleOutsidePointerDown)
+    if (open) document.addEventListener('pointerdown', handleOutsidePointerDown)
+  },
+)
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', handleOutsidePointerDown)
+  }
+})
 
 function blockClass(token) {
   if (token.type === 'field') return 'fn-block-field'
@@ -255,7 +288,8 @@ function todayShort() {
 <style scoped>
 .fn-layout {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 6px 8px;
   min-height: 30px;
@@ -423,6 +457,11 @@ function todayShort() {
   background: var(--docsy-primary-soft);
   color: var(--docsy-primary-hover);
   border-color: var(--docsy-border-subtle);
+}
+.fn-btn-field.is-disabled,
+.fn-btn-field:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .fn-btn-lit {
   background: var(--docsy-surface-muted);

@@ -152,7 +152,7 @@
     </div>
     <el-empty v-else description="没有例外，全部页面按各主规则处理" :image-size="54" />
 
-    <template #footer><el-button @click="visibleModel = false">完成</el-button></template>
+    <template #footer><el-button type="primary" @click="visibleModel = false">完成</el-button></template>
   </el-dialog>
 </template>
 
@@ -353,7 +353,8 @@ watch(localFooterGroups, (value) => emit('update:footerGroups', normalizeGroups(
   margin-bottom: 12px;
   padding: 12px;
   border: 1px solid var(--docsy-border-subtle);
-  background: var(--docsy-surface-soft);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
 }
 .base-scope .rule-item {
   min-width: 160px;

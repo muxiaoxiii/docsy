@@ -22,13 +22,24 @@
         <span>连续性风险</span>
       </div>
       <div class="summary-actions">
-        <el-button :disabled="!canUndo" @click="emit('undo')">撤销</el-button>
+        <el-button :disabled="analyzing || !canUndo" @click="emit('undo')">撤销</el-button>
+        <el-button :disabled="analyzing || !canRedo" @click="emit('redo')">重做</el-button>
         <el-button :loading="analyzing" @click="emit('run-analysis')">重新分析</el-button>
-        <el-button :disabled="!suggestionCount" @click="emit('accept-suggestions')">
+        <el-button :disabled="analyzing || !suggestionCount" @click="emit('accept-suggestions')">
           接受 {{ suggestionCount }} 项建议
         </el-button>
-        <el-button type="success" :disabled="!counts.keep" @click="emit('send-to-layout')">
-          发送 {{ counts.keep }} 张到图片排版
+        <el-button v-if="manualDecisionCount" :disabled="analyzing" @click="emit('reset-decisions')">
+          重置人工决定 ({{ manualDecisionCount }})
+        </el-button>
+        <FileContinueMenu
+          v-if="keptPaths.length"
+          :paths="keptPaths"
+          source="视频抽帧"
+          exclude="image-layout"
+          :disabled="analyzing"
+        />
+        <el-button type="primary" :disabled="!keptPaths.length || analyzing" @click="emit('send-to-layout')">
+          发送 {{ keptPaths.length }} 张到图片排版
         </el-button>
       </div>
     </header>
@@ -80,7 +91,7 @@
                 {{ previewErrors[entry.item.path] ? '预览加载失败' : '正在载入预览' }}
               </span>
               <button
-                v-if="filter === 'all'"
+                v-if="filter === 'all' && !analyzing"
                 type="button"
                 class="frame-drag-handle"
                 title="拖动调整顺序"
@@ -94,6 +105,7 @@
               <button
                 type="button"
                 class="frame-decision-button"
+                :disabled="analyzing"
                 :title="effectiveDecision(entry.item) === 'exclude' ? '恢复到保留列表' : '从结果中排除'"
                 @click.stop="toggleDecision(entry.originalIndex)"
               >
@@ -183,18 +195,20 @@
         </dl>
         <div class="inspector-actions">
           <el-button
-            :type="effectiveDecision(selectedItem) === 'keep' ? 'success' : 'default'"
+            :type="effectiveDecision(selectedItem) === 'keep' ? 'primary' : 'default'"
+            :disabled="analyzing"
             @click="setDecision(selectedIndex, 'keep')"
           >
             保留
           </el-button>
           <el-button
             :type="effectiveDecision(selectedItem) === 'exclude' ? 'danger' : 'default'"
+            :disabled="analyzing"
             @click="setDecision(selectedIndex, 'exclude')"
           >
             排除
           </el-button>
-          <el-button @click="setDecision(selectedIndex, null)">跟随建议</el-button>
+          <el-button :disabled="analyzing" @click="setDecision(selectedIndex, null)">跟随建议</el-button>
         </div>
         <p class="inspector-tip">删除键排除，方向键切换，双击查看大图。所有操作只影响本次结果，不删除原文件。</p>
       </aside>
@@ -218,13 +232,15 @@
         <div class="large-preview-actions">
           <span>{{ statusLabel(largePreviewItem) }}</span>
           <el-button
-            :type="effectiveDecision(largePreviewItem) === 'keep' ? 'success' : 'default'"
+            :type="effectiveDecision(largePreviewItem) === 'keep' ? 'primary' : 'default'"
+            :disabled="analyzing"
             @click="setLargePreviewDecision('keep')"
           >
             保留
           </el-button>
           <el-button
             :type="effectiveDecision(largePreviewItem) === 'exclude' ? 'danger' : 'default'"
+            :disabled="analyzing"
             @click="setLargePreviewDecision('exclude')"
           >
             排除
@@ -236,12 +252,13 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { Delete, Rank, RefreshLeft } from '@element-plus/icons-vue'
 import { tauriCallQuiet } from '../../../core/tauriBridge.js'
 import { fileName } from '../../../core/filePath.js'
 import { usePointerReorder } from '../../../core/composables/usePointerReorder.js'
 import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
+import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import WorkspaceEmptyState from '../../../shared/components/WorkspaceEmptyState.vue'
 import {
   pageRangeForSize,
@@ -255,9 +272,19 @@ const props = defineProps({
   analyzed: { type: Boolean, default: false },
   analysisProgress: { type: String, default: '' },
   canUndo: { type: Boolean, default: false },
+  canRedo: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['update-decision', 'reorder', 'undo', 'run-analysis', 'accept-suggestions', 'send-to-layout'])
+const emit = defineEmits([
+  'update-decision',
+  'reorder',
+  'undo',
+  'redo',
+  'run-analysis',
+  'accept-suggestions',
+  'reset-decisions',
+  'send-to-layout',
+])
 const filter = ref('all')
 const thumbWidth = ref(240)
 const pageFraction = ref(0.25)
@@ -303,8 +330,14 @@ const counts = computed(() => {
   }
   return value
 })
+const keptPaths = computed(() =>
+  props.items.filter((item) => effectiveDecision(item) !== 'exclude').map((item) => item.path),
+)
 const suggestionCount = computed(
   () => props.items.filter((item) => !item.user_decision && item.engine_decision === 'exclude').length,
+)
+const manualDecisionCount = computed(
+  () => props.items.filter((item) => item.user_decision === 'keep' || item.user_decision === 'exclude').length,
 )
 const filteredEntries = computed(() =>
   props.items
@@ -350,6 +383,7 @@ function effectiveDecision(item) {
 }
 
 function setDecision(index, decision) {
+  if (props.analyzing) return
   emit('update-decision', { index, decision })
   if (index === selectedIndex.value && index < props.items.length - 1) {
     selectedIndex.value = index + 1
@@ -357,6 +391,7 @@ function setDecision(index, decision) {
 }
 
 function toggleDecision(index) {
+  if (props.analyzing) return
   const item = props.items[index]
   setDecision(index, effectiveDecision(item) === 'exclude' ? 'keep' : 'exclude')
 }
@@ -502,7 +537,7 @@ function moveLargePreview(delta) {
 }
 
 function setLargePreviewDecision(decision) {
-  if (!largePreviewItem.value) return
+  if (props.analyzing || !largePreviewItem.value) return
   selectedIndex.value = largePreviewIndex.value
   emit('update-decision', { index: largePreviewIndex.value, decision })
 }
@@ -511,16 +546,36 @@ function handleKeydown(event) {
   const target = event.target
   if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName)) return
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
-    emit('undo')
+    if (!props.analyzing) emit(event.shiftKey ? 'redo' : 'undo')
+    event.preventDefault()
+  } else if (event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'y') {
+    if (!props.analyzing) emit('redo')
     event.preventDefault()
   } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     const delta = event.key === 'ArrowLeft' ? -1 : 1
-    selectedIndex.value = Math.min(props.items.length - 1, Math.max(0, selectedIndex.value + delta))
+    if (largePreviewVisible.value) {
+      moveLargePreview(delta)
+    } else {
+      selectedIndex.value = Math.min(props.items.length - 1, Math.max(0, selectedIndex.value + delta))
+    }
     event.preventDefault()
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedItem.value) {
     setDecision(selectedIndex.value, 'exclude')
     event.preventDefault()
   }
+}
+
+let keydownActive = false
+function bindKeydown() {
+  if (keydownActive || typeof window === 'undefined') return
+  window.addEventListener('keydown', handleKeydown)
+  keydownActive = true
+}
+
+function unbindKeydown() {
+  if (!keydownActive || typeof window === 'undefined') return
+  window.removeEventListener('keydown', handleKeydown)
+  keydownActive = false
 }
 
 watch([pagedItems, selectedIndex, comparisonIndex], () => void loadSources(pagedItems.value), { immediate: true })
@@ -538,11 +593,17 @@ watch(
 )
 
 onMounted(() => {
-  window.addEventListener('keydown', handleKeydown)
+  bindKeydown()
   void preference.start()
 })
+onActivated(() => {
+  bindKeydown()
+})
+onDeactivated(() => {
+  unbindKeydown()
+})
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeydown)
+  unbindKeydown()
   void preference.stop()
 })
 </script>
@@ -599,9 +660,15 @@ onBeforeUnmount(() => {
   min-width: 0;
   padding: 10px 14px;
   flex: 1;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  gap: 8px;
   background: var(--docsy-surface-elevated);
+}
+
+.summary-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .analysis-status {
@@ -763,8 +830,9 @@ onBeforeUnmount(() => {
   cursor: grab;
 }
 
-.frame-decision-button {
-  right: 8px;
+.frame-decision-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .frame-status {
@@ -984,7 +1052,13 @@ onBeforeUnmount(() => {
 }
 
 .inspector-actions {
+  flex-wrap: wrap;
   justify-content: flex-start;
+}
+
+.inspector-actions :deep(.el-button + .el-button),
+.large-preview-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .inspector-tip {
@@ -1021,6 +1095,7 @@ onBeforeUnmount(() => {
 
 .large-preview-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;

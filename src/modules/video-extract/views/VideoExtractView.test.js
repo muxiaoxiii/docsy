@@ -1,20 +1,58 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('vue', async original => ({ ...(await original()), onMounted: vi.fn(), onBeforeUnmount: vi.fn(), onDeactivated: vi.fn(), onActivated: vi.fn(), useSSRContext: () => ({ modules: new Set() }) }))
+const lifecycleHooks = { deactivated: [] }
+vi.mock('vue', async (original) => ({
+  ...(await original()),
+  onMounted: vi.fn(),
+  onBeforeUnmount: vi.fn(),
+  onDeactivated: vi.fn((cb) => {
+    lifecycleHooks.deactivated.push(cb)
+  }),
+  onActivated: vi.fn(),
+  useSSRContext: () => ({ modules: new Set() }),
+}))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
 vi.mock('../../../core/composables/useWindowFileDrop.js', () => ({ useWindowFileDrop: vi.fn() }))
-vi.mock('../../../core/composables/useWorkspacePreferences.js', () => ({ useWorkspacePreferences: () => ({ start: vi.fn(), stop: vi.fn() }) }))
-vi.mock('../../../stores/workspace.js', () => ({ useWorkspaceStore: () => ({ clearFrameSelectionDraft: vi.fn(), setFrameSelectionDraft: vi.fn() }) }))
-vi.mock('../../../core/tauriBridge.js', () => ({ tauriCallSafe: vi.fn(), tauriCallQuiet: vi.fn(), userFacingError: String }))
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
-import { tauriCallSafe } from '../../../core/tauriBridge.js'
+vi.mock('../../../core/composables/useWorkspacePreferences.js', () => ({
+  useWorkspacePreferences: () => ({ start: vi.fn(), stop: vi.fn() }),
+}))
+vi.mock('../../../stores/workspace.js', () => ({
+  useWorkspaceStore: () => ({ clearFrameSelectionDraft: vi.fn(), setFrameSelectionDraft: vi.fn() }),
+}))
+vi.mock('../../../core/tauriBridge.js', () => ({
+  tauriCallSafe: vi.fn(),
+  tauriCallQuiet: vi.fn(),
+  openPath: vi.fn(),
+  userFacingError: String,
+}))
+vi.mock('element-plus', () => ({
+  ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  ElMessageBox: { confirm: vi.fn() },
+}))
+import { tauriCallQuiet, tauriCallSafe } from '../../../core/tauriBridge.js'
 import { ElMessageBox } from 'element-plus'
 import View from './VideoExtractView.vue'
 
-const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
+const deferred = () => {
+  let resolve
+  const promise = new Promise((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+const flush = async () => {
+  for (let i = 0; i < 8; i++) await Promise.resolve()
+}
 describe('视频历史恢复时序', () => {
-  beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers(); vi.stubGlobal('window', globalThis) })
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+  beforeEach(() => {
+    vi.clearAllMocks()
+    lifecycleHooks.deactivated.length = 0
+    vi.useFakeTimers()
+    vi.stubGlobal('window', globalThis)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
   it('clears extracted image rows and their draft while preserving video input and settings', async () => {
     tauriCallSafe.mockResolvedValue({ ok: true, data: { found: false } })
     const state = View.setup({}, { expose: vi.fn() })
@@ -36,8 +74,15 @@ describe('视频历史恢复时序', () => {
     expect(state.videoPath.value).toBe('/video.mp4')
   })
   it('rechecking detects newly installed drawtext instead of keeping stale status', async () => {
-    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { available: true, has_drawtext: false, path: '/opt/homebrew/bin/ffmpeg' } })
-      .mockResolvedValueOnce({ ok: true, data: { available: true, has_drawtext: true, path: '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg' } })
+    tauriCallSafe
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { available: true, has_drawtext: false, path: '/opt/homebrew/bin/ffmpeg' },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { available: true, has_drawtext: true, path: '/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg' },
+      })
     const state = View.setup({}, { expose: vi.fn() })
     await state.checkFfmpeg()
     expect(state.ffmpegStatus.has_drawtext).toBe(false)
@@ -48,7 +93,16 @@ describe('视频历史恢复时序', () => {
   it('分析超过 650ms 仍先恢复人工决定，之后才允许保存', async () => {
     const analysis = deferred()
     tauriCallSafe.mockImplementation((cmd) => {
-      if (cmd === 'find_media_workspace_session') return Promise.resolve({ ok: true, data: { found: true, match_kind: 'exact', session_id: 'saved', items: [{ path: '/A/1.png', user_decision: 'exclude', match_status: 'matched' }] } })
+      if (cmd === 'find_media_workspace_session')
+        return Promise.resolve({
+          ok: true,
+          data: {
+            found: true,
+            match_kind: 'exact',
+            session_id: 'saved',
+            items: [{ path: '/A/1.png', user_decision: 'exclude', match_status: 'matched' }],
+          },
+        })
       if (cmd === 'analyze_frame_selection') return analysis.promise
       if (cmd === 'save_media_workspace_session') return Promise.resolve({ ok: true, data: { id: 'saved' } })
     })
@@ -68,15 +122,99 @@ describe('视频历史恢复时序', () => {
   })
   it('切换来源后旧保存响应不能回填新会话 ID', async () => {
     const save = deferred()
-    tauriCallSafe.mockImplementation(cmd => cmd === 'save_media_workspace_session' ? save.promise : Promise.resolve({ ok: true, data: { found: false } }))
+    tauriCallSafe.mockImplementation((cmd) =>
+      cmd === 'save_media_workspace_session' ? save.promise : Promise.resolve({ ok: true, data: { found: false } }),
+    )
     const state = View.setup({}, { expose: vi.fn() })
     state.analysisSettings.autoAnalyze = false
     await state.initializeResultImages(['/A/1.png'], '/A')
     const old = state.saveMediaSession()
     const next = state.initializeResultImages(['/B/1.png'], '/B')
     save.resolve({ ok: true, data: { id: 'old-A' } })
-    await old; await next
+    await old
+    await next
     expect(state.sourceDirectory.value).toBe('/B')
     expect(state.mediaSessionId.value).toBeNull()
+  })
+
+  it('切离页面不中止正在进行的抽帧，显式点击取消才发送取消指令', () => {
+    const state = View.setup({}, { expose: vi.fn() })
+    state.extracting.value = true
+    for (const cb of lifecycleHooks.deactivated) cb()
+    expect(tauriCallQuiet).not.toHaveBeenCalledWith('cancel_operation', expect.anything())
+    state.cancelExtraction()
+    expect(tauriCallQuiet).toHaveBeenCalledWith('cancel_operation', { operationId: 'extract_frames:video-view' })
+  })
+
+  it('支持拖入已有图片文件夹或图片文件', async () => {
+    tauriCallSafe.mockResolvedValue({ ok: true, data: { found: false } })
+    tauriCallQuiet.mockResolvedValueOnce({ ok: true, data: ['/frames/01.jpg', '/frames/02.webp'] })
+    const state = View.setup({}, { expose: vi.fn() })
+    state.analysisSettings.autoAnalyze = false
+
+    await state.handleDroppedPaths(['/frames'])
+    expect(tauriCallQuiet).toHaveBeenCalledWith('list_output_frames', { dir: '/frames' })
+    expect(state.sourceDirectory.value).toBe('/frames')
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/frames/01.jpg', '/frames/02.webp'])
+
+    await state.handleDroppedPaths(['/loose/a.bmp', '/loose/b.png'])
+    expect(state.sourceDirectory.value).toBe('/loose')
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/loose/a.bmp', '/loose/b.png'])
+  })
+
+  it('支持撤销与重做（决定与排序）且撤销栈上限为 100', async () => {
+    tauriCallSafe.mockResolvedValue({ ok: true, data: { found: false } })
+    const state = View.setup({}, { expose: vi.fn() })
+    state.analysisSettings.autoAnalyze = false
+    await state.initializeResultImages(['/frames/1.jpg', '/frames/2.jpg'], '/frames')
+
+    state.updateFrameDecision({ index: 0, decision: 'exclude' })
+    expect(state.resultImages.value[0].user_decision).toBe('exclude')
+    state.reorderResultImages({ from: 0, to: 1 })
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/frames/2.jpg', '/frames/1.jpg'])
+
+    state.undoLastAction()
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/frames/1.jpg', '/frames/2.jpg'])
+    state.undoLastAction()
+    expect(state.resultImages.value[0].user_decision).toBeNull()
+
+    state.redoLastAction()
+    expect(state.resultImages.value[0].user_decision).toBe('exclude')
+    state.redoLastAction()
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/frames/2.jpg', '/frames/1.jpg'])
+
+    for (let i = 0; i < 120; i += 1) {
+      state.updateFrameDecision({ index: 0, decision: i % 2 === 0 ? 'keep' : 'exclude' })
+    }
+    expect(state.decisionHistory.value).toHaveLength(100)
+  })
+
+  it('校验抽帧时间格式、估算抽帧数量并支持重置人工决定', async () => {
+    tauriCallSafe.mockResolvedValue({ ok: true, data: { found: false } })
+    const state = View.setup({}, { expose: vi.fn() })
+    state.videoInfo.value = { duration: 120 }
+    state.fillVideoEndTime()
+    expect(state.settings.endTime).toBe('00:02:00')
+    state.settings.startTime = '00:01:00'
+    state.settings.mode = 'fps'
+    state.settings.fps = 2
+    expect(state.extractionEstimate.value).toEqual({ valid: true, error: '', estimatedFrames: 120 })
+
+    state.settings.startTime = 'bad-time'
+    expect(state.extractionEstimate.value.valid).toBe(false)
+    state.videoPath.value = '/clip.mp4'
+    await state.extractFrames()
+    expect(tauriCallSafe).not.toHaveBeenCalledWith('extract_frames', expect.anything())
+
+    state.settings.startTime = ''
+    state.analysisSettings.autoAnalyze = false
+    await state.initializeResultImages(['/frames/1.jpg', '/frames/2.jpg'], '/frames')
+    state.updateFrameDecision({ index: 0, decision: 'exclude' })
+    state.updateFrameDecision({ index: 1, decision: 'keep' })
+    expect(state.resultImages.value.map((i) => i.user_decision)).toEqual(['exclude', 'keep'])
+    state.resetUserDecisions()
+    expect(state.resultImages.value.map((i) => i.user_decision)).toEqual([null, null])
+    state.undoLastAction()
+    expect(state.resultImages.value.map((i) => i.user_decision)).toEqual(['exclude', 'keep'])
   })
 })

@@ -5,7 +5,7 @@ describe('Doclet 随机点击动作', () => {
     for (const previous of DOCLET_CLICK_MOTIONS) {
       const selected = new Set()
       for (let i = 0; i < DOCLET_CLICK_MOTIONS.length - 1; i++) {
-        const next = randomDocletMotion(previous, () => (i + .5) / (DOCLET_CLICK_MOTIONS.length - 1))
+        const next = randomDocletMotion(previous, () => (i + 0.5) / (DOCLET_CLICK_MOTIONS.length - 1))
         expect(next).not.toBe(previous)
         selected.add(next)
       }

@@ -53,11 +53,16 @@ describe('PDF preview coordinate helpers', () => {
     expect(footerAdjusted.top).toBe(`${100 - mmToPercent(25, 800)}%`)
 
     // 验证双面打印对开镜像：偶数页（第 2 页）居右自动反转为居左
-    const footerEven = textOverlayStyle('footer', pageInfo, {
-      align: 'right',
-      marginMm: 10,
-      duplexMode: 'long-edge',
-    }, 2)
+    const footerEven = textOverlayStyle(
+      'footer',
+      pageInfo,
+      {
+        align: 'right',
+        marginMm: 10,
+        duplexMode: 'long-edge',
+      },
+      2,
+    )
     expect(footerEven.left).toBe(`${mmToPercent(10, 600)}%`)
     expect(footerEven.right).toBeUndefined()
   })

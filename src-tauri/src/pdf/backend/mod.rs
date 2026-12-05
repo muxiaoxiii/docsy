@@ -1,3 +1,4 @@
+#[cfg(test)]
 pub mod extract_poc;
 pub mod flatten;
 pub mod marks;

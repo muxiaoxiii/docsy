@@ -6,10 +6,33 @@
         <h1>让文档处理，<br />安静地完成。</h1>
         <p class="subtitle">在本地整理证据、转换文档、排版图片和生成文书。文件不离开设备，常用工具始终触手可及。</p>
       </div>
-      <div class="hero-art">
+      <div ref="heroArtRef" class="hero-art" :class="{ 'is-motion-paused': !heroMotionActive }">
+        <svg class="hero-orbit-svg" viewBox="0 0 280 280" fill="none" aria-hidden="true">
+          <circle
+            cx="140"
+            cy="140"
+            r="116"
+            stroke="color-mix(in srgb, var(--docsy-primary) 22%, transparent)"
+            stroke-width="1"
+          />
+          <circle
+            class="orbit-dash-ring"
+            cx="140"
+            cy="140"
+            r="134"
+            stroke="color-mix(in srgb, var(--docsy-primary) 24%, transparent)"
+            stroke-width="1.2"
+            stroke-dasharray="5 7"
+          />
+          <g class="orbit-satellite">
+            <circle cx="140" cy="6" r="3.5" fill="var(--docsy-accent)" />
+          </g>
+        </svg>
         <button class="doclet-stage" type="button" aria-label="和 Doclet 打个招呼" @click="greetDoclet">
           <DocletSprite :size="208" :motion="petMotion" :gaze-tracking="!greetingVisible" />
-          <span class="doclet-greeting" :class="{ 'is-visible': greetingVisible }" aria-live="polite">{{ greetingVisible ? petGreeting : '' }}</span>
+          <span class="doclet-greeting" :class="{ 'is-visible': greetingVisible }" aria-live="polite">{{
+            greetingVisible ? petGreeting : ''
+          }}</span>
         </button>
       </div>
     </div>
@@ -36,7 +59,22 @@
           </span>
           <span class="card-copy">
             <strong>{{ card.title }}</strong>
-            <span class="card-arrow">→</span>
+            <svg class="card-arrow" viewBox="0 0 20 14" fill="none" aria-hidden="true">
+              <path
+                class="arrow-shaft"
+                d="M 2 7 H 16"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+              <path
+                d="M 11.5 2.5 L 16.5 7 L 11.5 11.5"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
           </span>
           <span class="card-description">{{ card.description }}</span>
         </button>
@@ -52,7 +90,8 @@ import DocletSprite from '../../shared/components/DocletSprite.vue'
 import { docletMotionDuration } from '../../shared/docletVideoAssets.js'
 import { randomDocletMotion } from '../../shared/docletInteractions.js'
 import { getHomeCards } from '../../core/moduleRegistry.js'
-import { tauriCallSafe } from '../../core/tauriBridge.js'
+import { useAppStore } from '../../stores/app.js'
+import { useMotionActivity } from '../../shared/composables/useMotionActivity.js'
 import evidenceIconUrl from '../../assets/icons/evidence.svg?url'
 import documentsIconUrl from '../../assets/icons/documents.svg?url'
 import markdownWordIconUrl from '../../assets/icons/markdown-word.svg?url'
@@ -61,6 +100,8 @@ import videoFramesIconUrl from '../../assets/icons/video-frames.svg?url'
 import templateIconUrl from '../../assets/icons/template.svg?url'
 
 const router = useRouter()
+const heroArtRef = ref(null)
+const { active: heroMotionActive } = useMotionActivity(heroArtRef)
 const petMotion = ref('greet')
 const greetingVisible = ref(false)
 const petGreeting = ref('')
@@ -84,17 +125,14 @@ function settleDoclet() {
 function greetDoclet() {
   clearTimeout(greetingTimer)
   previousGreeting = randomDocletMotion(previousGreeting)
-  const greeting = greetings.find(item => item.motion === previousGreeting)
+  const greeting = greetings.find((item) => item.motion === previousGreeting)
   petMotion.value = greeting.motion
   petGreeting.value = greeting.text
   greetingVisible.value = true
   greetingTimer = window.setTimeout(settleDoclet, docletMotionDuration(greeting.motion) + 180)
 }
-const settings = ref({
-  menu_visibility: {},
-  menu_order: [],
-})
-const homeCards = computed(() => getHomeCards(settings.value))
+const appStore = useAppStore()
+const homeCards = computed(() => getHomeCards(appStore.settings))
 const homeIconByRoute = {
   'evidence-pdf': evidenceIconUrl,
   'pdf-tools': documentsIconUrl,
@@ -103,26 +141,14 @@ const homeIconByRoute = {
   'video-extract': videoFramesIconUrl,
   template: templateIconUrl,
 }
-async function loadData() {
-  const appSettings = await tauriCallSafe('get_app_settings')
-  if (appSettings.ok) {
-    settings.value = { ...settings.value, ...appSettings.data }
-  }
-}
-
-function applySettingsEvent(event) {
-  settings.value = { ...settings.value, ...(event.detail || {}) }
-}
 
 onMounted(() => {
   greetingTimer = window.setTimeout(settleDoclet, 2800)
-  loadData()
-  window.addEventListener('docsy-settings-updated', applySettingsEvent)
+  void appStore.loadSettings()
 })
 
 onBeforeUnmount(() => {
   clearTimeout(greetingTimer)
-  window.removeEventListener('docsy-settings-updated', applySettingsEvent)
 })
 </script>
 
@@ -175,15 +201,10 @@ onBeforeUnmount(() => {
 .hero h1 {
   margin: 0;
   color: var(--docsy-text-strong);
-  font-family:
-    ui-rounded,
-    'SF Pro Rounded',
-    -apple-system,
-    'PingFang SC',
-    sans-serif;
+  font-family: var(--docsy-font-sans);
   font-size: clamp(32px, min(4vw, 6dvh), 54px);
   font-weight: 760;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
   line-height: 1.08;
   text-wrap: balance;
 }
@@ -202,26 +223,26 @@ onBeforeUnmount(() => {
   place-items: center;
   min-height: clamp(232px, 34dvh, 300px);
   background: var(--docsy-primary-soft);
-  border-left: 1px solid #cadbd4;
+  border-left: 1px solid var(--docsy-border-subtle);
+  overflow: hidden;
 }
 
-.hero-art::before,
-.hero-art::after {
+.hero-orbit-svg {
   position: absolute;
-  content: '';
-  border: 1px solid rgba(36, 76, 68, 0.15);
-  border-radius: 50%;
-}
-
-.hero-art::before {
-  width: 230px;
-  height: 230px;
-}
-
-.hero-art::after {
   width: 280px;
   height: 280px;
-  animation: doclet-ring 5s var(--ease-out) infinite;
+  pointer-events: none;
+}
+
+.orbit-dash-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hero-orbit-spin 28s linear infinite;
+}
+
+.orbit-satellite {
+  transform-origin: 140px 140px;
+  animation: hero-orbit-spin 14s linear infinite reverse;
 }
 
 .doclet-stage {
@@ -236,7 +257,10 @@ onBeforeUnmount(() => {
   cursor: pointer;
   transition: filter 220ms var(--ease-out);
 }
-.doclet-stage:focus-visible { outline: 2px solid var(--docsy-primary); outline-offset: 6px; }
+.doclet-stage:focus-visible {
+  outline: 2px solid var(--docsy-primary);
+  outline-offset: 6px;
+}
 .doclet-greeting {
   position: absolute;
   top: 4px;
@@ -252,12 +276,13 @@ onBeforeUnmount(() => {
   transition: opacity 160ms ease;
   pointer-events: none;
 }
-.doclet-greeting.is-visible { opacity: 1; }
+.doclet-greeting.is-visible {
+  opacity: 1;
+}
 
 .hero-art:hover .doclet-stage {
   filter: drop-shadow(0 6px 8px rgba(32, 65, 59, 0.08));
 }
-
 
 .section {
   margin-top: clamp(22px, 4dvh, 34px);
@@ -364,9 +389,13 @@ onBeforeUnmount(() => {
 }
 
 .card-arrow {
-  font-size: 18px;
-  font-weight: 400;
-  transition: transform 180ms var(--ease-out);
+  width: 20px;
+  height: 14px;
+  flex: none;
+  color: var(--docsy-text-muted);
+  transition:
+    transform 180ms var(--ease-out),
+    color 180ms var(--ease-out);
 }
 
 .card-description {
@@ -376,18 +405,9 @@ onBeforeUnmount(() => {
   margin-top: 6px;
 }
 
-
-
-@keyframes doclet-ring {
-  0%,
-  100% {
-    opacity: 0.45;
-    transform: scale(0.96);
-  }
-
-  50% {
-    opacity: 0.9;
-    transform: scale(1.02);
+@keyframes hero-orbit-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -470,7 +490,7 @@ onBeforeUnmount(() => {
 
   .hero-art {
     min-height: clamp(180px, 28dvh, 210px);
-    border-top: 1px solid #cadbd4;
+    border-top: 1px solid var(--docsy-border-subtle);
     border-left: 0;
   }
 }
@@ -490,6 +510,7 @@ onBeforeUnmount(() => {
   }
 
   .home-card:hover .card-arrow {
+    color: var(--docsy-accent-light);
     transform: translateX(4px);
   }
 

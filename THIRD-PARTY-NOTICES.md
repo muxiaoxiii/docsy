@@ -2,7 +2,7 @@
 
 本产品包含以下第三方开源组件，按各自许可证使用。
 
-## Docsy AnyDoc（基于 Firecrawl AnyDoc 0.2.4 的修改版）
+## Docsy AnyDoc（基于 Firecrawl AnyDoc 0.2.5 的修改版）
 
 - 来源：vendored 于 `src-tauri/vendor/docsy-anydoc`
 - 上游项目：https://github.com/firecrawl/anydoc
@@ -10,7 +10,7 @@
 - 版权：Copyright (c) 2026 Sideguide Technologies Inc.
 
 本组件用于将 Office / OpenDocument / RTF / CSV / EPUB 等文档提取为 Markdown，
-Docsy 在其 0.2.4 版本基础上做了适配性修改。许可证全文如下（英文原文）：
+Docsy 在其 0.2.5 版本基础上做了适配性修改。许可证全文如下（英文原文）：
 
 ```text
 MIT License
@@ -193,7 +193,7 @@ SOFTWARE.
       License.
 ```
 
-## PdfCraft（v0.18.0，基于 upstream commit `3936f93a1479366a951206fc6d3094680fe2d3dc` 的修改版）
+## PdfCraft（v0.21.1，基于 upstream commit `b503b2e62dfeec5598f344e4e287d9c9cbdb34fa` 的修改版）
 
 - 来源：vendored 于 `src-tauri/vendor/pdfcraft`
 - 上游项目：https://github.com/storytold/pdfcraft
@@ -206,6 +206,7 @@ SOFTWARE.
 2. `pdfcraft_organize`: 页面提取与合并时保留 NeedAppearances 字段，防止旧版表单外观固化。
 3. `pdfcraft_organize`: 清理未使用 XObject 时保护 Pattern、ExtGState、Shading、Annots 及空内容流。
 4. `pdfcraft_filters`: 修正 CCITT 编码器行宽类型转换。
+5. `hayro-syntax`: 回移植上游安全修复（`b06bedefa`、`50ed2e55d`），避免字典或数组中的孤立正负号触发 panic。
 
 同时 vendored 上游 `hayro-syntax 0.7.2` 与 `hayro-jbig2 0.3`，均为 MIT OR Apache-2.0；许可证原文保留在各自目录。
 

@@ -7,6 +7,72 @@ export const MARKDOWN_OUTPUT_FORMATS = Object.freeze([
   { value: 'html', label: '网页' },
 ])
 
+export const DEFAULT_DOCX_STYLE = 'legal'
+
+export const DOCX_STYLE_PRESETS = Object.freeze([
+  {
+    value: 'legal',
+    label: '法律文书（默认）',
+    fontTag: '仿宋',
+    hint: '仿宋正文 + Times New Roman + 首行缩进两字符，适合合同、起诉状等正式法律文书',
+    swatches: Object.freeze(['#1a1a1a', '#e7e6e6', '#bfbfbf']),
+  },
+  {
+    value: 'classic',
+    label: '公文经典',
+    fontTag: '宋体',
+    hint: '宋体正文 + Times New Roman + 标准黑白公文版式，端庄凝重',
+    swatches: Object.freeze(['#000000', '#ededed', '#b8b8b8']),
+  },
+  {
+    value: 'professional',
+    label: '商务深蓝',
+    fontTag: '宋体',
+    hint: '宋体正文 + Times New Roman + 商务深蓝标题与浅蓝表头，适合报告与方案',
+    swatches: Object.freeze(['#1f4e79', '#d9eaf7', '#b7c3d0']),
+  },
+  {
+    value: 'editorial',
+    label: '松林暖刊',
+    fontTag: '宋体',
+    hint: '宋体正文 + 松绿主标下划线 + 暖棕副标与暖米底引用，雅致耐看',
+    swatches: Object.freeze(['#234236', '#b7693f', '#faf5ee']),
+  },
+  {
+    value: 'vibrant',
+    label: '炫彩讲义',
+    fontTag: '宋体',
+    hint: '宋体正文 + 多级彩色标题 + 翡翠引用框，适合培训讲义与彩色简报',
+    swatches: Object.freeze(['#1b4965', '#c85a32', '#2a9d8f']),
+  },
+  {
+    value: 'compact',
+    label: '紧凑摘要',
+    fontTag: '宋体',
+    hint: '宋体小号正文 + 窄边距紧行距 + 苔绿点缀，一页容纳更多内容',
+    swatches: Object.freeze(['#2b3a42', '#eaf1e8', '#6c8470']),
+  },
+])
+
+export function docxStyleHintText(style = DEFAULT_DOCX_STYLE) {
+  return DOCX_STYLE_PRESETS.find((preset) => preset.value === style)?.hint || DOCX_STYLE_PRESETS[0].hint
+}
+
+export function migrateMarkdownPreferences(saved) {
+  if (!saved || typeof saved !== 'object') return saved
+  const next = { ...saved }
+  const valid = DOCX_STYLE_PRESETS.some((preset) => preset.value === next.docxStyle)
+  if (!next.docxStyleV2) {
+    if (!valid || next.docxStyle === 'professional') {
+      next.docxStyle = DEFAULT_DOCX_STYLE
+    }
+    next.docxStyleV2 = true
+  } else if (!valid) {
+    next.docxStyle = DEFAULT_DOCX_STYLE
+  }
+  return next
+}
+
 export const MARKDOWN_CONVERSION_DESCRIPTION =
   'Markdown 可生成 Word、Excel、PowerPoint 或 HTML；Office/HTML 可提取为 Markdown，PDF 仅提取已有文本层。'
 export const MARKDOWN_SCENE_DESCRIPTION =

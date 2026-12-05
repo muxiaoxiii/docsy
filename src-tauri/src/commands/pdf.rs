@@ -1,6 +1,5 @@
 use crate::commands::run_blocking;
 use crate::commands::run_managed;
-use crate::external::ExternalTool;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tauri::Emitter;
@@ -17,21 +16,9 @@ pub struct BuildEvidenceGroupPdfsArgs {
     #[serde(default)]
     groups: Vec<crate::pdf::evidence::GroupConfig>,
     #[serde(default)] output_mode: String,
+    #[serde(default)] output_dir: Option<String>,
     #[serde(default)] duplex_files: bool,
     #[serde(default)] duplex_groups: bool,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeEvidencePdfsArgs {
-    evidence_dir: String,
-    group_pdfs: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchOverlayArgs {
-    items: Vec<crate::pdf::header_footer::HeaderFooterJob>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -64,32 +51,6 @@ pub struct ApplyEvidencePdfRulesArgs {
     pub annotation_rule: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct QpdfStatus {
-    pub available: bool,
-    pub path: Option<String>,
-    pub version: Option<String>,
-}
-
-#[tauri::command]
-pub async fn check_qpdf() -> QpdfStatus {
-    let status = run_blocking(|| Ok(crate::external::QpdfTool.check()))
-        .await
-        .unwrap_or_else(|_| crate::external::ToolStatus {
-            available: false,
-            path: None,
-            version: None,
-            install_hint: "无法检测 qpdf".into(),
-            managed: false,
-            source: "unknown".into(),
-        });
-    QpdfStatus {
-        available: status.available,
-        path: status.path,
-        version: status.version,
-    }
 }
 
 #[derive(Debug, Serialize)]
@@ -319,58 +280,12 @@ pub async fn build_evidence_group_pdfs(
         root: args.root,
         groups: args.groups,
         output_mode: args.output_mode,
+        output_dir: args.output_dir,
         duplex_files: args.duplex_files,
         duplex_groups: args.duplex_groups,
     };
     run_managed(&manager, "build_evidence_group_pdfs", None, move |_token| {
         crate::pdf::evidence::build_group_pdfs(&build_args, &state)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn merge_evidence_pdfs(
-    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
-    args: MergeEvidencePdfsArgs,
-) -> Result<String, String> {
-    let merge_args = crate::pdf::evidence::MergeAllArgs {
-        evidence_dir: args.evidence_dir,
-        group_pdfs: args.group_pdfs,
-        output_path: None,
-        identity: None,
-        overlay: None,
-    };
-    run_managed(&manager, "merge_evidence_pdfs", None, move |_token| {
-        crate::pdf::evidence::merge_all(&merge_args)
-    })
-    .await
-}
-
-#[tauri::command]
-pub async fn overlay_pdf_text(
-    args: crate::pdf::header_footer::HeaderFooterJob,
-) -> Result<crate::pdf::header_footer::HeaderFooterResult, String> {
-    run_blocking(move || crate::pdf::header_footer::overlay_text(&args)).await
-}
-
-#[tauri::command]
-pub async fn batch_overlay_pdf_text(
-    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
-    args: BatchOverlayArgs,
-) -> Result<crate::pdf::header_footer::BatchHeaderFooterResult, String> {
-    let progress_manager = manager.inner().clone();
-    run_managed(&manager, "batch_overlay_pdf_text", None, move |token| {
-        crate::pdf::header_footer::batch_overlay_cancellable(
-            &args.items,
-            &token,
-            &|index, total, input| {
-                let name = input.rsplit(['/', '\\']).next().unwrap_or(input);
-                progress_manager.update(
-                    "batch_overlay_pdf_text:auto",
-                    format!("正在处理 {index}/{total}:{name}"),
-                );
-            },
-        )
     })
     .await
 }
@@ -421,20 +336,6 @@ pub async fn inspect_merged_evidence_pdf(
     args: crate::pdf::detection::SplitSuggestionArgs,
 ) -> Result<crate::pdf::detection::SplitSuggestionResult, String> {
     run_blocking(move || crate::pdf::detection::suggest_split_ranges(&args)).await
-}
-
-#[tauri::command]
-pub async fn delete_pdf_annotations(
-    args: crate::pdf::annotations::DeleteAnnotationsArgs,
-) -> Result<crate::pdf::annotations::DeleteAnnotationsResult, String> {
-    run_blocking(move || crate::pdf::annotations::delete_annotations(&args)).await
-}
-
-#[tauri::command]
-pub async fn delete_pdf_header_footer_artifacts(
-    args: crate::pdf::artifacts::DeleteHeaderFooterArtifactsArgs,
-) -> Result<crate::pdf::artifacts::DeleteHeaderFooterArtifactsResult, String> {
-    run_blocking(move || crate::pdf::artifacts::delete_header_footer_artifacts(&args)).await
 }
 
 #[tauri::command]
@@ -595,31 +496,70 @@ fn write_evidence_catalog(output_path: &str, rows: &[EvidenceCatalogRow]) -> any
 }
 
 fn write_evidence_catalog_to_file(mut output: std::fs::File, rows: &[EvidenceCatalogRow]) -> anyhow::Result<()> {
-    use docx_rs::{AlignmentType, Docx, HeightRule, PageMargin, PageOrientationType, Paragraph, Run, RunFonts, Shading, Table, TableCell, TableRow, VAlignType, WidthType};
+    use docx_rs::{
+        AlignmentType, Docx, HeightRule, LineSpacing, PageMargin, PageOrientationType, Paragraph,
+        Run, RunFonts, Shading, Table, TableCell, TableCellBorder, TableCellBorderPosition,
+        TableCellBorders, TableCellMargins, TableRow, VAlignType, WidthType,
+    };
     if rows.is_empty() { anyhow::bail!("证据列表为空"); }
     let widths = [702, 1833, 4033, 4880, 1415, 1040];
-    let text_run = |text: &str| Run::new().fonts(RunFonts::new().ascii("Times New Roman").hi_ansi("Times New Roman").east_asia("Songti SC")).add_text(text);
+    let title_fonts = || RunFonts::new().ascii("Times New Roman").hi_ansi("Times New Roman").east_asia("黑体");
+    let body_fonts = || RunFonts::new().ascii("Times New Roman").hi_ansi("Times New Roman").east_asia("仿宋");
+    let title_run = |text: &str| Run::new().fonts(title_fonts()).add_text(text);
+    let body_run = |text: &str| Run::new().fonts(body_fonts()).add_text(text);
+    let cell_borders = || {
+        let mut borders = TableCellBorders::with_empty();
+        for pos in [
+            TableCellBorderPosition::Top,
+            TableCellBorderPosition::Left,
+            TableCellBorderPosition::Bottom,
+            TableCellBorderPosition::Right,
+        ] {
+            borders = borders.set(TableCellBorder::new(pos).size(4).color("404040"));
+        }
+        borders
+    };
     let make_row = |values: &[&str], header: bool| {
         let cells = values.iter().enumerate().map(|(i, text)| {
-            let run = text_run(text).size(22);
+            let run = body_run(text).size(24);
             let run = if header { run.bold() } else { run };
-            let para = Paragraph::new().align(if header || i == 0 || i == 5 { AlignmentType::Center } else { AlignmentType::Left }).add_run(run);
-            let cell = TableCell::new().width(widths[i], WidthType::Dxa).vertical_align(VAlignType::Center).add_paragraph(para);
-            if header { cell.shading(Shading::new().fill("D9E0E9")) } else { cell }
+            let mut para = Paragraph::new()
+                .align(if header || i == 0 || i == 5 { AlignmentType::Center } else { AlignmentType::Left })
+                .add_run(run);
+            para.property = para.property.line_spacing(LineSpacing::new().line(320).before(40).after(40));
+            let cell = TableCell::new()
+                .width(widths[i], WidthType::Dxa)
+                .vertical_align(VAlignType::Center)
+                .set_borders(cell_borders())
+                .add_paragraph(para);
+            if header { cell.shading(Shading::new().fill("EDEDED")) } else { cell }
         }).collect();
-        TableRow::new(cells).row_height(if header { 400.0 } else { 700.0 }).height_rule(HeightRule::AtLeast)
+        TableRow::new(cells).row_height(if header { 460.0 } else { 700.0 }).height_rule(HeightRule::AtLeast)
     };
     let mut table_rows = vec![make_row(&["编号", "证据名称", "证据内容", "证明目的", "证据来源", "页码"], true)];
     for row in rows { table_rows.push(make_row(&[&row.number, &row.name, "", "", "", &row.page_range], false)); }
+    let mut title_para = Paragraph::new()
+        .align(AlignmentType::Center)
+        .add_run(title_run("证  据  目  录").size(36).bold());
+    title_para.property = title_para.property.line_spacing(LineSpacing::new().before(120).after(220));
+    let meta_para = |label: &str| {
+        let mut p = Paragraph::new().add_run(body_run(label).size(24));
+        p.property = p.property.line_spacing(LineSpacing::new().before(100).after(80));
+        p
+    };
     let doc = Docx::new()
         .page_size(16838, 11906).page_orient(PageOrientationType::Landscape)
         .page_margin(PageMargin { top: 1800, right: 1440, bottom: 1800, left: 1440, header: 0, footer: 0, gutter: 0 })
-        .add_paragraph(Paragraph::new().align(AlignmentType::Center).add_run(text_run("证  据  目  录").size(36).bold()))
-        .add_paragraph(Paragraph::new().add_run(text_run("提交人：").size(22)))
-        .add_table(Table::new(table_rows).set_grid(widths.to_vec()))
-        .add_paragraph(Paragraph::new().add_run(text_run("提交人：").size(22)))
-        .add_paragraph(Paragraph::new().add_run(text_run("代理人：").size(22)))
-        .add_paragraph(Paragraph::new().add_run(text_run("日期：").size(22)));
+        .add_paragraph(title_para)
+        .add_paragraph(meta_para("提交人："))
+        .add_table(
+            Table::new(table_rows)
+                .set_grid(widths.to_vec())
+                .margins(TableCellMargins::new().margin(80, 108, 80, 108)),
+        )
+        .add_paragraph(meta_para("提交人："))
+        .add_paragraph(meta_para("代理人："))
+        .add_paragraph(meta_para("日期："));
     doc.build().pack(&mut output)?;
     Ok(())
 }
@@ -652,7 +592,9 @@ mod evidence_catalog_tests {
         let mut zip = zip::ZipArchive::new(file).unwrap();
         let mut xml = String::new();
         std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
-        for text in ["证据文件名称示例", "5–6", "证明目的"] { assert!(xml.contains(text)); }
+        for text in ["证据文件名称示例", "5–6", "证明目的", "黑体", "仿宋", "w:tcBorders"] {
+            assert!(xml.contains(text), "expected {text} in catalog xml");
+        }
         if std::env::var_os("DOCSY_KEEP_CATALOG_FIXTURE").is_none() { std::fs::remove_file(path).unwrap(); }
     }
 }

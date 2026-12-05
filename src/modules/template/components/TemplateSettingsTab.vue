@@ -85,9 +85,14 @@
           <h3>模板数据库</h3>
           <p>模板填写历史保存在本地数据库中（含字段值和引用建议来源）。清理后无法恢复。</p>
         </div>
-        <el-button size="small" :loading="templateDatabaseLoading" @click="$emit('refresh-template-database')"
-          >刷新</el-button
-        >
+        <div class="panel-header-actions">
+          <el-button size="small" type="danger" plain :loading="clearingHistory" @click="$emit('clear-all-history')">
+            清空全部数据
+          </el-button>
+          <el-button size="small" :loading="templateDatabaseLoading" @click="$emit('refresh-template-database')"
+            >刷新</el-button
+          >
+        </div>
       </div>
       <div class="trash-list-container">
         <el-table v-if="templateDatabase.length" :data="templateDatabase" size="small" border>
@@ -337,12 +342,26 @@ p {
 
 .template-management-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.panel-header-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-header-actions :deep(.el-button + .el-button),
+.template-management-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .export-result {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 8px;
   margin-top: 12px;
 }

@@ -312,6 +312,28 @@ describe('useTemplateState 撤销栈', () => {
     await state.editTemplateFromLibrary({ path: '/t/e.docsytpl', name: '测试模板' })
     expect(state.undoStack.value).toEqual([])
   })
+
+  it('onRowTypeChange 修改类型时记录撤销快照且撤销恢复原类型', () => {
+    const state = useTemplateState()
+    state.fieldRows.value = [
+      {
+        rowId: 'row_1',
+        markId: 'm1',
+        markRefs: [{ markId: 'm1', start: null, end: null }],
+        name: '签订时间',
+        label: '签订时间',
+        text: '2026年',
+        type: 'text',
+        required: false,
+        optionalWhenEmpty: false,
+      },
+    ]
+    state.onRowTypeChange(state.fieldRows.value[0], 'date')
+    expect(state.fieldRows.value[0].type).toBe('date')
+    expect(state.undoStack.value).toHaveLength(1)
+    state.undoLastAction()
+    expect(state.fieldRows.value[0].type).toBe('text')
+  })
 })
 
 describe('模板生成结果入口', () => {
@@ -330,5 +352,59 @@ describe('模板生成结果入口', () => {
     await state.renderTemplate()
     expect(state.rendering.value).toBe(false)
     expect(state.renderedOutputPath.value).toBe('/t/out.docx')
+  })
+
+  it('支持仅看未填必填、清空重填、历史搜索及删除单条历史记录', async () => {
+    const state = useTemplateState()
+    const requiredField = makeField({ id: 'fld_req', name: '原告', label: '原告', required: true })
+    const optionalField = makeField({ id: 'fld_opt', name: '备注', label: '备注', required: false })
+    await openTpl(state, '/t/filter.docsytpl', [requiredField, optionalField])
+
+    expect(state.unfilledRequiredCount.value).toBe(1)
+    state.onlyUnfilledRequired.value = true
+    expect(state.filteredFillPositionEntries.value.map((f) => f.id)).toEqual(['fld_req'])
+
+    state.formValues[requiredField.id] = '张三'
+    expect(state.unfilledRequiredCount.value).toBe(0)
+    expect(state.filteredFillPositionEntries.value).toEqual([])
+
+    state.resetCurrentForm()
+    expect(state.formValues[requiredField.id]).toBe('')
+    expect(state.onlyUnfilledRequired.value).toBe(false)
+
+    tauriCallSafe.mockImplementationOnce(async (cmd) =>
+      cmd === 'list_template_generation_runs'
+        ? {
+            ok: true,
+            data: [
+              {
+                id: 11,
+                templateId: 't1',
+                templateName: '起诉状',
+                outputPath: '/out/起诉状-张三.docx',
+                fieldValues: { fld_req: '张三' },
+                fieldSummaries: [{ name: '原告', label: '原告', display: '张三' }],
+              },
+              {
+                id: 12,
+                templateId: 't1',
+                templateName: '起诉状',
+                outputPath: '/out/起诉状-李四.docx',
+                fieldValues: { fld_req: '李四' },
+                fieldSummaries: [{ name: '原告', label: '原告', display: '李四' }],
+              },
+            ],
+          }
+        : { ok: true, data: null },
+    )
+    await state.loadTemplateHistoryRuns()
+    state.historySearch.value = '李四'
+    expect(state.filteredGroupedHistoryRuns.value[0].runs.map((r) => r.id)).toEqual([12])
+
+    tauriCallSafe.mockImplementationOnce(async (cmd) =>
+      cmd === 'delete_template_generation_run' ? { ok: true, data: true } : { ok: true, data: null },
+    )
+    await state.deleteHistoryRun({ id: 12 })
+    expect(state.filteredGroupedHistoryRuns.value).toEqual([])
   })
 })

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -41,32 +41,7 @@ impl FileType {
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct OverlayConfig {
-    header: Option<HeaderConfig>,
-    footer: Option<FooterConfig>,
-}
-
-#[derive(Debug, Deserialize)]
-struct HeaderConfig {
-    enabled: bool,
-    #[serde(default)]
-    content: String,
-    custom_text: Option<String>,
-    start_number: Option<u32>,
-    font_size: Option<f64>,
-    y_offset: Option<f64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct FooterConfig {
-    enabled: bool,
-    #[serde(default)]
-    content: String,
-    font_size: Option<f64>,
-    y_offset: Option<f64>,
-}
-
+#[cfg(test)]
 #[derive(Debug, Deserialize, Default)]
 pub struct IdentityConfig {
     prefix: Option<String>,
@@ -216,6 +191,7 @@ pub struct BuildGroupPdfsArgs {
     #[serde(default)]
     pub groups: Vec<GroupConfig>,
     #[serde(default)] pub output_mode: String,
+    #[serde(default)] pub output_dir: Option<String>,
     #[serde(default)] pub duplex_files: bool,
     #[serde(default)] pub duplex_groups: bool,
 }
@@ -240,7 +216,10 @@ pub fn build_group_pdfs(
     args: &BuildGroupPdfsArgs,
     conversion_state: &Arc<ConversionState>,
 ) -> Result<serde_json::Value> {
-    let evidence_dir = Path::new(&args.root).join("_evidence_output");
+    let evidence_dir = match args.output_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => PathBuf::from(custom),
+        None => Path::new(&args.root).join("_evidence_output"),
+    };
     fs::create_dir_all(&evidence_dir)?;
 
     let mut results = Vec::new();
@@ -357,55 +336,6 @@ pub fn build_group_pdfs(
     }))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeAllArgs {
-    pub evidence_dir: String,
-    pub group_pdfs: Vec<String>,
-    #[serde(default)]
-    pub output_path: Option<String>,
-    #[serde(default)]
-    pub identity: Option<IdentityConfig>,
-    #[serde(default)]
-    pub overlay: Option<OverlayConfig>,
-}
-
-pub fn merge_all(args: &MergeAllArgs) -> Result<String> {
-    if args.group_pdfs.is_empty() {
-        anyhow::bail!("没有可合并的分组 PDF");
-    }
-
-    let output_path_str = args.output_path.clone().unwrap_or_else(|| {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        Path::new(&args.evidence_dir)
-            .join(format!("evidence_merged_{}.pdf", ts))
-            .display()
-            .to_string()
-    });
-
-    let inputs: Vec<String> = args.group_pdfs.clone();
-
-    let renamed_paths = if let Some(ref ident) = args.identity {
-        apply_identity_rename(&inputs, &args.evidence_dir, ident)?
-    } else {
-        inputs
-    };
-
-    let overlaid_paths = if let Some(ref cfg) = args.overlay {
-        apply_overlay_batch(&renamed_paths, &args.evidence_dir, cfg)?
-    } else {
-        renamed_paths
-    };
-
-    let (merged_path, _) =
-        merge_pdfs_print(&overlaid_paths, Path::new(&output_path_str), None, false)?;
-
-    Ok(merged_path.display().to_string())
-}
-
 fn merge_pdfs_print(
     inputs: &[String],
     output: &Path,
@@ -437,6 +367,7 @@ fn merge_pdfs_print(
     Ok((res.output_path, total_pages))
 }
 
+#[cfg(test)]
 fn apply_identity_rename(
     inputs: &[String],
     output_dir: &str,
@@ -462,143 +393,6 @@ fn apply_identity_rename(
     Ok(result)
 }
 
-fn apply_overlay_batch(
-    inputs: &[String],
-    output_dir: &str,
-    config: &OverlayConfig,
-) -> Result<Vec<String>> {
-    use crate::pdf::header_footer;
-
-    let overlay_dir = Path::new(output_dir).join("_overlaid");
-    fs::create_dir_all(&overlay_dir)?;
-
-    let init_seq = config
-        .header
-        .as_ref()
-        .and_then(|h| {
-            if h.content == "sequence" {
-                h.start_number
-            } else {
-                None
-            }
-        })
-        .unwrap_or(1);
-
-    let mut jobs = Vec::new();
-    let mut global_seq = init_seq;
-
-    for input in inputs {
-        let stem = Path::new(input)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("page");
-        let output = overlay_dir.join(format!(
-            "{}-{:016x}_overlay.pdf",
-            safe_file_stem(stem),
-            fnv1a_hash(input)
-        ));
-
-        let mut job = serde_json::json!({
-            "inputPath": input,
-            "outputPath": output.display().to_string(),
-            "pageStart": 1,
-            "normalizeA4": false,
-            "a4Orientation": "portrait",
-            "a4ContentRotation": "none",
-            "a4ContentMarginMm": 10,
-            "rasterDpi": 300,
-            "cleanup": {},
-            "extraOverlays": [],
-            "bookmarks": [],
-            "bookmarkRemoveExisting": false,
-        });
-
-        if let Some(ref header) = config.header {
-            if header.enabled {
-                let text = match header.content.as_str() {
-                    "filename" => Path::new(input)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    "custom" => header.custom_text.clone().unwrap_or_default(),
-                    "sequence" => global_seq.to_string(),
-                    _ => String::new(),
-                };
-                job["header"] = serde_json::json!({
-                    "text": text,
-                    "region": "header",
-                    "fontFamily": "",
-                    "fontSize": header.font_size.unwrap_or(10.0) as f32,
-                    "marginMm": pt_to_mm(header.y_offset.unwrap_or(30.0)) as f32,
-                    "align": "left",
-                    "offsetXMm": 0.0,
-                    "color": "#000000",
-                    "numberStyle": if header.content == "sequence" { "arabic" } else { "" },
-                    "numberOffset": 0,
-                });
-            }
-        }
-
-        if let Some(ref footer) = config.footer {
-            if footer.enabled {
-                let text = match footer.content.as_str() {
-                    "page_total" => "{page} / {total}".to_string(),
-                    _ => String::new(),
-                };
-                job["footer"] = serde_json::json!({
-                    "text": text,
-                    "region": "footer",
-                    "fontFamily": "",
-                    "fontSize": footer.font_size.unwrap_or(9.0) as f32,
-                    "marginMm": pt_to_mm(footer.y_offset.unwrap_or(20.0)) as f32,
-                    "align": "left",
-                    "offsetXMm": 0.0,
-                    "color": "#000000",
-                });
-            }
-        }
-
-        jobs.push(job);
-
-        if config.header.as_ref().map(|h| h.content.as_str()) == Some("sequence") {
-            global_seq += 1;
-        }
-    }
-
-    let jobs: Vec<header_footer::HeaderFooterJob> = jobs
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()
-        .context("构建旧版证据页眉页脚任务失败")?;
-    let result = header_footer::batch_overlay(&jobs)?;
-
-    let output_paths: Vec<String> = result
-        .results
-        .iter()
-        .map(|r| r.output_path.clone())
-        .collect();
-
-    if output_paths.is_empty() && !inputs.is_empty() {
-        if !result.failed.is_empty() {
-            let details = result
-                .failed
-                .iter()
-                .map(|failure| format!("{}: {}", failure.path, failure.message))
-                .collect::<Vec<_>>()
-                .join("；");
-            anyhow::bail!("旧版证据页眉页脚处理失败: {details}");
-        }
-        anyhow::bail!("旧版证据页眉页脚处理未生成任何输出文件");
-    }
-
-    Ok(output_paths)
-}
-
-fn pt_to_mm(pt: f64) -> f64 {
-    pt * 25.4 / 72.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,7 +404,7 @@ mod tests {
         let _guard = crate::util::fs::TempDirGuard::new(root.clone()).unwrap();
         let pdf = root.join("existing.pdf");
         fs::write(&pdf, b"original-not-to-be-merged-alone").unwrap();
-        let args = BuildGroupPdfsArgs { root: root.to_string_lossy().into_owned(), output_mode: String::new(), duplex_files: false, duplex_groups: false, groups: vec![GroupConfig {
+        let args = BuildGroupPdfsArgs { root: root.to_string_lossy().into_owned(), output_mode: String::new(), output_dir: None, duplex_files: false, duplex_groups: false, groups: vec![GroupConfig {
             name: "证据组".into(), id: "group".into(), files: vec![
                 FileConfig { path: pdf.to_string_lossy().into_owned(), file_type: "pdf".into() },
                 FileConfig { path: root.join("missing.docx").to_string_lossy().into_owned(), file_type: "word".into() },
@@ -640,7 +434,7 @@ mod tests {
             ("all", true, false, vec![6]),
             ("all", true, true, vec![6]),
         ] {
-            let args = BuildGroupPdfsArgs { root: dir.to_string_lossy().into_owned(), groups: vec![group("first", 2), group("second", 1)], output_mode: mode.into(), duplex_files: files, duplex_groups: folders };
+            let args = BuildGroupPdfsArgs { root: dir.to_string_lossy().into_owned(), groups: vec![group("first", 2), group("second", 1)], output_mode: mode.into(), output_dir: None, duplex_files: files, duplex_groups: folders };
             let result = build_group_pdfs(&args, &Arc::new(ConversionState::new())).unwrap();
             assert_eq!(result["failedGroups"].as_array().unwrap().len(), 0, "{result}");
             let results = result["results"].as_array().unwrap();
@@ -712,5 +506,33 @@ mod tests {
         assert!(path.starts_with(temp_dir.join("_renamed")));
         assert_eq!(path.file_name().unwrap(), "escaped0001.pdf");
         std::fs::remove_dir_all(&temp_dir).ok();
+    }
+
+    #[test]
+    fn custom_output_dir_overrides_default_evidence_folder() {
+        let dir = crate::util::fs::temp_named_path("docsy-custom-ev-dir", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let image = dir.join("sample.png");
+        image::RgbImage::from_pixel(100, 60, image::Rgb([30, 40, 50])).save(&image).unwrap();
+        let pdf = crate::pdf::image_convert::convert_image_to_pdf(image.to_str().unwrap()).unwrap();
+        let custom_out = dir.join("custom-out");
+        let args = BuildGroupPdfsArgs {
+            root: dir.to_string_lossy().into_owned(),
+            groups: vec![GroupConfig {
+                id: "g1".into(),
+                name: "组一".into(),
+                files: vec![FileConfig { path: pdf, file_type: "pdf".into() }],
+            }],
+            output_mode: "per_folder".into(),
+            output_dir: Some(custom_out.to_string_lossy().into_owned()),
+            duplex_files: false,
+            duplex_groups: false,
+        };
+        let result = build_group_pdfs(&args, &Arc::new(ConversionState::new())).unwrap();
+        assert_eq!(result["evidenceDir"].as_str().unwrap(), custom_out.to_string_lossy());
+        let out_path = Path::new(result["results"][0]["outputPath"].as_str().unwrap());
+        assert!(out_path.starts_with(&custom_out));
+        assert!(out_path.is_file());
     }
 }

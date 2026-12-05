@@ -1,183 +1,235 @@
 <template>
-  <ToolWorkspaceShell title="图片排版" description="将图片批量排版为 A4 文档">
-    <div ref="layoutRef" class="paddler-layout">
-      <div class="settings-panel" :style="settingsPanelStyle">
-        <el-form class="compact-options" label-width="90px" size="small">
-          <div class="settings-group-title">页面</div>
+  <div class="image-paddler-view" :class="{ 'is-file-dragging': dragging }">
+    <div v-if="dragging" class="paddler-drop-overlay">
+      <div class="paddler-drop-message">松开以添加图片或图片文件夹</div>
+    </div>
+    <ToolWorkspaceShell title="图片排版" description="将图片批量排版为 A4 文档">
+      <div ref="layoutRef" class="paddler-layout">
+        <div class="settings-panel" :style="settingsPanelStyle">
+          <el-form class="compact-options" label-width="90px" size="small" :disabled="generating || analyzing">
+            <div class="settings-group-title">页面</div>
 
-          <el-form-item :label="isFrameSequence ? '来源' : '素材'">
-            <div class="source-actions">
-              <el-button size="small" @click="addFolders">文件夹</el-button>
-              <el-button size="small" @click="addImages">图片</el-button>
-              <ClearFileListButton v-if="folders.length" :disabled="generating || analyzing" @clear="clearAllSources" />
-            </div>
-            <div v-if="isFrameSequence" class="folder-path">
-              {{ inputContext.sourceLabel || '抽帧结果' }}
-              <template v-if="analysis"> · {{ analysis.images.length }} 张</template>
-            </div>
-            <div v-else-if="folders.length" class="source-tags">
-              <el-tag
-                v-for="(f, idx) in folders"
-                :key="f"
-                closable
-                size="small"
-                type="info"
-                class="source-tag"
-                @close="removeFolder(idx)"
-              >
-                {{ baseFileName(f) || f }}
-              </el-tag>
-            </div>
-          </el-form-item>
-
-          <el-form-item label="输出">
-            <el-radio-group v-model="settings.output_format" size="small">
-              <el-radio-button value="pdf">PDF</el-radio-button>
-              <el-radio-button value="docx">DOCX</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item>
-            <template #label><span class="form-label-help">输出目录<HelpTooltip :content="settings.output_dir ? '本次所有文档保存到所选目录，并记住此选择。' : '默认保存到素材目录下的 _docsy_image_out；合并输出按首张图片确定目录，分文件夹输出各自保存。'" /></span></template>
-            <div class="output-directory-control">
-              <el-input :model-value="settings.output_dir" readonly placeholder="默认：素材目录下的 _docsy_image_out" :title="settings.output_dir || '素材目录下的 _docsy_image_out'" />
+            <el-form-item :label="isFrameSequence ? '来源' : '素材'">
               <div class="source-actions">
-                <el-button :disabled="generating" @click="chooseOutputDirectory">选择文件夹</el-button>
-                <el-button v-if="settings.output_dir" :disabled="generating" text @click="settings.output_dir = ''">恢复默认</el-button>
-              </div>
-            </div>
-          </el-form-item>
-
-          <el-form-item v-if="settings.output_format === 'docx'">
-            <template #label><span class="form-label-help">排版<HelpTooltip content="表格模式支持图片并排；段落模式仅按上下一列输出，不支持边框。复杂分页请在 Word/WPS 中核对。" /></span></template>
-            <el-radio-group v-model="settings.use_table" size="small">
-              <el-radio-button :value="true">表格</el-radio-button>
-              <el-radio-button :value="false">段落</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item label="方向">
-            <el-select v-model="settings.orientation" size="small">
-              <el-option label="自动" value="auto" />
-              <el-option label="竖向" value="portrait" />
-              <el-option label="横向" value="landscape" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="边距">
-            <el-input-number v-model="settings.margin_mm" size="small" :min="0" :max="30" :step="1" controls-position="right" />
-            <span class="unit-label">mm</span>
-          </el-form-item>
-
-          <div class="settings-group-title">每页布局</div>
-
-          <el-form-item>
-            <template #label><span class="form-label-help">张数<HelpTooltip content="每页按所选张数排版，末页可以不足。" /></span></template>
-            <el-radio-group
-              :model-value="settings.images_per_page"
-              size="small"
-              class="per-page-group"
-              @update:model-value="setImagesPerPage"
-            >
-              <el-radio-button
-                v-for="option in PER_PAGE_CHOICES"
-                :key="String(option.value)"
-                :value="option.value"
-              >{{ option.value === 'custom' ? '自定' : option.value }}</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item label="网格">
-            <div class="arrange-row">
-              <el-select
-                :model-value="settings.arrange_mode"
-                size="small"
-                :disabled="isFlowLayout"
-                @update:model-value="setArrangeMode"
-              >
-                <el-option
-                  v-for="option in arrangeOptions"
-                  :key="option.value"
-                  :label="option.label"
-                  :value="option.value"
+                <el-button size="small" :disabled="generating || analyzing" @click="addFolders">文件夹</el-button>
+                <el-button size="small" :disabled="generating || analyzing" @click="addImages">图片</el-button>
+                <ClearFileListButton
+                  v-if="folders.length"
+                  :link="false"
+                  plain
+                  size="small"
+                  :disabled="generating || analyzing"
+                  @clear="clearAllSources"
                 />
+              </div>
+              <div v-if="isFrameSequence" class="folder-path">
+                {{ inputContext.sourceLabel || '抽帧结果' }}
+                <template v-if="analysis"> · {{ analysis.images.length }} 张</template>
+              </div>
+              <div v-else-if="folders.length" class="source-tags">
+                <el-tag
+                  v-for="(f, idx) in folders"
+                  :key="f"
+                  :closable="!generating && !analyzing"
+                  size="small"
+                  type="info"
+                  class="source-tag"
+                  @close="removeFolder(idx)"
+                >
+                  {{ baseFileName(f) || f }}
+                </el-tag>
+              </div>
+            </el-form-item>
+
+            <el-form-item label="输出">
+              <el-radio-group v-model="settings.output_format" size="small">
+                <el-radio-button value="pdf">PDF</el-radio-button>
+                <el-radio-button value="docx">DOCX</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+
+            <el-form-item>
+              <template #label
+                ><span class="form-label-help"
+                  >输出目录<HelpTooltip
+                    :content="
+                      settings.output_dir
+                        ? '本次所有文档保存到所选目录，并记住此选择。'
+                        : '默认保存到素材目录下的 _docsy_image_out；合并输出按首张图片确定目录，分文件夹输出各自保存。'
+                    " /></span
+              ></template>
+              <div class="output-directory-control">
+                <el-input
+                  :model-value="settings.output_dir"
+                  readonly
+                  placeholder="默认：素材目录下的 _docsy_image_out"
+                  :title="settings.output_dir || '素材目录下的 _docsy_image_out'"
+                />
+                <div class="source-actions">
+                  <el-button :disabled="generating" @click="chooseOutputDirectory">选择文件夹</el-button>
+                  <el-button v-if="settings.output_dir" :disabled="generating" text @click="settings.output_dir = ''"
+                    >恢复默认</el-button
+                  >
+                </div>
+              </div>
+            </el-form-item>
+
+            <el-form-item v-if="settings.output_format === 'docx'">
+              <template #label
+                ><span class="form-label-help"
+                  >排版<HelpTooltip
+                    content="表格模式支持图片并排；段落模式仅按上下一列输出，不支持边框。复杂分页请在 Word/WPS 中核对。" /></span
+              ></template>
+              <el-radio-group v-model="settings.use_table" size="small">
+                <el-radio-button :value="true">表格</el-radio-button>
+                <el-radio-button :value="false">段落</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+
+            <el-form-item label="方向">
+              <el-select v-model="settings.orientation" size="small">
+                <el-option label="自动" value="auto" />
+                <el-option label="竖向" value="portrait" />
+                <el-option label="横向" value="landscape" />
               </el-select>
-              <span class="grid-chip" :style="{ '--preview-cols': layoutGrid.cols }" :aria-label="`${layoutGrid.rows} 行 ${layoutGrid.cols} 列，${settings.order_mode === 'n' ? 'N 字' : settings.order_mode === 'reverse_n' ? '倒 N 字' : '逐行'}顺序`">
-                <i v-for="(n, index) in layoutSlotNumbers(layoutGrid, settings.order_mode)" :key="index">{{ n }}</i>
-              </span>
-            </div>
-            <div class="field-hint">{{ layoutGrid.rows }}×{{ layoutGrid.cols }} · {{ perPage }} 张/页</div>
-          </el-form-item>
+            </el-form-item>
 
-          <el-form-item v-if="settings.images_per_page === 'custom'">
-            <template #label><span class="form-label-help">行列<HelpTooltip :content="`行 × 列 = 每页 ${perPage} 张；段落模式按上下一列输出。`" /></span></template>
-            <div class="inline-controls">
+            <el-form-item label="边距">
               <el-input-number
-                :model-value="settings.custom_rows"
+                v-model="settings.margin_mm"
                 size="small"
-                :min="1"
-                :max="8"
+                :min="0"
+                :max="30"
+                :step="1"
                 controls-position="right"
-                @update:model-value="(v) => { settings.custom_rows = v }"
               />
-              <span>×</span>
-              <el-input-number
-                :model-value="settings.custom_cols"
+              <span class="unit-label">mm</span>
+            </el-form-item>
+
+            <div class="settings-group-title">每页布局</div>
+
+            <el-form-item>
+              <template #label
+                ><span class="form-label-help">张数<HelpTooltip content="每页按所选张数排版，末页可以不足。" /></span
+              ></template>
+              <el-radio-group
+                :model-value="settings.images_per_page"
                 size="small"
-                :min="1"
-                :max="8"
-                controls-position="right"
-                @update:model-value="(v) => { settings.custom_cols = v }"
-              />
-            </div>
-          </el-form-item>
+                class="per-page-group"
+                @update:model-value="setImagesPerPage"
+              >
+                <el-radio-button v-for="option in PER_PAGE_CHOICES" :key="String(option.value)" :value="option.value">{{
+                  option.value === 'custom' ? '自定' : option.value
+                }}</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
 
-          <el-form-item label="顺序">
-            <el-select v-model="settings.order_mode" size="small" :disabled="isFlowLayout || perPage <= 1">
-              <el-option label="Z 字" value="z" />
-              <el-option v-if="!isFlowLayout" label="N 字" value="n" />
-              <el-option v-if="!isFlowLayout" label="倒 N" value="reverse_n" />
-              <el-option label="自定义" value="custom" />
-            </el-select>
-          </el-form-item>
+            <el-form-item label="网格">
+              <div class="arrange-row">
+                <el-select
+                  :model-value="settings.arrange_mode"
+                  size="small"
+                  :disabled="isFlowLayout"
+                  @update:model-value="setArrangeMode"
+                >
+                  <el-option
+                    v-for="option in arrangeOptions"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  />
+                </el-select>
+                <span
+                  class="grid-chip"
+                  :style="{ '--preview-cols': layoutGrid.cols }"
+                  :aria-label="`${layoutGrid.rows} 行 ${layoutGrid.cols} 列，${settings.order_mode === 'n' ? 'N 字' : settings.order_mode === 'reverse_n' ? '倒 N 字' : '逐行'}顺序`"
+                >
+                  <i v-for="(n, index) in layoutSlotNumbers(layoutGrid, settings.order_mode)" :key="index">{{ n }}</i>
+                </span>
+              </div>
+              <div class="field-hint">{{ layoutGrid.rows }}×{{ layoutGrid.cols }} · {{ perPage }} 张/页</div>
+            </el-form-item>
 
-          <el-form-item label="末页">
-            <el-radio-group v-model="settings.last_page_mode" size="small">
-              <el-radio-button value="keep">原网格</el-radio-button>
-              <el-radio-button value="reflow">重排网格</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
+            <el-form-item v-if="settings.images_per_page === 'custom'">
+              <template #label
+                ><span class="form-label-help"
+                  >行列<HelpTooltip :content="`行 × 列 = 每页 ${perPage} 张；段落模式按上下一列输出。`" /></span
+              ></template>
+              <div class="inline-controls">
+                <el-input-number
+                  :model-value="settings.custom_rows"
+                  size="small"
+                  :min="1"
+                  :max="8"
+                  controls-position="right"
+                  @update:model-value="
+                    (v) => {
+                      settings.custom_rows = v
+                    }
+                  "
+                />
+                <span>×</span>
+                <el-input-number
+                  :model-value="settings.custom_cols"
+                  size="small"
+                  :min="1"
+                  :max="8"
+                  controls-position="right"
+                  @update:model-value="
+                    (v) => {
+                      settings.custom_cols = v
+                    }
+                  "
+                />
+              </div>
+            </el-form-item>
 
-          <el-form-item v-if="isPairLayout" label="双图">
-            <el-select v-model="settings.pair_mode" size="small">
-              <el-option label="居中" value="cell-center" />
-              <el-option label="靠拢" value="page-gather" />
-              <el-option label="分散" value="page-spread" />
-            </el-select>
-          </el-form-item>
+            <el-form-item label="顺序">
+              <el-select v-model="settings.order_mode" size="small" :disabled="isFlowLayout || perPage <= 1">
+                <el-option label="Z 字" value="z" />
+                <el-option v-if="!isFlowLayout" label="N 字" value="n" />
+                <el-option v-if="!isFlowLayout" label="倒 N" value="reverse_n" />
+                <el-option label="自定义" value="custom" />
+              </el-select>
+            </el-form-item>
 
-          <el-form-item v-if="!isFrameSequence && folders.length > 1" label="多文件夹">
-            <el-select v-model="settings.output_mode" size="small">
-              <el-option label="合并" value="merged" />
-              <el-option label="分文件夹" value="per_folder" />
-            </el-select>
-          </el-form-item>
+            <el-form-item label="末页">
+              <el-radio-group v-model="settings.last_page_mode" size="small">
+                <el-radio-button value="keep">原网格</el-radio-button>
+                <el-radio-button value="reflow">重排网格</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
 
-          <div class="settings-group-title">图片尺寸</div>
+            <el-form-item v-if="isPairLayout" label="双图">
+              <el-select v-model="settings.pair_mode" size="small">
+                <el-option label="居中" value="cell-center" />
+                <el-option label="靠拢" value="page-gather" />
+                <el-option label="分散" value="page-spread" />
+              </el-select>
+            </el-form-item>
 
-          <el-form-item label="模式">
-            <el-radio-group :model-value="settings.size_mode" size="small" @update:model-value="setSizeMode">
-              <el-radio-button value="smart">智能</el-radio-button>
-              <el-radio-button value="manual">手动</el-radio-button>
-              <el-radio-button value="fit">适应</el-radio-button>
-              <el-radio-button value="original">原图</el-radio-button>
-            </el-radio-group>
-            <div class="field-hint">{{ layoutAwareRecommendation?.reason }}</div>
-          </el-form-item>
+            <el-form-item v-if="!isFrameSequence && folders.length > 1" label="多文件夹">
+              <el-select v-model="settings.output_mode" size="small">
+                <el-option label="合并" value="merged" />
+                <el-option label="分文件夹" value="per_folder" />
+              </el-select>
+            </el-form-item>
 
-          <el-form-item v-if="settings.scale_mode === 'fixed_width'" label="宽度">
-            <div class="fixed-width-control">
-              <el-slider
+            <div class="settings-group-title">图片尺寸</div>
+
+            <el-form-item label="模式">
+              <el-radio-group :model-value="settings.size_mode" size="small" @update:model-value="setSizeMode">
+                <el-radio-button value="smart">智能</el-radio-button>
+                <el-radio-button value="manual">手动</el-radio-button>
+                <el-radio-button value="fit">适应</el-radio-button>
+                <el-radio-button value="original">原图</el-radio-button>
+              </el-radio-group>
+              <div class="field-hint">{{ layoutAwareRecommendation?.reason }}</div>
+            </el-form-item>
+
+            <el-form-item v-if="settings.scale_mode === 'fixed_width'" label="宽度">
+              <div class="fixed-width-control">
+                <el-slider
                   v-model="settings.fixed_width_mm"
                   :min="0.1"
                   :max="Math.max(safeColumnWidthValue, 300)"
@@ -185,466 +237,556 @@
                   class="width-slider"
                   @input="markManualWidth"
                 />
-              <div class="width-input-row">
-                <el-input-number
-                  v-model="settings.fixed_width_mm"
-                  size="small"
-                  :min="0.1"
-                  :max="500"
-                  :step="0.1"
-                  :precision="1"
-                  controls-position="right"
-                  class="width-num"
-                  @change="markManualWidth"
-                />
-                <span class="unit-label">mm</span>
-                <el-button size="small" text type="primary" @click="applyCurrentLayoutRecommendation">
-                  {{ currentRecommendedWidth }}
-                </el-button>
-                <el-button size="small" text @click="restoreSmartSize">智能</el-button>
+                <div class="width-input-row">
+                  <el-input-number
+                    v-model="settings.fixed_width_mm"
+                    size="small"
+                    :min="0.1"
+                    :max="500"
+                    :step="0.1"
+                    :precision="1"
+                    controls-position="right"
+                    class="width-num"
+                    @change="markManualWidth"
+                  />
+                  <span class="unit-label">mm</span>
+                  <el-button size="small" text type="primary" @click="() => applyCurrentLayoutRecommendation()">
+                    {{ currentRecommendedWidth }}
+                  </el-button>
+                  <el-button size="small" text @click="restoreSmartSize">智能</el-button>
+                </div>
+                <div class="field-hint">
+                  {{ actualImageWidth.toFixed(1) }} × {{ activePageScale }}% =
+                  {{ ((actualImageWidth * activePageScale) / 100).toFixed(1) }} mm；栏宽
+                  {{ safeColumnWidthValue.toFixed(0) }} mm
+                  <template v-if="widthIsLimited"> · 超宽</template>
+                </div>
               </div>
-              <div class="field-hint">
-                {{ actualImageWidth.toFixed(1) }} × {{ activePageScale }}% = {{ (actualImageWidth * activePageScale / 100).toFixed(1) }} mm；栏宽 {{ safeColumnWidthValue.toFixed(0) }} mm
-                <template v-if="widthIsLimited"> · 超宽</template>
-              </div>
-            </div>
-          </el-form-item>
+            </el-form-item>
 
-          <el-form-item v-if="!isFlowLayout" label="边框">
-            <div class="inline-controls">
-              <el-switch v-model="settings.border_enabled" size="small" />
-              <el-select v-model="settings.border_color" size="small" :disabled="!settings.border_enabled" class="border-select">
-                <el-option label="黑" value="black" />
-                <el-option label="白" value="white" />
-                <el-option label="深灰" value="dark_gray" />
-                <el-option label="浅灰" value="light_gray" />
-                <el-option label="红" value="red" />
-                <el-option label="黄" value="yellow" />
-                <el-option label="蓝" value="blue" />
-              </el-select>
-            </div>
-          </el-form-item>
-
-          <div class="settings-group-title">标题说明</div>
-
-          <el-form-item>
-            <template #label><span class="form-label-help">标题<HelpTooltip content="标题间距只移动文字；超出单元格时会提示冲突，可调整图片比例。" /></span></template>
-            <div class="filename-panel">
-              <div class="filename-panel-row">
-                <el-switch v-model="settings.show_filename" size="small" active-text="显示" />
-                <el-switch v-model="settings.filename_without_ext" size="small" active-text="无扩展名" />
-                <el-select v-model="settings.caption_position" size="small" :disabled="!captionControlsEnabled" class="cap-select">
-                  <el-option label="图下" value="below" />
-                  <el-option label="图上" value="above" />
-                </el-select>
-              </div>
-              <div class="filename-panel-row">
-                <label class="mini-label">间距</label>
-                <el-slider
-                  v-model="settings.caption_gap_mm"
-                  :min="0"
-                  :max="20"
-                  :step="0.5"
-                  :disabled="!captionControlsEnabled"
-                  class="gap-slider"
-                />
-                <el-input-number
-                  v-model="settings.caption_gap_mm"
+            <el-form-item v-if="!isFlowLayout" label="边框">
+              <div class="inline-controls">
+                <el-switch v-model="settings.border_enabled" size="small" />
+                <el-select
+                  v-model="settings.border_color"
                   size="small"
-                  :min="0"
-                  :max="20"
-                  :step="0.5"
-                  :precision="1"
-                  controls-position="right"
-                  class="gap-num"
-                  :disabled="!captionControlsEnabled"
-                />
-                <span class="unit-label">mm</span>
-              </div>
-              <div class="filename-panel-row">
-                <el-select v-model="settings.filename_font_family" size="small" :disabled="!settings.show_filename" class="font-select">
-                  <el-option label="无衬线" value="sans" />
-                  <el-option label="宋体" value="serif" />
-                  <el-option label="楷体" value="kaiti" />
-                  <el-option label="仿宋" value="fangsong" />
-                </el-select>
-                <el-input-number
-                  v-model="settings.filename_font_size_pt"
-                  size="small"
-                  :min="6"
-                  :max="24"
-                  :step="1"
-                  controls-position="right"
-                  :disabled="!settings.show_filename"
-                  class="font-size"
-                />
-                <span class="unit-label">pt</span>
-                <el-select v-model="settings.filename_color" size="small" :disabled="!settings.show_filename" class="color-select">
-                  <el-option label="深灰" value="dark_gray" />
+                  :disabled="!settings.border_enabled"
+                  class="border-select"
+                >
                   <el-option label="黑" value="black" />
-                  <el-option label="灰" value="gray" />
+                  <el-option label="白" value="white" />
+                  <el-option label="深灰" value="dark_gray" />
+                  <el-option label="浅灰" value="light_gray" />
+                  <el-option label="红" value="red" />
+                  <el-option label="黄" value="yellow" />
                   <el-option label="蓝" value="blue" />
                 </el-select>
               </div>
-              <div class="filename-panel-row">
-                <el-switch v-model="settings.reserve_note_placeholder" size="small" active-text="说明栏" />
-                <template v-if="settings.reserve_note_placeholder">
-                  <el-select v-model="settings.note_font_family" size="small" class="font-select">
+            </el-form-item>
+
+            <div class="settings-group-title">标题说明</div>
+
+            <el-form-item>
+              <template #label
+                ><span class="form-label-help"
+                  >标题<HelpTooltip content="标题间距只移动文字；超出单元格时会提示冲突，可调整图片比例。" /></span
+              ></template>
+              <div class="filename-panel">
+                <div class="filename-panel-row">
+                  <el-switch v-model="settings.show_filename" size="small" active-text="显示" />
+                  <el-switch v-model="settings.filename_without_ext" size="small" active-text="无扩展名" />
+                  <el-select
+                    v-model="settings.caption_position"
+                    size="small"
+                    :disabled="!captionControlsEnabled"
+                    class="cap-select"
+                  >
+                    <el-option label="图下" value="below" />
+                    <el-option label="图上" value="above" />
+                  </el-select>
+                </div>
+                <div class="filename-panel-row">
+                  <label class="mini-label">间距</label>
+                  <el-slider
+                    v-model="settings.caption_gap_mm"
+                    :min="0"
+                    :max="20"
+                    :step="0.5"
+                    :disabled="!captionControlsEnabled"
+                    class="gap-slider"
+                  />
+                  <el-input-number
+                    v-model="settings.caption_gap_mm"
+                    size="small"
+                    :min="0"
+                    :max="20"
+                    :step="0.5"
+                    :precision="1"
+                    controls-position="right"
+                    class="gap-num"
+                    :disabled="!captionControlsEnabled"
+                  />
+                  <span class="unit-label">mm</span>
+                </div>
+                <div class="filename-panel-row">
+                  <el-select
+                    v-model="settings.filename_font_family"
+                    size="small"
+                    :disabled="!settings.show_filename"
+                    class="font-select"
+                  >
+                    <el-option label="无衬线" value="sans" />
+                    <el-option label="宋体" value="serif" />
                     <el-option label="楷体" value="kaiti" />
                     <el-option label="仿宋" value="fangsong" />
-                    <el-option label="宋体" value="serif" />
-                    <el-option label="无衬线" value="sans" />
                   </el-select>
                   <el-input-number
-                    v-model="settings.note_font_size_pt"
+                    v-model="settings.filename_font_size_pt"
                     size="small"
                     :min="6"
-                    :max="18"
+                    :max="24"
+                    :step="1"
                     controls-position="right"
+                    :disabled="!settings.show_filename"
                     class="font-size"
                   />
                   <span class="unit-label">pt</span>
-                  <el-select v-model="settings.note_color" size="small" class="color-select">
-                    <el-option label="灰" value="gray" />
+                  <el-select
+                    v-model="settings.filename_color"
+                    size="small"
+                    :disabled="!settings.show_filename"
+                    class="color-select"
+                  >
                     <el-option label="深灰" value="dark_gray" />
                     <el-option label="黑" value="black" />
+                    <el-option label="灰" value="gray" />
                     <el-option label="蓝" value="blue" />
                   </el-select>
-                </template>
-              </div>
-              <el-input
-                v-if="settings.reserve_note_placeholder"
-                v-model="settings.note_placeholder_text"
-                size="small"
-                placeholder="未填说明时的占位文字"
-              />
-              <details class="filename-rules-details">
-                <summary>文件名处理规则</summary>
-              <div class="filename-rules">
-                <div
-                  v-for="(rule, idx) in settings.filename_rules"
-                  :key="rule.id"
-                  class="filename-rule"
-                  :class="{ 'filename-rule-keep': rule.kind === 'keep' }"
-                >
-                  <el-select v-model="rule.kind" size="small" class="rule-kind">
-                    <el-option label="删除" value="remove" />
-                    <el-option label="替换" value="replace" />
-                    <el-option label="前缀" value="prefix" />
-                    <el-option label="后缀" value="suffix" />
-                    <el-option label="保留" value="keep" />
-                  </el-select>
-                  <template v-if="rule.kind === 'replace'">
-                    <el-input v-model="rule.value" size="small" placeholder="原文" />
-                    <el-input v-model="rule.replacement" size="small" placeholder="替换为" />
-                  </template>
-                  <template v-else-if="rule.kind === 'keep'">
-                    <el-checkbox v-model="rule.keep_time" size="small">时</el-checkbox>
-                    <el-checkbox v-model="rule.keep_number" size="small">号</el-checkbox>
-                    <el-checkbox v-model="rule.keep_text" size="small">文</el-checkbox>
-                    <el-input v-model="rule.replacement" size="small" placeholder="名称" />
-                    <el-select v-model="rule.separator" size="small" class="separator-select">
-                      <el-option label="_" value="_" />
-                      <el-option label="-" value="-" />
-                      <el-option label="空格" value=" " />
+                </div>
+                <div class="filename-panel-row">
+                  <el-switch v-model="settings.reserve_note_placeholder" size="small" active-text="说明栏" />
+                  <template v-if="settings.reserve_note_placeholder">
+                    <el-select v-model="settings.note_font_family" size="small" class="font-select">
+                      <el-option label="楷体" value="kaiti" />
+                      <el-option label="仿宋" value="fangsong" />
+                      <el-option label="宋体" value="serif" />
+                      <el-option label="无衬线" value="sans" />
+                    </el-select>
+                    <el-input-number
+                      v-model="settings.note_font_size_pt"
+                      size="small"
+                      :min="6"
+                      :max="18"
+                      controls-position="right"
+                      class="font-size"
+                    />
+                    <span class="unit-label">pt</span>
+                    <el-select v-model="settings.note_color" size="small" class="color-select">
+                      <el-option label="灰" value="gray" />
+                      <el-option label="深灰" value="dark_gray" />
+                      <el-option label="黑" value="black" />
+                      <el-option label="蓝" value="blue" />
                     </el-select>
                   </template>
-                  <template v-else>
-                    <el-input v-model="rule.value" size="small" :placeholder="rulePlaceholder(rule.kind)" />
-                  </template>
-                  <el-button size="small" text type="danger" @click="removeFilenameRule(idx)">-</el-button>
                 </div>
-              </div>
-              <el-button size="small" text @click="addFilenameRule">+ 规则</el-button>
-              </details>
-            </div>
-          </el-form-item>
-
-          <el-form-item class="workspace-action-row">
-            <div class="action-row">
-              <el-button
-                type="success"
-                size="small"
-                @click="handleStartGenerate"
-                :loading="generating"
-                :disabled="analyzing || !analysis || !includedImages.length"
-              >
-                生成文档
-              </el-button>
-              <el-switch v-model="settings.doclet_layout_tips" size="small" active-text="提示" />
-              <span v-if="analyzing" class="analyze-hint">分析中…</span>
-            </div>
-          </el-form-item>
-        </el-form>
-      </div>
-
-      <div
-        class="panel-resizer"
-        role="separator"
-        aria-label="调整设置区宽度"
-        aria-orientation="vertical"
-        @pointerdown="onPanelResize"
-      />
-
-      <div class="result-panel">
-        <template v-if="analysis">
-          <div v-if="generatedResult" class="generated-result">
-            <div class="generated-meta">
-              <strong>已生成</strong>
-              <div v-for="path in generatedOutputPaths" :key="path" class="output-path">{{ path }}</div>
-              <div v-for="warning in generatedResult.warnings || []" :key="warning" role="alert" class="field-hint">{{ warning }}</div>
-            </div>
-            <div class="generated-actions">
-              <FileContinueMenu :paths="generatedOutputPaths" source="图片排版" size="small" :disabled="generating" />
-              <el-button size="small" type="primary" text @click="openGeneratedOutput">打开文件</el-button>
-              <el-button v-for="(dir, index) in generatedOutputDirectories" :key="dir" size="small" type="primary" text :title="dir" @click="openGeneratedDirectory(dir)">{{ generatedOutputDirectories.length > 1 ? `打开文件夹 ${index + 1}` : '打开文件夹' }}</el-button>
-            </div>
-          </div>
-
-          <div v-if="isFrameSequence" class="sequence-mode-note">
-            <strong>抽帧</strong>
-            <span>{{ includedImages.length }} 张 / 排除 {{ excludedCount }}</span>
-            <el-switch
-              v-model="settings.use_source_exclusions"
-              size="small"
-              inline-prompt
-              active-text="沿用排除"
-              inactive-text="全载入"
-            />
-          </div>
-
-          <div class="recommendation-bar">
-            <div class="recommendation-block">
-              <span class="recommendation-title">导入</span>
-              <span class="recommendation-text">{{ analysis.recommended.reason }}</span>
-              <el-button size="small" text @click="applyImportRecommendation">应用</el-button>
-            </div>
-            <div class="recommendation-block is-current">
-              <span class="recommendation-title">当前</span>
-              <span class="recommendation-text">
-                {{ layoutAwareRecommendation?.reason }}
-                <template v-if="importRecommendationDrifted"> · 已偏离导入方案</template>
-              </span>
-              <el-button size="small" text type="primary" @click="applyCurrentLayoutRecommendation">应用</el-button>
-            </div>
-          </div>
-
-          <div class="preview-section">
-            <div class="section-head">
-              <div class="page-nav-group">
-                <h4>预览</h4>
-                <div class="page-nav-controls control-cluster" role="group" aria-label="预览翻页">
-                  <el-button-group>
-                    <el-button size="small" aria-label="上一页" :disabled="currentPageIndex <= 0" @click="prevPage">‹</el-button>
-                    <el-button size="small" aria-label="下一页" :disabled="currentPageIndex >= totalPages - 1" @click="nextPage">›</el-button>
-                  </el-button-group>
-                  <span class="page-indicator">{{ currentPageIndex + 1 }}/{{ totalPages }}</span>
-                </div>
-              </div>
-              <div class="preview-toolbar action-row">
-                <span>{{ previewImages.length }} 图</span>
-                <div class="control-cluster" role="group" aria-label="预览缩放">
-                  <el-button-group>
-                    <el-button size="small" aria-label="缩小预览" @click="adjustPageZoom(-10)">−</el-button>
-                    <el-button size="small" aria-label="放大预览" @click="adjustPageZoom(10)">+</el-button>
-                  </el-button-group>
-                  <el-slider v-model="pageZoom" :min="20" :max="200" :step="5" class="zoom-slider" aria-label="预览缩放比例" />
-                  <span class="zoom-value">{{ pageZoom }}%</span>
-                </div>
-                <el-button class="preview-generate-action" size="small" type="success" :loading="generating" :disabled="analyzing || !includedImages.length" @click="handleStartGenerate">生成文档</el-button>
-              </div>
-            </div>
-
-            <div class="page-scale-bar">
-              <el-radio-group v-model="scaleScope" size="small">
-                <el-radio-button value="all" title="修改全局比例会清除所有本页覆盖">全局（重置局部）</el-radio-button>
-                <el-radio-button value="current">本页</el-radio-button>
-              </el-radio-group>
-
-              <template v-if="scaleScope === 'all'">
-                <el-slider
-                  :model-value="globalScalePercent"
-                  :min="30"
-                  :max="140"
-                  :step="1"
-                  class="page-scale-slider"
-                  @input="setGlobalScale"
+                <el-input
+                  v-if="settings.reserve_note_placeholder"
+                  v-model="settings.note_placeholder_text"
+                  size="small"
+                  placeholder="未填说明时的占位文字"
                 />
-                <span class="scale-percent">{{ globalScalePercent }}%</span>
-                <el-button size="small" text type="primary" @click="autoFitAllPagesScale">智能</el-button>
-                <el-button v-if="hasAnySavedScales || globalScalePercent !== 100" size="small" text type="danger" @click="resetAllPageScales">重置</el-button>
-              </template>
+                <details class="filename-rules-details">
+                  <summary>文件名处理规则</summary>
+                  <div class="filename-rules">
+                    <div
+                      v-for="(rule, idx) in settings.filename_rules"
+                      :key="rule.id"
+                      class="filename-rule"
+                      :class="{ 'filename-rule-keep': rule.kind === 'keep' }"
+                    >
+                      <el-select v-model="rule.kind" size="small" class="rule-kind">
+                        <el-option label="删除" value="remove" />
+                        <el-option label="替换" value="replace" />
+                        <el-option label="前缀" value="prefix" />
+                        <el-option label="后缀" value="suffix" />
+                        <el-option label="保留" value="keep" />
+                      </el-select>
+                      <template v-if="rule.kind === 'replace'">
+                        <el-input v-model="rule.value" size="small" placeholder="原文" />
+                        <el-input v-model="rule.replacement" size="small" placeholder="替换为" />
+                      </template>
+                      <template v-else-if="rule.kind === 'keep'">
+                        <el-checkbox v-model="rule.keep_time" size="small">时</el-checkbox>
+                        <el-checkbox v-model="rule.keep_number" size="small">号</el-checkbox>
+                        <el-checkbox v-model="rule.keep_text" size="small">文</el-checkbox>
+                        <el-input v-model="rule.replacement" size="small" placeholder="名称" />
+                        <el-select v-model="rule.separator" size="small" class="separator-select">
+                          <el-option label="_" value="_" />
+                          <el-option label="-" value="-" />
+                          <el-option label="空格" value=" " />
+                        </el-select>
+                      </template>
+                      <template v-else>
+                        <el-input v-model="rule.value" size="small" :placeholder="rulePlaceholder(rule.kind)" />
+                      </template>
+                      <el-button size="small" text type="danger" @click="removeFilenameRule(idx)">-</el-button>
+                    </div>
+                  </div>
+                  <el-button size="small" text @click="addFilenameRule">+ 规则</el-button>
+                </details>
+              </div>
+            </el-form-item>
 
-              <template v-else>
-                <el-slider
-                  v-model="activePageScale"
-                  :min="30"
-                  :max="140"
-                  :step="1"
-                  class="page-scale-slider"
-                />
-                <span class="scale-percent">{{ activePageScale }}%</span>
-                <el-button size="small" text type="primary" @click="autoFitCurrentPageScale">智能</el-button>
-                <el-button size="small" text :disabled="!isCurrentPageDirty && !hasSavedScale" @click="saveCurrentPageScale">应用</el-button>
-                <el-button size="small" text @click="cancelCurrentPageScale">取消</el-button>
-                <el-button v-if="hasSavedScale" size="small" text type="info" @click="resetCurrentPageScale">恢复</el-button>
-              </template>
-            </div>
-
-            <div
-              v-if="settings.doclet_layout_tips && currentPageConflictState.worstColor !== 'ok'"
-              class="doclet-tip-bar"
-              :class="`tip-${currentPageConflictState.worstColor}`"
-            >
-              <DocletSprite :size="22" :motion="currentPageConflictState.worstColor === 'blue' ? 'review' : 'working'" />
-              <span class="doclet-tip-text">{{ currentPageConflictState.docletTip }}</span>
-            </div>
-
-            <div class="page-preview-shell">
-              <div class="page-preview" :class="resolvedOrientation" :style="previewPageStyle">
-                <div
-                  class="preview-grid"
-                  :class="{ 'preview-grid-flow': settings.output_format === 'docx' && !settings.use_table }"
-                  :style="previewGridStyle"
+            <el-form-item class="workspace-action-row">
+              <div class="action-row">
+                <el-button
+                  type="primary"
+                  size="small"
+                  @click="handleStartGenerate"
+                  :loading="generating"
+                  :disabled="analyzing || !analysis || !includedImages.length"
                 >
-                  <div
-                    v-for="(img, idx) in previewSlots"
-                    :key="idx"
-                    class="preview-cell"
-                    :class="{
-                      'preview-cell-bordered': settings.border_enabled && !isFlowLayout,
-                      'preview-cell-white-border': settings.border_enabled && !isFlowLayout && settings.border_color === 'white',
-                      'preview-cell-no-name': !hasCellCaption(img),
-                      'preview-cell-flow': settings.output_format === 'docx' && !settings.use_table,
-                    }"
-                    :style="previewCellStyle"
+                  生成文档
+                </el-button>
+                <el-switch v-model="settings.doclet_layout_tips" size="small" active-text="提示" />
+                <span v-if="analyzing" class="analyze-hint">分析中…</span>
+              </div>
+            </el-form-item>
+          </el-form>
+        </div>
+
+        <div
+          class="panel-resizer"
+          role="separator"
+          aria-label="调整设置区宽度"
+          aria-orientation="vertical"
+          @pointerdown="onPanelResize"
+        />
+
+        <div class="result-panel">
+          <template v-if="analysis">
+            <div v-if="generatedResult" class="generated-result">
+              <div class="generated-meta">
+                <strong>已生成</strong>
+                <div v-for="path in generatedOutputPaths" :key="path" class="output-path">{{ path }}</div>
+                <div v-for="warning in generatedResult.warnings || []" :key="warning" role="alert" class="field-hint">
+                  {{ warning }}
+                </div>
+              </div>
+              <div class="generated-actions">
+                <FileContinueMenu :paths="generatedOutputPaths" source="图片排版" size="small" :disabled="generating" />
+                <template v-if="generatedOutputPaths.length > 1">
+                  <el-button
+                    v-for="(path, idx) in generatedOutputPaths"
+                    :key="path"
+                    size="small"
+                    type="primary"
+                    text
+                    :title="path"
+                    @click="openGeneratedOutput(path)"
+                    >打开文件 {{ idx + 1 }}</el-button
                   >
-                    <template v-if="img">
-                      <div
-                        v-if="settings.caption_position === 'above' && hasCellCaption(img)"
-                        class="preview-caption preview-caption-above"
-                        :style="previewCaptionStyle(img, idx)"
+                </template>
+                <el-button v-else size="small" type="primary" text @click="openGeneratedOutput()">打开文件</el-button>
+                <el-button
+                  v-for="(dir, index) in generatedOutputDirectories"
+                  :key="dir"
+                  size="small"
+                  type="primary"
+                  text
+                  :title="dir"
+                  @click="openGeneratedDirectory(dir)"
+                  >{{ generatedOutputDirectories.length > 1 ? `打开文件夹 ${index + 1}` : '打开文件夹' }}</el-button
+                >
+              </div>
+            </div>
+
+            <div v-if="isFrameSequence" class="sequence-mode-note">
+              <strong>抽帧</strong>
+              <span>{{ includedImages.length }} 张 / 排除 {{ excludedCount }}</span>
+              <el-switch
+                v-model="settings.use_source_exclusions"
+                size="small"
+                inline-prompt
+                active-text="沿用排除"
+                inactive-text="全载入"
+              />
+            </div>
+
+            <div class="recommendation-bar">
+              <div class="recommendation-block">
+                <span class="recommendation-title">导入</span>
+                <span class="recommendation-text">{{ analysis.recommended.reason }}</span>
+                <el-button size="small" text @click="() => applyImportRecommendation()">应用</el-button>
+              </div>
+              <div class="recommendation-block is-current">
+                <span class="recommendation-title">当前</span>
+                <span class="recommendation-text">
+                  {{ layoutAwareRecommendation?.reason }}
+                  <template v-if="importRecommendationDrifted"> · 已偏离导入方案</template>
+                </span>
+                <el-button size="small" text type="primary" @click="() => applyCurrentLayoutRecommendation()"
+                  >应用</el-button
+                >
+              </div>
+            </div>
+
+            <div class="preview-section">
+              <div class="section-head">
+                <div class="page-nav-group">
+                  <h4>预览</h4>
+                  <div class="page-nav-controls control-cluster" role="group" aria-label="预览翻页">
+                    <el-button-group>
+                      <el-button size="small" aria-label="上一页" :disabled="currentPageIndex <= 0" @click="prevPage"
+                        >‹</el-button
                       >
-                        <div v-if="settings.show_filename" class="preview-name preview-name-above" :style="previewNameStyle">
-                          <span v-for="(line, lineIdx) in fileNameLines(img.path)" :key="`${lineIdx}-${line}`">{{
-                            line
-                          }}</span>
-                        </div>
-                        <div v-if="noteLines(img.path).length" class="preview-note" :style="previewNoteStyle">
-                          <span v-for="(line, lineIdx) in noteLines(img.path)" :key="`note-${lineIdx}-${line}`">{{
-                            line
-                          }}</span>
-                        </div>
-                      </div>
-                      <div
-                        class="preview-image-area"
-                        :style="[previewImageAreaStyle, previewImageAreaContainerStyle(idx)]"
-                        data-paddler="image-area"
+                      <el-button
+                        size="small"
+                        aria-label="下一页"
+                        :disabled="currentPageIndex >= totalPages - 1"
+                        @click="nextPage"
+                        >›</el-button
                       >
-                        <img :src="imageSrc(img.path)" :alt="fileName(img.path)" :style="previewImageStyle(img, idx)" />
-                      </div>
-                      <div
-                        v-if="settings.caption_position !== 'above' && hasCellCaption(img)"
-                        class="preview-caption"
-                        :style="previewCaptionStyle(img, idx)"
-                      >
-                        <div v-if="settings.show_filename" class="preview-name" :style="previewNameStyle">
-                          <span v-for="(line, lineIdx) in fileNameLines(img.path)" :key="`${lineIdx}-${line}`">{{
-                            line
-                          }}</span>
+                    </el-button-group>
+                    <span class="page-indicator">{{ currentPageIndex + 1 }}/{{ totalPages }}</span>
+                  </div>
+                </div>
+                <div class="preview-toolbar action-row">
+                  <span>{{ previewImages.length }} 图</span>
+                  <div class="control-cluster" role="group" aria-label="预览缩放">
+                    <el-button-group>
+                      <el-button size="small" aria-label="缩小预览" @click="adjustPageZoom(-10)">−</el-button>
+                      <el-button size="small" aria-label="放大预览" @click="adjustPageZoom(10)">+</el-button>
+                    </el-button-group>
+                    <el-slider
+                      v-model="pageZoom"
+                      :min="20"
+                      :max="200"
+                      :step="5"
+                      class="zoom-slider"
+                      aria-label="预览缩放比例"
+                    />
+                    <span class="zoom-value">{{ pageZoom }}%</span>
+                  </div>
+                  <el-button
+                    class="preview-generate-action"
+                    size="small"
+                    type="primary"
+                    plain
+                    :loading="generating"
+                    :disabled="analyzing || !includedImages.length"
+                    @click="handleStartGenerate"
+                    >生成文档</el-button
+                  >
+                </div>
+              </div>
+
+              <div class="page-scale-bar">
+                <el-radio-group v-model="scaleScope" size="small">
+                  <el-radio-button value="all" title="修改全局比例会清除所有本页覆盖">全局（重置局部）</el-radio-button>
+                  <el-radio-button value="current">本页</el-radio-button>
+                </el-radio-group>
+
+                <template v-if="scaleScope === 'all'">
+                  <el-slider
+                    :model-value="globalScalePercent"
+                    :min="30"
+                    :max="140"
+                    :step="1"
+                    class="page-scale-slider"
+                    @input="setGlobalScale"
+                  />
+                  <span class="scale-percent">{{ globalScalePercent }}%</span>
+                  <el-button size="small" text type="primary" @click="autoFitAllPagesScale">智能</el-button>
+                  <el-button
+                    v-if="hasAnySavedScales || globalScalePercent !== 100"
+                    size="small"
+                    text
+                    type="danger"
+                    @click="resetAllPageScales"
+                    >重置</el-button
+                  >
+                </template>
+
+                <template v-else>
+                  <el-slider v-model="activePageScale" :min="30" :max="140" :step="1" class="page-scale-slider" />
+                  <span class="scale-percent">{{ activePageScale }}%</span>
+                  <el-button size="small" text type="primary" @click="autoFitCurrentPageScale">智能</el-button>
+                  <el-button
+                    size="small"
+                    text
+                    :disabled="!isCurrentPageDirty && !hasSavedScale"
+                    @click="saveCurrentPageScale"
+                    >应用</el-button
+                  >
+                  <el-button size="small" text @click="cancelCurrentPageScale">取消</el-button>
+                  <el-button v-if="hasSavedScale" size="small" text type="info" @click="resetCurrentPageScale"
+                    >恢复</el-button
+                  >
+                </template>
+              </div>
+
+              <div
+                v-if="settings.doclet_layout_tips && currentPageConflictState.worstColor !== 'ok'"
+                class="doclet-tip-bar"
+                :class="`tip-${currentPageConflictState.worstColor}`"
+              >
+                <DocletSprite
+                  :size="22"
+                  :motion="currentPageConflictState.worstColor === 'blue' ? 'review' : 'working'"
+                />
+                <span class="doclet-tip-text">{{ currentPageConflictState.docletTip }}</span>
+              </div>
+
+              <div class="page-preview-shell">
+                <div class="page-preview" :class="resolvedOrientation" :style="previewPageStyle">
+                  <div
+                    class="preview-grid"
+                    :class="{ 'preview-grid-flow': settings.output_format === 'docx' && !settings.use_table }"
+                    :style="previewGridStyle"
+                  >
+                    <div
+                      v-for="(img, idx) in previewSlots"
+                      :key="idx"
+                      class="preview-cell"
+                      :class="{
+                        'preview-cell-bordered': settings.border_enabled && !isFlowLayout,
+                        'preview-cell-white-border':
+                          settings.border_enabled && !isFlowLayout && settings.border_color === 'white',
+                        'preview-cell-no-name': !hasCellCaption(img),
+                        'preview-cell-flow': settings.output_format === 'docx' && !settings.use_table,
+                      }"
+                      :style="previewCellStyle"
+                    >
+                      <template v-if="img">
+                        <div
+                          v-if="settings.caption_position === 'above' && hasCellCaption(img)"
+                          class="preview-caption preview-caption-above"
+                          :style="previewCaptionStyle(img, idx)"
+                        >
+                          <div
+                            v-if="settings.show_filename"
+                            class="preview-name preview-name-above"
+                            :style="previewNameStyle"
+                          >
+                            <span v-for="(line, lineIdx) in fileNameLines(img.path)" :key="`${lineIdx}-${line}`">{{
+                              line
+                            }}</span>
+                          </div>
+                          <div v-if="noteLines(img.path).length" class="preview-note" :style="previewNoteStyle">
+                            <span v-for="(line, lineIdx) in noteLines(img.path)" :key="`note-${lineIdx}-${line}`">{{
+                              line
+                            }}</span>
+                          </div>
                         </div>
-                        <div v-if="noteLines(img.path).length" class="preview-note" :style="previewNoteStyle">
-                          <span v-for="(line, lineIdx) in noteLines(img.path)" :key="`note-${lineIdx}-${line}`">{{
-                            line
-                          }}</span>
+                        <div
+                          class="preview-image-area"
+                          :style="[previewImageAreaStyle, previewImageAreaContainerStyle(idx)]"
+                          data-paddler="image-area"
+                        >
+                          <img
+                            :src="imageSrc(img.path)"
+                            :alt="fileName(img.path)"
+                            :style="previewImageStyle(img, idx)"
+                          />
                         </div>
-                      </div>
-                    </template>
+                        <div
+                          v-if="settings.caption_position !== 'above' && hasCellCaption(img)"
+                          class="preview-caption"
+                          :style="previewCaptionStyle(img, idx)"
+                        >
+                          <div v-if="settings.show_filename" class="preview-name" :style="previewNameStyle">
+                            <span v-for="(line, lineIdx) in fileNameLines(img.path)" :key="`${lineIdx}-${line}`">{{
+                              line
+                            }}</span>
+                          </div>
+                          <div v-if="noteLines(img.path).length" class="preview-note" :style="previewNoteStyle">
+                            <span v-for="(line, lineIdx) in noteLines(img.path)" :key="`note-${lineIdx}-${line}`">{{
+                              line
+                            }}</span>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div class="image-list">
-            <div class="section-head">
-              <h4>图片</h4>
+            <div class="image-list">
+              <div class="section-head">
+                <h4>图片</h4>
+              </div>
+              <ReorderableImageGrid
+                :items="orderedImages"
+                :name-resolver="imageItemName"
+                :meta-resolver="imageItemMeta"
+                :excluded-resolver="isImageExcluded"
+                :page-badge-resolver="imageBadgeResolver"
+                :annotation-resolver="getImageAnnotation"
+                :rotation-resolver="imageRotation"
+                :disabled="generating || analyzing"
+                @rotate="rotateImage"
+                preserve-aspect-ratio
+                :initial-zoom="130"
+                v-model:page-fraction="previewPageFraction"
+                empty-description="暂无图片"
+                @reorder="reorderLayoutImages"
+                @toggle-excluded="toggleImageExclusion"
+                @select-page="goToPage"
+                @update-annotation="handleUpdateAnnotation"
+              />
             </div>
-            <ReorderableImageGrid
-              :items="orderedImages"
-              :name-resolver="imageItemName"
-              :meta-resolver="imageItemMeta"
-              :excluded-resolver="isImageExcluded"
-              :page-badge-resolver="imageBadgeResolver"
-              :annotation-resolver="getImageAnnotation"
-              :rotation-resolver="imageRotation"
-              :disabled="generating"
-              @rotate="rotateImage"
-              preserve-aspect-ratio
-              :initial-zoom="130"
-              v-model:page-fraction="previewPageFraction"
-              empty-description="暂无图片"
-              @reorder="reorderLayoutImages"
-              @toggle-excluded="toggleImageExclusion"
-              @select-page="goToPage"
-              @update-annotation="handleUpdateAnnotation"
-            />
-          </div>
-        </template>
-        <WorkspaceEmptyState
-          v-else
-          scene="image-paddler"
-          class="result-empty-state"
-          :icon-url="imageLayoutIconUrl"
-          :title="analyzing ? '正在分析图片' : '等待添加图片'"
-          :description="analyzing ? '读取尺寸并计算智能网格…' : '添加文件夹或图片后，按当前设置预览 A4 排版与打印边距'"
-        >
-          <template #actions>
-            <el-button type="primary" plain size="default" :disabled="analyzing" @click="addImages">
-              选择图片
-            </el-button>
-            <el-button size="default" :disabled="analyzing" @click="addFolders">
-              添加文件夹
-            </el-button>
           </template>
-        </WorkspaceEmptyState>
+          <WorkspaceEmptyState
+            v-else
+            scene="image-paddler"
+            class="result-empty-state"
+            :icon-url="imageLayoutIconUrl"
+            :title="analyzing ? '正在分析图片' : '等待添加图片'"
+            :description="
+              analyzing ? '读取尺寸并计算智能网格…' : '添加文件夹或图片后，按当前设置预览 A4 排版与打印边距'
+            "
+          >
+            <template #actions>
+              <el-button type="primary" plain size="default" :disabled="analyzing" @click="addImages">
+                选择图片
+              </el-button>
+              <el-button size="default" :disabled="analyzing" @click="addFolders"> 添加文件夹 </el-button>
+            </template>
+          </WorkspaceEmptyState>
+        </div>
       </div>
-    </div>
 
-    <el-dialog
-      v-model="conflictDialogVisible"
-      title="排版冲突"
-      width="520px"
-      append-to-body
-      destroy-on-close
-    >
-      <div class="conflict-dialog-intro">
-        {{ conflictSummaryList.length }} 处可能重叠/超界，可直接生成或返回调整。
-      </div>
-      <el-table :data="conflictSummaryList" max-height="220" size="small" style="width: 100%">
-        <el-table-column prop="pageNumber" label="页" width="56" align="center">
-          <template #default="{ row }">P{{ row.pageNumber }}</template>
-        </el-table-column>
-        <el-table-column prop="displayName" label="图片" min-width="140" show-overflow-tooltip />
-        <el-table-column prop="reason" label="情况" min-width="120">
-          <template #default="{ row }">
-            <span :class="`conflict-tag-${row.color}`">{{ row.reason }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="" width="56" align="center">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="goToConflictPage(row.pageIndex)">查看</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <template #footer>
-        <span class="dialog-footer">
-          <el-button size="small" @click="conflictDialogVisible = false">返回</el-button>
-          <el-button size="small" type="primary" @click="executeForceGenerate">直接生成</el-button>
-        </span>
-      </template>
-    </el-dialog>
-  </ToolWorkspaceShell>
+      <el-dialog v-model="conflictDialogVisible" title="排版冲突" width="520px" append-to-body destroy-on-close>
+        <div class="conflict-dialog-intro">
+          {{ conflictSummaryList.length }} 处可能重叠/超界，可直接生成或返回调整。
+        </div>
+        <el-table :data="conflictSummaryList" max-height="220" size="small" style="width: 100%">
+          <el-table-column prop="pageNumber" label="页" width="56" align="center">
+            <template #default="{ row }">P{{ row.pageNumber }}</template>
+          </el-table-column>
+          <el-table-column prop="displayName" label="图片" min-width="140" show-overflow-tooltip />
+          <el-table-column prop="reason" label="情况" min-width="120">
+            <template #default="{ row }">
+              <span :class="`conflict-tag-${row.color}`">{{ row.reason }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="" width="56" align="center">
+            <template #default="{ row }">
+              <el-button link type="primary" size="small" @click="goToConflictPage(row.pageIndex)">查看</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <template #footer>
+          <span class="dialog-footer">
+            <el-button @click="conflictDialogVisible = false">返回</el-button>
+            <el-button type="primary" @click="executeForceGenerate">直接生成</el-button>
+          </span>
+        </template>
+      </el-dialog>
+    </ToolWorkspaceShell>
+  </div>
 </template>
 <script setup>
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
@@ -673,6 +815,7 @@ const {
   folders,
   analyzing,
   generating,
+  dragging,
   analysis,
   generatedResult,
   inputContext,
@@ -797,8 +940,45 @@ function hasCellCaption(img) {
 </script>
 
 <style scoped>
-.output-directory-control { width: 100%; min-width: 0; display: grid; gap: 6px; }
-.generated-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.image-paddler-view {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+
+.paddler-drop-overlay {
+  position: absolute;
+  z-index: 50;
+  display: grid;
+  inset: 12px;
+  pointer-events: none;
+  border: 2px dashed var(--docsy-primary);
+  border-radius: var(--docsy-radius);
+  background: color-mix(in srgb, var(--docsy-surface) 90%, transparent);
+  place-items: center;
+}
+
+.paddler-drop-message {
+  padding: 12px 24px;
+  color: var(--docsy-primary);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-primary-soft);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+
+.output-directory-control {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.generated-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 :deep(.workspace-content) {
   overflow: hidden;
 }
@@ -936,8 +1116,13 @@ function hasCellCaption(img) {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   width: 100%;
 }
-.per-page-group :deep(.el-radio-button) { min-width: 0; }
-.per-page-group :deep(.el-radio-button__inner) { width: 100%; padding-inline: 0; }
+.per-page-group :deep(.el-radio-button) {
+  min-width: 0;
+}
+.per-page-group :deep(.el-radio-button__inner) {
+  width: 100%;
+  padding-inline: 0;
+}
 
 .arrange-row {
   display: flex;
@@ -967,7 +1152,7 @@ function hasCellCaption(img) {
   border: 1px solid var(--docsy-border-subtle);
   background: var(--docsy-surface-muted);
   color: var(--docsy-text-strong);
-  font-size: clamp(7px, calc(var(--preview-cell) * .6), 10px);
+  font-size: clamp(7px, calc(var(--preview-cell) * 0.6), 10px);
   font-style: normal;
   display: inline-flex;
   align-items: center;
@@ -988,6 +1173,10 @@ function hasCellCaption(img) {
   align-items: center;
   gap: 6px;
   width: 100%;
+}
+
+.width-input-row :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .width-slider {
@@ -1215,6 +1404,7 @@ function hasCellCaption(img) {
 
 .page-scale-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
@@ -1222,6 +1412,10 @@ function hasCellCaption(img) {
   background: var(--docsy-surface-elevated);
   border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
+}
+
+.page-scale-bar :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .page-scale-slider {
@@ -1274,7 +1468,7 @@ function hasCellCaption(img) {
 .page-preview-shell {
   display: block;
   padding: 14px;
-  background: #deddd8;
+  background: var(--docsy-surface-muted);
   border: 1px solid var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);
   overflow: auto;
@@ -1443,21 +1637,41 @@ function hasCellCaption(img) {
     grid-template-columns: 64px minmax(0, 1fr) auto;
   }
 }
-</style>
 
-<style scoped>
-.section-head { flex-wrap: wrap; gap: 8px 12px; }
-.preview-toolbar { margin-left: auto; }
-.preview-generate-action { margin-left: 10px; }
+.section-head {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.preview-toolbar {
+  margin-left: auto;
+}
+.preview-generate-action {
+  margin-left: 10px;
+}
 .source-actions > :deep(.el-button + .el-button),
-.generated-actions > :deep(.el-button + .el-button) { margin-left: 0; }
-.settings-panel :deep(.el-form-item__label) { align-items: center; }
-</style>
+.generated-actions > :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.settings-panel :deep(.el-form-item__label) {
+  align-items: center;
+}
 
-<style scoped>
 @media (max-width: 800px) {
-  .paddler-layout { display: flex; flex-direction: column; flex: 0 0 auto; height: auto; overflow: visible; }
-  .settings-panel, .result-panel { width: 100% !important; max-height: none; overflow: visible; }
-  .result-panel { min-height: 320px; }
+  .paddler-layout {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    height: auto;
+    overflow: visible;
+  }
+  .settings-panel,
+  .result-panel {
+    width: 100% !important;
+    max-height: none;
+    overflow: visible;
+  }
+  .result-panel {
+    min-height: 320px;
+  }
 }
 </style>

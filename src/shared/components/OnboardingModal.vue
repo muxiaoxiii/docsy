@@ -15,13 +15,21 @@
       <div class="onboarding-header">
         <div class="header-badge">首次配置向导</div>
         <h2 class="header-title">
-          {{ step === 'select' ? '欢迎使用 Docsy 文档工具箱' : (isAllDone ? 'Docsy 已准备就绪！' : 'Doclet 正在为您准备组件') }}
+          {{
+            step === 'select'
+              ? '欢迎使用 Docsy 文档工具箱'
+              : isAllDone
+                ? 'Docsy 已准备就绪！'
+                : 'Doclet 正在为您准备组件'
+          }}
         </h2>
         <p class="header-subtitle">
           {{
             step === 'select'
               ? '视频抽帧与 PDF 预览等功能需要外部组件；基础 PDF 合并、拆分已内置。您可以选择安装，也可跳过后在设置中配置。'
-              : (isAllDone ? '所选组件已配置完毕，现在可以开始畅享完整的文档处理体验了。' : '小狗 Doclet 正在后台加紧处理，请稍候…')
+              : isAllDone
+                ? '所选组件已配置完毕，现在可以开始畅享完整的文档处理体验了。'
+                : '小狗 Doclet 正在后台加紧处理，请稍候…'
           }}
         </p>
       </div>
@@ -45,15 +53,62 @@
           @click="toggleTool(item.tool)"
         >
           <div class="card-checkbox" @click.stop>
-            <el-checkbox
-              :model-value="selectedTools.includes(item.tool)"
-              @change="() => toggleTool(item.tool)"
-            />
+            <el-checkbox :model-value="selectedTools.includes(item.tool)" @change="() => toggleTool(item.tool)" />
           </div>
-          <div class="card-icon" :style="{ backgroundColor: item.color + '15', color: item.color }">
-            <el-icon :size="22">
-              <component :is="item.icon" />
-            </el-icon>
+          <div class="card-icon" :style="{ backgroundColor: item.softColor, color: item.color }">
+            <svg
+              v-if="item.tool === 'ffmpeg'"
+              class="cap-svg cap-svg--ffmpeg"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.8" />
+              <path
+                d="M 7 5 V 8 M 12 5 V 8 M 17 5 V 8 M 7 16 V 19 M 12 16 V 19 M 17 16 V 19"
+                stroke="currentColor"
+                stroke-width="1.4"
+              />
+              <polygon class="cap-play" points="10.2,9.2 15.5,12 10.2,14.8" fill="currentColor" />
+            </svg>
+            <svg
+              v-else-if="item.tool === 'poppler'"
+              class="cap-svg cap-svg--poppler"
+              viewBox="0 0 24 24"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M 6 3.5 H 14.5 L 18.5 7.5 V 20.5 H 6 Z"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linejoin="round"
+              />
+              <path d="M 9 11 H 15 M 9 15 H 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              <line
+                class="cap-scan"
+                x1="5"
+                y1="9"
+                x2="19"
+                y2="9"
+                stroke="var(--docsy-accent)"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+            <svg v-else class="cap-svg cap-svg--qpdf" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="4" y="4" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7" />
+              <rect x="13" y="13" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.7" />
+              <path
+                class="cap-link"
+                d="M 11 7.5 H 16.5 V 13"
+                stroke="var(--docsy-accent)"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-dasharray="2.5 2.5"
+              />
+            </svg>
           </div>
           <div class="card-content">
             <div class="card-title-row">
@@ -62,22 +117,17 @@
               <el-tag v-else size="small" type="info" effect="plain">{{ item.toolLabel }}</el-tag>
             </div>
             <p class="card-desc">{{ item.desc }}</p>
-            <div class="card-detail">对应依赖：<code>{{ item.toolName }}</code>（{{ item.detail }}）</div>
+            <div class="card-detail">
+              对应依赖：<code>{{ item.toolName }}</code
+              >（{{ item.detail }}）
+            </div>
           </div>
         </div>
       </div>
 
       <div class="onboarding-footer">
-        <el-button size="large" class="skip-btn" @click="handleSkip">
-          全部跳过，稍后自行安装
-        </el-button>
-        <el-button
-          size="large"
-          type="primary"
-          class="submit-btn"
-          :disabled="selectedCount === 0"
-          @click="startSetup"
-        >
+        <el-button size="large" class="skip-btn" @click="handleSkip"> 全部跳过，稍后自行安装 </el-button>
+        <el-button size="large" type="primary" class="submit-btn" :disabled="selectedCount === 0" @click="startSetup">
           开始配置所选组件 ({{ selectedCount }})
         </el-button>
       </div>
@@ -86,7 +136,18 @@
     <!-- Step 2: Doclet Working & Installation Progress -->
     <div v-else class="onboarding-step-progress">
       <div class="doclet-mascot-box">
-        <DocletWorkingPet :message="currentStatusText" :motion="isAllDone ? 'celebrate' : activeSetupItems.some(item => item.status === 'installing') ? 'working' : activeSetupItems.some(item => item.status === 'error') ? 'error' : 'waiting'" />
+        <DocletWorkingPet
+          :message="currentStatusText"
+          :motion="
+            isAllDone
+              ? 'celebrate'
+              : activeSetupItems.some((item) => item.status === 'installing')
+                ? 'working'
+                : activeSetupItems.some((item) => item.status === 'error')
+                  ? 'error'
+                  : 'waiting'
+          "
+        />
       </div>
 
       <el-progress
@@ -97,11 +158,7 @@
       />
 
       <div class="progress-task-list">
-        <div
-          v-for="item in activeSetupItems"
-          :key="item.tool"
-          class="progress-task-item"
-        >
+        <div v-for="item in activeSetupItems" :key="item.tool" class="progress-task-item">
           <div class="task-info">
             <span class="task-title">{{ item.title }}</span>
             <span class="task-tool">({{ item.toolLabel }})</span>
@@ -118,25 +175,15 @@
       </div>
 
       <div v-if="!isAllDone && isMac" class="progress-notice">
-        💡 系统终端正在合并安装所选组件。当组件安装完成，上方状态将自动点亮为「✓ 已就绪」。您可以随时点击下方按钮进入 Docsy，后台将持续进行。
+        💡 系统终端正在合并安装所选组件。当组件安装完成，上方状态将自动点亮为「✓ 已就绪」。您可以随时点击下方按钮进入
+        Docsy，后台将持续进行。
       </div>
 
       <div class="onboarding-footer progress-footer">
-        <el-button
-          v-if="!isAllDone"
-          size="large"
-          class="skip-btn"
-          @click="handleSkip"
-        >
+        <el-button v-if="!isAllDone" size="large" class="skip-btn" @click="handleSkip">
           进入 Docsy，后台继续
         </el-button>
-        <el-button
-          v-if="isAllDone"
-          size="large"
-          type="primary"
-          class="finish-btn"
-          @click="finishOnboarding"
-        >
+        <el-button v-if="isAllDone" size="large" type="primary" class="finish-btn" @click="finishOnboarding">
           🚀 开启 Docsy 之旅
         </el-button>
       </div>
@@ -146,7 +193,6 @@
 
 <script setup>
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
-import { VideoCamera, Document, Files } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '../../stores/app.js'
 import { tauriCallSafe } from '../../core/tauriBridge.js'
@@ -157,6 +203,7 @@ const appStore = useAppStore()
 
 const visible = ref(false)
 const step = ref('select') // 'select' | 'progress'
+const startingSetup = ref(false)
 const isAllDone = ref(false)
 const currentStatusText = ref('Doclet 正在准备…')
 let pollTimer = null
@@ -176,8 +223,8 @@ const featureList = reactive([
     title: '视频智能抽帧与时间戳水印',
     desc: '按频率或时间间隔提取视频帧；时间戳水印需 FFmpeg 支持对应滤镜。',
     detail: '视频处理与文字滤镜',
-    color: '#0284c7',
-    icon: VideoCamera,
+    color: 'var(--docsy-primary)',
+    softColor: 'var(--docsy-primary-soft)',
     ready: false,
     status: 'pending', // 'pending' | 'installing' | 'ready' | 'error'
   },
@@ -188,8 +235,8 @@ const featureList = reactive([
     title: 'PDF 预览渲染与页眉页脚检测',
     desc: '提供 PDF 渲染预览和已有文本层提取，供页眉页脚检测使用；不提供扫描件 OCR。',
     detail: 'PDF 渲染与文本层提取',
-    color: '#10b981',
-    icon: Document,
+    color: 'var(--docsy-success)',
+    softColor: 'var(--docsy-success-soft)',
     ready: false,
     status: 'pending',
   },
@@ -200,8 +247,8 @@ const featureList = reactive([
     title: 'PDF 复杂结构兼容与无损优化',
     desc: '基础 PDF 合并、拆分已内置；Qpdf 用于复杂结构兼容回退及部分无损优化。',
     detail: 'PDF 线性化与结构处理',
-    color: '#8b5cf6',
-    icon: Files,
+    color: 'var(--docsy-accent)',
+    softColor: 'var(--docsy-accent-soft)',
     ready: false,
     status: 'pending',
   },
@@ -211,15 +258,11 @@ const selectedTools = ref(['ffmpeg', 'poppler', 'qpdf'])
 
 const selectedCount = computed(() => selectedTools.value.length)
 
-const activeSetupItems = computed(() =>
-  featureList.filter((f) => selectedTools.value.includes(f.tool)),
-)
+const activeSetupItems = computed(() => featureList.filter((f) => selectedTools.value.includes(f.tool)))
 
 const overallPercentage = computed(() => {
   if (activeSetupItems.value.length === 0) return 100
-  const completed = activeSetupItems.value.filter(
-    (item) => item.status === 'ready' || item.status === 'error',
-  ).length
+  const completed = activeSetupItems.value.filter((item) => item.status === 'ready' || item.status === 'error').length
   return Math.round((completed / activeSetupItems.value.length) * 100)
 })
 
@@ -254,98 +297,104 @@ async function probeInitialTools() {
 }
 
 async function startSetup() {
-  step.value = 'progress'
-  currentStatusText.value = 'Doclet 正在准备配置…'
+  if (startingSetup.value) return
+  startingSetup.value = true
+  try {
+    step.value = 'progress'
+    currentStatusText.value = 'Doclet 正在准备配置…'
 
-  const toInstall = activeSetupItems.value.filter((item) => !item.ready)
+    const toInstall = activeSetupItems.value.filter((item) => !item.ready)
 
-  if (toInstall.length === 0) {
-    isAllDone.value = true
-    currentStatusText.value = '所有勾选功能已全部就绪！'
-    return
-  }
-
-  for (const item of toInstall) {
-    item.status = 'installing'
-  }
-
-  if (isMac) {
-    currentStatusText.value = '已打开系统终端执行安装，Doclet 正在实时检测就绪状态…'
-    const started = await installToolsBatchViaTerminal(toInstall.map((item) => item.tool))
-    if (!started) {
-      currentStatusText.value = '唤起终端安装遇到问题，您可进入 Docsy 在「设置」中重试'
-      for (const item of toInstall) {
-        if (item.status !== 'ready') item.status = 'error'
-      }
+    if (toInstall.length === 0) {
+      isAllDone.value = true
+      currentStatusText.value = '所有勾选功能已全部就绪！'
       return
     }
 
-    clearPolling()
-    let checks = 0
-    pollTimer = setInterval(async () => {
-      checks++
-      let pendingCount = 0
-      for (const item of toInstall) {
-        if (item.status === 'ready') continue
-        const res = await tauriCallSafe('check_external_tool', { toolName: item.tool })
-        let ready = Boolean(res.ok && res.data?.available)
-        if (ready && item.tool === 'ffmpeg') {
-          const capability = await tauriCallSafe('check_ffmpeg')
-          ready = capability.ok && capability.data?.has_drawtext
-        }
-        if (ready) {
-          item.ready = true
-          item.status = 'ready'
-        } else {
-          pendingCount++
-        }
-      }
-      if (pendingCount === 0) {
-        clearPolling()
-        isAllDone.value = true
-        currentStatusText.value = '🎉 所有组件已成功安装并验证就绪！'
-        if (!visible.value) {
-          ElMessage.success('🎉 外部依赖组件已在后台全部安装就绪！')
-        }
-      } else if (checks >= 150) {
-        clearPolling()
-        currentStatusText.value = '检测超时（终端可能已被关闭），您可随时在「设置」中查看并重试'
+    for (const item of toInstall) {
+      item.status = 'installing'
+    }
+
+    if (isMac) {
+      currentStatusText.value = '已打开系统终端执行安装，Doclet 正在实时检测就绪状态…'
+      const started = await installToolsBatchViaTerminal(toInstall.map((item) => item.tool))
+      if (!started) {
+        currentStatusText.value = '唤起终端安装遇到问题，您可进入 Docsy 在「设置」中重试'
         for (const item of toInstall) {
           if (item.status !== 'ready') item.status = 'error'
         }
+        return
       }
-    }, 2000)
-  } else {
-    // Windows / other: 走托管包下载或后台安装
-    for (const item of toInstall) {
-      currentStatusText.value = `Doclet 正在为您配置 ${item.title}…`
-      const res = await tauriCallSafe('install_external_tool', { toolName: item.tool })
-      if (res.ok) {
-        // 复检工具可用性；FFmpeg 还必须具备 drawtext
-        const checkRes = await tauriCallSafe('check_external_tool', { toolName: item.tool })
-        let ready = Boolean(checkRes.ok && checkRes.data?.available)
-        if (ready && item.tool === 'ffmpeg') {
-          const capability = await tauriCallSafe('check_ffmpeg')
-          ready = capability.ok && capability.data?.has_drawtext
+
+      clearPolling()
+      let checks = 0
+      pollTimer = setInterval(async () => {
+        checks++
+        let pendingCount = 0
+        for (const item of toInstall) {
+          if (item.status === 'ready') continue
+          const res = await tauriCallSafe('check_external_tool', { toolName: item.tool })
+          let ready = Boolean(res.ok && res.data?.available)
+          if (ready && item.tool === 'ffmpeg') {
+            const capability = await tauriCallSafe('check_ffmpeg')
+            ready = capability.ok && capability.data?.has_drawtext
+          }
+          if (ready) {
+            item.ready = true
+            item.status = 'ready'
+          } else {
+            pendingCount++
+          }
         }
-        if (ready) {
-          item.ready = true
-          item.status = 'ready'
+        if (pendingCount === 0) {
+          clearPolling()
+          isAllDone.value = true
+          currentStatusText.value = '🎉 所有组件已成功安装并验证就绪！'
+          if (!visible.value) {
+            ElMessage.success('🎉 外部依赖组件已在后台全部安装就绪！')
+          }
+        } else if (checks >= 150) {
+          clearPolling()
+          currentStatusText.value = '检测超时（终端可能已被关闭），您可随时在「设置」中查看并重试'
+          for (const item of toInstall) {
+            if (item.status !== 'ready') item.status = 'error'
+          }
+        }
+      }, 2000)
+    } else {
+      // Windows / other: 走托管包下载或后台安装
+      for (const item of toInstall) {
+        currentStatusText.value = `Doclet 正在为您配置 ${item.title}…`
+        const res = await tauriCallSafe('install_external_tool', { toolName: item.tool })
+        if (res.ok) {
+          // 复检工具可用性；FFmpeg 还必须具备 drawtext
+          const checkRes = await tauriCallSafe('check_external_tool', { toolName: item.tool })
+          let ready = Boolean(checkRes.ok && checkRes.data?.available)
+          if (ready && item.tool === 'ffmpeg') {
+            const capability = await tauriCallSafe('check_ffmpeg')
+            ready = capability.ok && capability.data?.has_drawtext
+          }
+          if (ready) {
+            item.ready = true
+            item.status = 'ready'
+          } else {
+            item.ready = false
+            item.status = 'error'
+          }
         } else {
-          item.ready = false
           item.status = 'error'
         }
+      }
+      const allReady = toInstall.every((i) => i.status === 'ready')
+      if (allReady) {
+        isAllDone.value = true
+        currentStatusText.value = '🎉 外部组件配置流程已完成！'
       } else {
-        item.status = 'error'
+        currentStatusText.value = '部分组件安装遇到问题，可进入 Docsy 在设置中重试'
       }
     }
-    const allReady = toInstall.every((i) => i.status === 'ready')
-    if (allReady) {
-      isAllDone.value = true
-      currentStatusText.value = '🎉 外部组件配置流程已完成！'
-    } else {
-      currentStatusText.value = '部分组件安装遇到问题，可进入 Docsy 在设置中重试'
-    }
+  } finally {
+    startingSetup.value = false
   }
 }
 
@@ -418,8 +467,8 @@ onMounted(async () => {
   padding: 2px 10px;
   font-size: 11px;
   font-weight: 600;
-  color: #0284c7;
-  background: #e0f2fe;
+  color: var(--docsy-primary);
+  background: var(--docsy-primary-soft);
   border-radius: var(--docsy-radius);
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -472,18 +521,18 @@ onMounted(async () => {
 }
 
 .feature-card:hover {
-  border-color: #93c5fd;
-  background: #f8fbff;
+  border-color: color-mix(in srgb, var(--docsy-primary) 50%, var(--docsy-border-subtle));
+  background: color-mix(in srgb, var(--docsy-primary-soft) 45%, var(--docsy-surface-elevated));
 }
 
 .feature-card.is-selected {
-  border-color: #3b82f6;
-  background: #f0f7ff;
+  border-color: var(--docsy-primary);
+  background: var(--docsy-primary-soft);
 }
 
 .feature-card.is-ready {
-  border-color: #a7f3d0;
-  background: #f0fdf4;
+  border-color: var(--docsy-conflict-green-border);
+  background: var(--docsy-success-soft);
 }
 
 .card-checkbox {
@@ -508,8 +557,52 @@ onMounted(async () => {
 
 .card-icon :deep(svg),
 .card-icon svg {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+}
+
+.cap-play {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cap-pulse 2.4s ease-in-out infinite;
+}
+
+.cap-scan {
+  animation: cap-scan-slide 2.4s ease-in-out infinite;
+}
+
+.cap-link {
+  animation: cap-dash 2s linear infinite;
+}
+
+@keyframes cap-pulse {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes cap-scan-slide {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.5;
+  }
+  50% {
+    transform: translateY(8px);
+    opacity: 1;
+  }
+}
+
+@keyframes cap-dash {
+  to {
+    stroke-dashoffset: -10;
+  }
 }
 
 .card-content {
@@ -568,6 +661,10 @@ onMounted(async () => {
   border-top: 1px solid var(--el-border-color-lighter);
 }
 
+.onboarding-footer :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
 .skip-btn {
   color: var(--el-text-color-secondary);
 }
@@ -592,8 +689,6 @@ onMounted(async () => {
   align-items: center;
   margin-bottom: 18px;
 }
-
-
 
 .progress-bar {
   width: 100%;
@@ -640,5 +735,4 @@ onMounted(async () => {
 .progress-footer {
   width: 100%;
 }
-
 </style>
