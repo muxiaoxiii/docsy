@@ -91,3 +91,7 @@ node_modules
 # doc2x sidecar binary (prepared by scripts/prepare-doc2x.mjs)
 src-tauri/runtime/bin/doc2x
 src-tauri/runtime/bin/doc2x.exe
+
+# Local release upload credentials and staging artifacts
+.env.local
+dist-release/

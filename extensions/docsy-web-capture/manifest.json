@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Docsy 网页长图 / PDF 采集器",
+  "short_name": "Docsy Capture",
+  "version": "1.0.0",
+  "description": "免 VIP 纯本地高精度网页矢量 PDF 与双 PPI 采集插件：正文原图无损保留、外围低画质降采、可视化区域标注，并直传 Docsy 长图切片与合并。",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Docsy 网页采集",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "debugger",
+    "activeTab",
+    "tabs",
+    "scripting",
+    "downloads",
+    "storage",
+    "offscreen",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://*/*",
+    "http://*/*"
+  ],
+  "commands": {
+    "capture-to-docsy": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "一键采集当前网页为矢量 PDF 并发送到 Docsy"
+    },
+    "toggle-annotator": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "打开 / 关闭网页双 PPI 区域标注工具"
+    }
+  }
+}

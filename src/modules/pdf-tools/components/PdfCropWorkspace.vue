@@ -133,6 +133,28 @@
             style="width: 200px"
           />
         </div>
+        <div class="crop-controls">
+          <span>图像 PPI</span>
+          <el-select v-model="cropPpiPreset" :disabled="busy" style="width: 175px">
+            <el-option label="保持原分辨率（无损）" value="lossless" />
+            <el-option label="200 PPI（均衡清晰）" value="200" />
+            <el-option label="150 PPI（扫描件推荐）" value="150" />
+            <el-option label="100 PPI（紧凑小体积）" value="100" />
+            <el-option label="72 PPI（极小预览）" value="72" />
+            <el-option label="自定义 PPI" value="custom" />
+          </el-select>
+          <el-input-number
+            v-if="cropPpiPreset === 'custom'"
+            v-model="customPpi"
+            :disabled="busy"
+            :min="50"
+            :max="600"
+            :step="10"
+            size="small"
+            controls-position="right"
+            style="width: 108px"
+          />
+        </div>
         <div class="crop-safety-note">
           多页按各自页面比例裁剪，请翻页核对。裁剪仅隐藏框外内容，不用于删除敏感信息；修改后数字签名可能失效。
         </div>
@@ -186,8 +208,32 @@ const file = ref(''),
   busy = ref(false)
 const scope = ref('current'),
   pageText = ref(''),
+  cropPpiPreset = ref('lossless'),
+  customPpi = ref(150),
   box = ref([0, 0, 1, 1]),
   surface = ref(null)
+const targetPpi = computed({
+  get: () => {
+    if (cropPpiPreset.value === 'lossless') return null
+    if (cropPpiPreset.value === 'custom') return Math.max(50, Math.min(600, Math.round(Number(customPpi.value) || 150)))
+    const num = Number(cropPpiPreset.value)
+    return Number.isFinite(num) && num >= 50 ? num : null
+  },
+  set: (val) => {
+    if (val === null || val === undefined || val === '' || val === 'lossless') {
+      cropPpiPreset.value = 'lossless'
+      return
+    }
+    const num = Math.max(50, Math.min(600, Math.round(Number(val) || 150)))
+    const str = String(num)
+    if (['200', '150', '100', '72'].includes(str)) {
+      cropPpiPreset.value = str
+    } else {
+      cropPpiPreset.value = 'custom'
+      customPpi.value = num
+    }
+  },
+})
 const handles = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const labels = {
   nw: '左上角',
@@ -218,7 +264,7 @@ const cropMetrics = computed(() => {
   }
 })
 let drag = null
-watch([box, scope, pageText, page], () => {
+watch([box, scope, pageText, page, cropPpiPreset, customPpi], () => {
   output.value = ''
 })
 let loadRequest = 0
@@ -232,6 +278,8 @@ function clearFile() {
   page.value = 1
   scope.value = 'current'
   pageText.value = ''
+  cropPpiPreset.value = 'lossless'
+  customPpi.value = 150
   box.value = [0, 0, 1, 1]
 }
 async function loadFile(path) {
@@ -306,8 +354,12 @@ async function exportPdf() {
   busy.value = true
   try {
     const [left, top, right, bottom] = box.value
+    const cropArgs = { inputPath: file.value, outputDir: outputDir.value, pages, left, top, right, bottom }
+    if (targetPpi.value !== null) {
+      cropArgs.targetPpi = targetPpi.value
+    }
     const r = await tauriCallSafe('crop_pdf_pages', {
-      args: { inputPath: file.value, outputDir: outputDir.value, pages, left, top, right, bottom },
+      args: cropArgs,
     })
     if (r.ok) {
       output.value = r.data
@@ -349,6 +401,9 @@ defineExpose({
   isBusy: () => busy.value,
   box,
   cropMetrics,
+  cropPpiPreset,
+  customPpi,
+  targetPpi,
   setMarginPct,
   applyCropPreset,
   exportPdf,

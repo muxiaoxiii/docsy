@@ -64,6 +64,18 @@ def sha256_of(path: Path) -> str:
 def platform_of(name: str) -> str:
     """根据文件名判断平台与架构。"""
     lower = name.lower()
+    if lower.startswith("docsy-cli"):
+        if "macos-aarch64" in lower:
+            return "cli-macos"
+        if "macos-x64" in lower:
+            return "cli-macos-intel"
+        if "windows-x86" in lower:
+            return "cli-windows-x86"
+        if "windows-x64" in lower:
+            return "cli-windows"
+        return "other"
+    if lower.startswith("docsy-web-capture") and lower.endswith(".zip"):
+        return "web-capture"
     if lower.endswith(".dmg"):
         if "intel" in lower or "x86_64" in lower or lower.endswith("_x64.dmg"):
             return "macos-intel"

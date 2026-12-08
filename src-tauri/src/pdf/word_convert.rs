@@ -16,6 +16,13 @@ pub fn is_word_file(path: &str) -> bool {
     matches!(ext.as_str(), "doc" | "docx" | "docm")
 }
 
+fn wait_timeout_prompt(conversion_state: &Arc<ConversionState>) -> bool {
+    match crate::get_app_handle() {
+        Some(app) => conversion_state.wait_for_user_response(app),
+        None => false,
+    }
+}
+
 /// Run a child process with interactive timeout.
 /// When the initial timeout expires, calls `on_timeout` to ask the user whether to continue.
 /// If the user chooses to continue, waits another `timeout` period.
@@ -322,10 +329,9 @@ fn convert_doc_to_pdf_with_word(
         &script,
     ]);
 
-    let app = crate::get_app_handle().ok_or_else(|| anyhow::anyhow!("应用未初始化"))?;
     let output_result =
         run_process_with_interactive_timeout(&mut cmd, std::time::Duration::from_secs(60), &|| {
-            conversion_state.wait_for_user_response(app)
+            wait_timeout_prompt(conversion_state)
         })
         .context("Microsoft Word 转换失败")?;
 
@@ -383,10 +389,9 @@ fn convert_doc_to_pdf_with_wps(
         &script,
     ]);
 
-    let app = crate::get_app_handle().ok_or_else(|| anyhow::anyhow!("应用未初始化"))?;
     let output_result =
         run_process_with_interactive_timeout(&mut cmd, std::time::Duration::from_secs(60), &|| {
-            conversion_state.wait_for_user_response(app)
+            wait_timeout_prompt(conversion_state)
         })
         .context("WPS Writer 转换失败")?;
 
@@ -472,11 +477,10 @@ function run(argv) {
         .arg(script)
         .arg(staged.display().to_string())
         .arg(output.display().to_string());
-    let app = crate::get_app_handle().ok_or_else(|| anyhow::anyhow!("应用未初始化"))?;
     let result = run_process_with_interactive_timeout(
         &mut command,
         std::time::Duration::from_secs(60),
-        &|| conversion_state.wait_for_user_response(app),
+        &|| wait_timeout_prompt(conversion_state),
     )
     .context("启动 Microsoft Word 转换失败")?;
 
@@ -513,11 +517,10 @@ fn convert_doc_to_pdf_with_libreoffice(
         .arg("--outdir")
         .arg(output_dir)
         .arg(doc_path);
-    let app = crate::get_app_handle().ok_or_else(|| anyhow::anyhow!("应用未初始化"))?;
     let result = run_process_with_interactive_timeout(
         &mut command,
         std::time::Duration::from_secs(60),
-        &|| conversion_state.wait_for_user_response(app),
+        &|| wait_timeout_prompt(conversion_state),
     )?;
 
     if !result.status.success() {

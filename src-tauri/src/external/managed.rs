@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use crate::external::hidden_command;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -57,11 +58,35 @@ struct InstallRecord {
     binaries: Vec<String>,
 }
 
+pub fn configured_mirror_base_url() -> String {
+    let cfg = crate::updater::load_updater_config();
+    crate::updater::resolve_mirror_urls(&cfg.mirror_url)
+        .map(|(_, _, dir)| dir)
+        .unwrap_or_else(|_| crate::updater::DEFAULT_MIRROR_URL.to_string())
+}
+
+pub fn private_supports_base_url() -> String {
+    private_supports_base_url_for(&configured_mirror_base_url())
+}
+
+#[allow(dead_code)]
+pub fn private_supports_asset_url(filename: &str) -> String {
+    let clean = filename.trim_start_matches('/');
+    format!("{}/{}", private_supports_base_url(), clean)
+}
+
+pub(crate) fn private_supports_base_url_for(mirror_url: &str) -> String {
+    let dir = crate::updater::resolve_mirror_urls(mirror_url)
+        .map(|(_, _, d)| d)
+        .unwrap_or_else(|_| crate::updater::DEFAULT_MIRROR_URL.to_string());
+    format!("{}/supports", dir.trim_end_matches('/'))
+}
+
 pub fn tools_root() -> PathBuf {
     app_data_dir().join("Docsy").join("tools")
 }
 
-fn app_data_dir() -> PathBuf {
+pub(crate) fn app_data_dir() -> PathBuf {
     dirs::data_dir()
         .or_else(|| dirs::home_dir().map(|dir| dir.join(".local").join("share")))
         .unwrap_or_else(std::env::temp_dir)
@@ -213,6 +238,31 @@ fn install_package_file(
     Ok(format!("{} 已安装到 Docsy 工具目录", name))
 }
 
+fn filename_from_asset_url(url: &str) -> Option<String> {
+    let no_query = url.split(['?', '#']).next().unwrap_or(url);
+    let name = no_query.rsplit('/').next()?.trim();
+    if name.is_empty() || name.contains(['\\', '\0']) {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn with_private_supports_priority(mut package: ToolPackage, supports_base: &str) -> ToolPackage {
+    let Some(filename) = filename_from_asset_url(&package.url) else {
+        return package;
+    };
+    let private_url = format!("{}/{}", supports_base.trim_end_matches('/'), filename);
+    if !package.url.eq_ignore_ascii_case(&private_url) {
+        let old_primary = package.url;
+        if !package.mirrors.iter().any(|m| m == &old_primary) {
+            package.mirrors.insert(0, old_primary);
+        }
+        package.url = private_url;
+    }
+    package
+}
+
 fn load_package_spec(name: &str, platform: &str) -> Result<ToolPackage> {
     if let Ok(manifest_url) = std::env::var("DOCSY_TOOL_MANIFEST_URL") {
         if !manifest_url.trim().is_empty() {
@@ -237,15 +287,23 @@ fn load_package_spec(name: &str, platform: &str) -> Result<ToolPackage> {
         }
     }
 
+    let supports_base = private_supports_base_url();
+    let supports_manifest = format!("{supports_base}/tools-manifest.json");
+    if let Ok(package) = fetch_manifest_package(&supports_manifest, name, platform) {
+        if has_sha256(&package) || !package.mirrors.is_empty() {
+            return Ok(package);
+        }
+    }
+
     if let Some(package) =
         embedded_package_spec(name, platform).filter(|p| has_sha256(p) || !p.mirrors.is_empty())
     {
-        return Ok(package);
+        return Ok(with_private_supports_priority(package, &supports_base));
     }
 
     if let Ok(package) = fetch_manifest_package(DEFAULT_MANIFEST_URL, name, platform) {
         if has_sha256(&package) || !package.mirrors.is_empty() {
-            return Ok(package);
+            return Ok(with_private_supports_priority(package, &supports_base));
         }
     }
 
@@ -263,15 +321,38 @@ fn has_sha256(package: &ToolPackage) -> bool {
     !package.sha256.trim().is_empty()
 }
 
+fn resolve_manifest_asset_url(base_url: &reqwest::Url, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return trimmed.to_string();
+    }
+    base_url
+        .join(trimmed)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
 fn fetch_manifest_package(url: &str, name: &str, platform: &str) -> Result<ToolPackage> {
+    let base_url = reqwest::Url::parse(url).with_context(|| format!("清单地址无效: {url}"))?;
     let bytes = download_package(url, MAX_TOOL_MANIFEST_BYTES)?;
     let manifest: ToolManifest = serde_json::from_slice(&bytes).context("解析工具清单失败")?;
-    manifest
+    let mut pkg = manifest
         .tools
         .get(name)
         .and_then(|by_platform| by_platform.get(platform))
         .cloned()
-        .with_context(|| format!("工具清单中没有 {name} / {platform}"))
+        .with_context(|| format!("工具清单中没有 {name} / {platform}"))?;
+    pkg.url = resolve_manifest_asset_url(&base_url, &pkg.url);
+    pkg.mirrors = pkg
+        .mirrors
+        .into_iter()
+        .map(|m| resolve_manifest_asset_url(&base_url, &m))
+        .filter(|m| !m.is_empty())
+        .collect();
+    Ok(pkg)
 }
 
 fn embedded_package_spec(name: &str, platform: &str) -> Option<ToolPackage> {
@@ -356,7 +437,7 @@ fn embedded_windows_package_spec(name: &str) -> Option<ToolPackage> {
     }
 }
 
-fn download_package(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
+pub(crate) fn download_package(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     validate_download_url(url)?;
     let mut current =
         reqwest::Url::parse(url).with_context(|| format!("工具下载地址无效: {url}"))?;
@@ -406,46 +487,116 @@ fn download_package(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     unreachable!("重定向循环必须在上方返回或报错")
 }
 
+pub fn build_github_download_urls(primary: &str, allow_proxies: bool) -> Vec<String> {
+    let settings = crate::services::history::get_settings().unwrap_or_default();
+    build_github_download_urls_with_settings(primary, &settings, allow_proxies)
+}
+
+fn push_unique_url(urls: &mut Vec<String>, candidate: String) {
+    if !candidate.is_empty() && !urls.contains(&candidate) {
+        urls.push(candidate);
+    }
+}
+
+fn push_https_proxy_url(urls: &mut Vec<String>, proxy_base: &str, primary: &str) {
+    let trimmed = proxy_base.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return;
+    };
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return;
+    }
+    let base = trimmed.trim_end_matches('/');
+    push_unique_url(urls, format!("{base}/{primary}"));
+}
+
+pub(crate) fn build_github_download_urls_with_settings(
+    primary: &str,
+    settings: &crate::services::history::AppSettings,
+    allow_proxies: bool,
+) -> Vec<String> {
+    let is_github = primary.contains("github.com") || primary.contains("githubusercontent.com");
+    if !allow_proxies || !is_github {
+        return vec![primary.to_string()];
+    }
+
+    let mut urls = Vec::new();
+    let selected = settings
+        .selected_gh_proxy
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+
+    if selected.eq_ignore_ascii_case("direct") {
+        push_unique_url(&mut urls, primary.to_string());
+        for custom in &settings.custom_gh_proxies {
+            push_https_proxy_url(&mut urls, custom, primary);
+        }
+        return urls;
+    }
+
+    if !selected.is_empty() && !selected.eq_ignore_ascii_case("auto") {
+        push_https_proxy_url(&mut urls, selected, primary);
+        for custom in &settings.custom_gh_proxies {
+            push_https_proxy_url(&mut urls, custom, primary);
+        }
+        push_unique_url(&mut urls, primary.to_string());
+        return urls;
+    }
+
+    // Auto mode or unset: prefer user's custom HTTPS proxies, then top 3 built-ins, then direct fallback.
+    for custom in &settings.custom_gh_proxies {
+        push_https_proxy_url(&mut urls, custom, primary);
+    }
+    for builtin in [
+        "https://ghfast.top/",
+        "https://gh-proxy.com/",
+        "https://gh-proxy.net/",
+    ] {
+        push_https_proxy_url(&mut urls, builtin, primary);
+    }
+    push_unique_url(&mut urls, primary.to_string());
+    urls
+}
+
+fn build_candidate_download_urls(
+    primary: &str,
+    mirrors: &[String],
+    settings: &crate::services::history::AppSettings,
+) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut expand_into = |candidate: &str| {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let is_github = trimmed.contains("github.com") || trimmed.contains("githubusercontent.com");
+        if is_github {
+            for u in build_github_download_urls_with_settings(trimmed, settings, true) {
+                push_unique_url(&mut urls, u);
+            }
+        } else {
+            push_unique_url(&mut urls, trimmed.to_string());
+        }
+    };
+
+    expand_into(primary);
+    for m in mirrors {
+        expand_into(m);
+    }
+    urls
+}
+
 fn download_with_fallback(
     primary: &str,
     mirrors: &[String],
     max_bytes: u64,
 ) -> Result<TempArchive> {
     let settings = crate::services::history::get_settings().unwrap_or_default();
-    let mut urls = Vec::new();
-    let is_github = primary.contains("github.com") || primary.contains("githubusercontent.com");
-
-    if is_github {
-        if let Some(selected) = settings.selected_gh_proxy.as_deref() {
-            let selected = selected.trim();
-            if selected.eq_ignore_ascii_case("direct") {
-                urls.push(primary.to_string());
-            } else if !selected.is_empty() {
-                let base = selected.trim_end_matches('/');
-                urls.push(format!("{base}/{primary}"));
-            }
-        }
-        for custom in &settings.custom_gh_proxies {
-            let custom_clean = custom.trim();
-            if !custom_clean.is_empty() {
-                let base = custom_clean.trim_end_matches('/');
-                let candidate = format!("{base}/{primary}");
-                if !urls.contains(&candidate) {
-                    urls.push(candidate);
-                }
-            }
-        }
-    }
-
-    if !urls.contains(&primary.to_string()) {
-        urls.push(primary.to_string());
-    }
-
-    for m in mirrors {
-        if !urls.contains(m) {
-            urls.push(m.clone());
-        }
-    }
+    let urls = build_candidate_download_urls(primary, mirrors, &settings);
 
     let mut last_err = None;
     for url in &urls {
@@ -602,7 +753,7 @@ pub fn test_all_github_proxies() -> Vec<GhProxySpeedResult> {
     results
 }
 
-fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result<TempArchive> {
+pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result<TempArchive> {
     validate_download_url(url)?;
     let mut current =
         reqwest::Url::parse(url).with_context(|| format!("工具下载地址无效: {url}"))?;
@@ -639,7 +790,17 @@ fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result<TempArchiv
         {
             anyhow::bail!("工具包过大，已拒绝下载");
         }
-        let path = std::env::temp_dir().join(format!("docsy-tool-{}.zip", unique_suffix()));
+        let lower_url = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+        let ext = if lower_url.ends_with(".tar.gz") {
+            ".tar.gz"
+        } else if lower_url.ends_with(".tgz") {
+            ".tgz"
+        } else if lower_url.ends_with(".7z") {
+            ".7z"
+        } else {
+            ".zip"
+        };
+        let path = std::env::temp_dir().join(format!("docsy-tool-{}{}", unique_suffix(), ext));
         let mut output = fs::File::create(&path).context("创建工具下载临时文件失败")?;
         // 下载临时文件收紧权限（非 unix 为 no-op）
         let _ = crate::util::fs::set_private_permissions(&path);
@@ -700,7 +861,7 @@ fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result<TempArchiv
     unreachable!("重定向循环必须在上方返回或报错")
 }
 
-fn validate_download_url(url: &str) -> Result<()> {
+pub(crate) fn validate_download_url(url: &str) -> Result<()> {
     let parsed = reqwest::Url::parse(url).with_context(|| format!("工具下载地址无效: {url}"))?;
     validate_https_url(&parsed)
 }
@@ -770,7 +931,7 @@ fn derive_checksum_urls(package_url: &str) -> Vec<String> {
     urls
 }
 
-fn parse_sha256_from_text(content: &str, filename: &str) -> Option<String> {
+pub(crate) fn parse_sha256_from_text(content: &str, filename: &str) -> Option<String> {
     let filename_lower = filename.to_ascii_lowercase();
     for line in content.lines() {
         let line = line.trim();
@@ -833,7 +994,7 @@ fn fetch_remote_sha256(primary_url: &str, mirrors: &[String]) -> Option<String> 
     None
 }
 
-fn verify_sha256_file_if_present(path: &Path, expected: &str) -> Result<()> {
+pub(crate) fn verify_sha256_file_if_present(path: &Path, expected: &str) -> Result<()> {
     let expected = expected.trim();
     if expected.is_empty() {
         anyhow::bail!("无法获得工具包 SHA256，已停止自动安装。请稍后重试，或从官方渠道下载后使用本地工具包安装。");
@@ -855,19 +1016,94 @@ fn verify_sha256_file_if_present(path: &Path, expected: &str) -> Result<()> {
     Ok(())
 }
 
-fn extract_archive(
+pub(crate) fn extract_archive(
     archive_path: &Path,
     output_dir: &Path,
     max_total_uncompressed: u64,
 ) -> Result<()> {
-    let ext = archive_path
-        .extension()
+    let file_name = archive_path
+        .file_name()
         .and_then(|e| e.to_str())
-        .unwrap_or("");
-    match ext.to_lowercase().as_str() {
-        "7z" => extract_7z_file(archive_path, output_dir, max_total_uncompressed),
-        _ => extract_zip_file(archive_path, output_dir, max_total_uncompressed),
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name.ends_with(".tar.gz") || file_name.ends_with(".tgz") {
+        extract_tar_gz_file(archive_path, output_dir, max_total_uncompressed)
+    } else if file_name.ends_with(".7z") {
+        extract_7z_file(archive_path, output_dir, max_total_uncompressed)
+    } else {
+        extract_zip_file(archive_path, output_dir, max_total_uncompressed)
     }
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let mut total = 0_u64;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(entries) = fs::read_dir(cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+fn extract_tar_gz_file(
+    archive_path: &Path,
+    output_dir: &Path,
+    max_total_uncompressed: u64,
+) -> Result<()> {
+    let list_out = hidden_command("tar")
+        .arg("-tzf")
+        .arg(archive_path)
+        .output()
+        .context("检查 tar.gz 压缩包条目失败")?;
+    if !list_out.status.success() {
+        anyhow::bail!(
+            "读取 tar.gz 压缩包失败: {}",
+            crate::external::command_failure_detail(&list_out)
+        );
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    let mut has_entry = false;
+    for raw_line in listing.lines() {
+        let trimmed = raw_line.trim().trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        has_entry = true;
+        if !is_safe_archive_entry_name(trimmed) {
+            anyhow::bail!("压缩包包含不安全路径: {trimmed}");
+        }
+    }
+    if !has_entry {
+        anyhow::bail!("tar.gz 压缩包为空");
+    }
+
+    fs::create_dir_all(output_dir).context("创建解压输出目录失败")?;
+    let extract_out = hidden_command("tar")
+        .arg("-xzf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(output_dir)
+        .output()
+        .context("解压 tar.gz 文件失败")?;
+    if !extract_out.status.success() {
+        anyhow::bail!(
+            "解压 tar.gz 失败: {}",
+            crate::external::command_failure_detail(&extract_out)
+        );
+    }
+    if dir_size_bytes(output_dir) > max_total_uncompressed {
+        anyhow::bail!("压缩包解压后体积过大，已拒绝安装");
+    }
+    Ok(())
 }
 
 fn extract_zip_file(
@@ -951,7 +1187,7 @@ fn extract_7z_file(
     .context("解压 7z 文件失败")
 }
 
-fn is_safe_archive_entry_name(name: &str) -> bool {
+pub(crate) fn is_safe_archive_entry_name(name: &str) -> bool {
     if name.trim().is_empty() || name.starts_with(['/', '\\']) {
         return false;
     }
@@ -995,7 +1231,7 @@ fn find_binary_in_dir(dir: &Path, binary: &str) -> Option<PathBuf> {
     None
 }
 
-fn platform_key() -> Result<String> {
+pub(crate) fn platform_key() -> Result<String> {
     let os = match std::env::consts::OS {
         "macos" => "macos",
         "windows" => "windows",
@@ -1010,7 +1246,7 @@ fn platform_key() -> Result<String> {
     Ok(format!("{os}-{arch}"))
 }
 
-fn binary_name(name: &str) -> String {
+pub(crate) fn binary_name(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -1018,7 +1254,7 @@ fn binary_name(name: &str) -> String {
     }
 }
 
-fn make_executable(_path: &Path) -> Result<()> {
+pub(crate) fn make_executable(_path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1030,7 +1266,7 @@ fn make_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1324,5 +1560,114 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
         assert!(verify_sha256_file_if_present(&temp_file, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
 
         fs::remove_file(&temp_file).ok();
+    }
+
+    #[test]
+    fn build_github_download_urls_respects_policy_and_settings() {
+        let primary = "https://github.com/muxiaoxiii/docsy/releases/download/v1.2.0/Docsy_1.2.0_x64-setup.exe";
+        let mut settings = crate::services::history::AppSettings::default();
+        settings.custom_gh_proxies = vec![
+            "https://mirror.example.com/".into(),
+            "http://insecure.example.com/".into(),
+        ];
+
+        assert_eq!(
+            build_github_download_urls_with_settings(primary, &settings, false),
+            vec![primary.to_string()]
+        );
+
+        let non_github = "https://dl.muxiaoxi.top/docsy/Docsy_1.2.0_x64-setup.exe";
+        assert_eq!(
+            build_github_download_urls_with_settings(non_github, &settings, true),
+            vec![non_github.to_string()]
+        );
+
+        settings.selected_gh_proxy = Some("direct".into());
+        assert_eq!(
+            build_github_download_urls_with_settings(primary, &settings, true),
+            vec![
+                primary.to_string(),
+                format!("https://mirror.example.com/{primary}"),
+            ]
+        );
+
+        settings.selected_gh_proxy = Some("auto".into());
+        assert_eq!(
+            build_github_download_urls_with_settings(primary, &settings, true),
+            vec![
+                format!("https://mirror.example.com/{primary}"),
+                format!("https://ghfast.top/{primary}"),
+                format!("https://gh-proxy.com/{primary}"),
+                format!("https://gh-proxy.net/{primary}"),
+                primary.to_string(),
+            ]
+        );
+
+        settings.selected_gh_proxy = Some("https://custom-selected.example.org".into());
+        assert_eq!(
+            build_github_download_urls_with_settings(primary, &settings, true),
+            vec![
+                format!("https://custom-selected.example.org/{primary}"),
+                format!("https://mirror.example.com/{primary}"),
+                primary.to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn private_supports_url_and_tar_gz_safety() {
+        assert_eq!(
+            private_supports_base_url_for("https://dl.muxiaoxi.top/docsy"),
+            "https://dl.muxiaoxi.top/docsy/supports"
+        );
+        assert_eq!(
+            private_supports_base_url_for("https://dl.muxiaoxi.top/docsy-test/latest.json"),
+            "https://dl.muxiaoxi.top/docsy-test/supports"
+        );
+        assert!(private_supports_asset_url("qpdf.zip").ends_with("/supports/qpdf.zip"));
+
+        let pkg = ToolPackage {
+            version: "12.4.2".into(),
+            url: "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip".into(),
+            sha256: "abc".into(),
+            max_bytes: None,
+            binaries: vec!["qpdf.exe".into()],
+            mirrors: vec![],
+        };
+        let prioritized = with_private_supports_priority(pkg, "https://dl.muxiaoxi.top/docsy/supports");
+        assert_eq!(
+            prioritized.url,
+            "https://dl.muxiaoxi.top/docsy/supports/qpdf-12.4.2-msvc64.zip"
+        );
+        assert_eq!(
+            prioritized.mirrors[0],
+            "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"
+        );
+
+        let settings = crate::services::history::AppSettings::default();
+        let candidates = build_candidate_download_urls(&prioritized.url, &prioritized.mirrors, &settings);
+        assert_eq!(candidates[0], "https://dl.muxiaoxi.top/docsy/supports/qpdf-12.4.2-msvc64.zip");
+        assert!(candidates.iter().any(|u| u.contains("github.com/qpdf/qpdf")));
+
+        // Verify tar.gz path-traversal rejection and safe extraction
+        let dir = std::env::temp_dir().join(format!("docsy_targz_test_{}", unique_suffix()));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        fs::write(dir.join("src/hello.txt"), b"ok").unwrap();
+        let tar_path = dir.join("sample.tar.gz");
+        let status = hidden_command("tar")
+            .arg("-czf")
+            .arg(&tar_path)
+            .arg("-C")
+            .arg(dir.join("src"))
+            .arg("hello.txt")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let out_dir = dir.join("out");
+        extract_archive(&tar_path, &out_dir, 1024 * 1024).unwrap();
+        assert_eq!(fs::read_to_string(out_dir.join("hello.txt")).unwrap(), "ok");
+        assert!(!is_safe_archive_entry_name("../evil"));
+        assert!(!is_safe_archive_entry_name("/etc/passwd"));
     }
 }

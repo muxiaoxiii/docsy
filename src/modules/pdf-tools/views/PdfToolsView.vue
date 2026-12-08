@@ -804,6 +804,9 @@
             <el-button v-if="longSliceFiles.length" :disabled="longSliceProcessing" @click="selectLongSliceFiles"
               >添加文件</el-button
             >
+            <el-button v-if="longSliceFiles.length" :disabled="longSliceProcessing" @click="openBatchHeaderDialog">
+              批量配置页眉页脚
+            </el-button>
             <el-button v-if="longSliceFiles.length" :disabled="longSliceProcessing" @click="selectLongSliceOutputDir">
               {{ longSliceOutputDir ? '更改输出目录' : '选择输出目录' }}
             </el-button>
@@ -838,6 +841,18 @@
             >
               <template #meta="{ item }">
                 <el-tag v-if="item.dimText" size="small" type="info">{{ item.dimText }}</el-tag>
+                <el-tag
+                  v-if="item.overrides"
+                  size="small"
+                  type="warning"
+                  :title="item.overrides.headerTitle || item.overrides.footerText || '已独立配置页眉页脚'"
+                >
+                  {{
+                    item.overrides.headerTitle ? `独立 · ${item.overrides.headerTitle.slice(0, 12)}` : '独立页眉页脚'
+                  }}
+                </el-tag>
+                <el-tag v-else-if="item.captureMeta?.url" size="small" type="success">网页来源</el-tag>
+                <el-tag v-if="item.vectorBadge" size="small" type="success">矢量</el-tag>
                 <el-tag :type="item.statusType" size="small">{{ item.statusText }}</el-tag>
                 <el-button
                   v-if="item.outputPath"
@@ -990,48 +1005,107 @@
                   </div>
                 </el-form-item>
 
+                <el-form-item label="导出画质与文件体积">
+                  <div class="opt-row">
+                    <el-select v-model="longSliceQualityPreset" style="width: 100%" @change="schedulePreviewRefresh">
+                      <el-option label="均衡推荐（200 DPI JPEG · 大幅瘦身且打印清晰）" value="balanced" />
+                      <el-option label="清晰打印（300 DPI JPEG · 适合极小字/印章）" value="print" />
+                      <el-option label="轻量分享（150 DPI JPEG · 最小体积）" value="compact" />
+                      <el-option label="无损原图（Flate 编码 · 体积较大）" value="lossless" />
+                    </el-select>
+                  </div>
+                  <div v-if="longSliceHasPdfFiles" class="opt-row mt-2">
+                    <el-checkbox v-model="longSlicePdfVector" @change="schedulePreviewRefresh">
+                      PDF 矢量保真切片（保留可选/可搜索文字与小体积）
+                    </el-checkbox>
+                  </div>
+                </el-form-item>
+
                 <div class="header-footer-settings">
-                  <div class="settings-group-title">页眉与页脚设置</div>
+                  <div class="settings-group-header">
+                    <div class="settings-group-title">页眉与页脚设置</div>
+                    <el-radio-group v-if="selectedLongSliceItem" v-model="longSliceHeaderScope" size="small">
+                      <el-radio-button value="global">全局默认</el-radio-button>
+                      <el-radio-button value="file">当前文件自定义</el-radio-button>
+                    </el-radio-group>
+                  </div>
+                  <div v-if="selectedLongSliceItem && longSliceHeaderScope === 'file'" class="per-file-banner">
+                    <span>正在独立配置「{{ selectedLongSliceItem.name }}」的页眉页脚</span>
+                    <el-button size="small" text type="primary" @click="resetSelectedLongSliceOverrides"
+                      >恢复跟随全局</el-button
+                    >
+                  </div>
+
                   <div class="collapse-block">
                     <div class="sub-heading">
-                      <el-checkbox v-model="longSliceHeaderEnabled" @change="schedulePreviewRefresh"
+                      <el-checkbox v-model="activeLongSliceHeaderEnabled" @change="schedulePreviewRefresh"
                         >开启页眉</el-checkbox
                       >
                     </div>
-                    <div v-if="longSliceHeaderEnabled" class="sub-fields">
+                    <div v-if="activeLongSliceHeaderEnabled" class="sub-fields">
                       <el-input
-                        v-model="longSliceHeaderTitle"
-                        placeholder="网页标题或来源网址（可选）"
+                        v-model="activeLongSliceHeaderTitle"
+                        placeholder="网页标题或来源网址（可选，支持 {filename}/{title}/{url}）"
                         clearable
                         size="small"
                         @change="schedulePreviewRefresh"
                       />
+                      <div class="placeholder-chips">
+                        <span class="placeholder-chips-label">插入变量：</span>
+                        <button
+                          v-for="token in LONG_SLICE_PLACEHOLDERS"
+                          :key="token"
+                          type="button"
+                          class="placeholder-chip"
+                          @click="appendLongSlicePlaceholder(token, 'header')"
+                        >
+                          {{ token }}
+                        </button>
+                      </div>
                       <div class="opt-row mt-2">
-                        <el-checkbox v-model="longSliceHeaderDate" @change="schedulePreviewRefresh"
+                        <el-checkbox v-model="activeLongSliceHeaderDate" @change="schedulePreviewRefresh"
                           >打印日期</el-checkbox
                         >
                         <el-checkbox
-                          v-model="longSliceHeaderDatePrefix"
-                          :disabled="!longSliceHeaderDate"
+                          v-model="activeLongSliceHeaderDatePrefix"
+                          :disabled="!activeLongSliceHeaderDate"
                           @change="schedulePreviewRefresh"
                         >
                           带“打印日期：”前缀
                         </el-checkbox>
                       </div>
+                      <el-input
+                        v-if="activeLongSliceHeaderDate"
+                        v-model="activeLongSliceCustomDate"
+                        class="mt-2"
+                        placeholder="自定义打印日期（如 2026-12-08，留空默认为今天）"
+                        clearable
+                        size="small"
+                        @change="schedulePreviewRefresh"
+                      />
                     </div>
                   </div>
 
                   <div class="collapse-block mt-3">
                     <div class="sub-heading">
-                      <el-checkbox v-model="longSliceFooterEnabled" @change="schedulePreviewRefresh"
-                        >开启页脚页码</el-checkbox
+                      <el-checkbox v-model="activeLongSliceFooterEnabled" @change="schedulePreviewRefresh"
+                        >开启页脚与页码</el-checkbox
                       >
                     </div>
-                    <div v-if="longSliceFooterEnabled" class="sub-fields">
+                    <div v-if="activeLongSliceFooterEnabled" class="sub-fields">
+                      <label class="field-label" for="long-slice-footer-note">页脚左侧备注（可选）</label>
+                      <el-input
+                        id="long-slice-footer-note"
+                        v-model="activeLongSliceFooterText"
+                        placeholder="可选：来源网址或案件备注（填写后页码自动靠右）"
+                        clearable
+                        size="small"
+                        @change="schedulePreviewRefresh"
+                      />
                       <label class="field-label" for="long-slice-footer-template">页码模板</label>
                       <el-select
                         id="long-slice-footer-template"
-                        v-model="longSliceFooterNumberStyle"
+                        v-model="activeLongSliceFooterNumberStyle"
                         style="width: 100%"
                         @change="schedulePreviewRefresh"
                       >
@@ -1045,7 +1119,7 @@
                       <label class="field-label" for="long-slice-footer-digits">数字形式</label>
                       <el-select
                         id="long-slice-footer-digits"
-                        v-model="longSliceFooterDigitStyle"
+                        v-model="activeLongSliceFooterDigitStyle"
                         style="width: 100%"
                         @change="schedulePreviewRefresh"
                       >
@@ -1093,6 +1167,111 @@
       :initial-page="splitPreviewPage"
       @apply="applyBatchSplitToRanges"
     />
+    <el-dialog
+      v-model="batchHeaderDialogVisible"
+      title="批量配置各文件页眉与页脚"
+      width="min(940px, 95vw)"
+      append-to-body
+      destroy-on-close
+    >
+      <div class="batch-hf-toolbar">
+        <el-button size="small" @click="fillBatchHeadersWithFilename">全部填入文件名</el-button>
+        <el-button size="small" @click="fillBatchHeadersWithCaptureMeta">优先填入采集标题/网址</el-button>
+        <el-button size="small" @click="showBatchPasteBox = !showBatchPasteBox">
+          {{ showBatchPasteBox ? '收起批量粘贴' : '按行批量粘贴页眉/日期/页脚' }}
+        </el-button>
+        <el-button size="small" text type="danger" @click="resetAllBatchHeaderRows">全部恢复跟随全局</el-button>
+      </div>
+      <div v-if="showBatchPasteBox" class="batch-hf-paste-box">
+        <el-input
+          v-model="batchPasteText"
+          type="textarea"
+          :rows="4"
+          placeholder="每行对应下方一个文件，支持单列「页眉标题」或用 | / Tab 分隔多列「页眉标题 | 自定义日期 | 页脚备注」"
+        />
+        <div class="batch-hf-paste-actions">
+          <el-button size="small" type="primary" plain @click="applyBatchPasteLines">按行填充</el-button>
+        </div>
+      </div>
+      <div class="batch-hf-list">
+        <div v-for="(row, idx) in batchHeaderRows" :key="row.path" class="batch-hf-row">
+          <div class="batch-hf-file">
+            <span class="batch-hf-index">{{ idx + 1 }}.</span>
+            <span class="batch-hf-name" :title="row.name">{{ row.name }}</span>
+            <el-checkbox v-model="row.customized" size="small">独立设置</el-checkbox>
+          </div>
+          <div class="batch-hf-fields">
+            <el-checkbox v-model="row.headerEnabled" size="small" @change="row.customized = true">页眉</el-checkbox>
+            <el-input
+              v-model="row.headerTitle"
+              size="small"
+              :disabled="!row.headerEnabled"
+              placeholder="页眉标题（支持 {filename}/{title}/{url}）"
+              @input="row.customized = true"
+            />
+            <el-checkbox v-model="row.headerDate" size="small" @change="row.customized = true">日期</el-checkbox>
+            <el-checkbox
+              v-model="row.headerDatePrefix"
+              size="small"
+              :disabled="!row.headerDate"
+              @change="row.customized = true"
+            >
+              含前缀
+            </el-checkbox>
+            <el-input
+              v-model="row.customDate"
+              size="small"
+              :disabled="!row.headerDate"
+              placeholder="自定义日期 (如 2026-12-08)"
+              style="width: 155px"
+              @input="row.customized = true"
+            />
+          </div>
+          <div class="batch-hf-fields batch-hf-footer-fields">
+            <el-checkbox v-model="row.footerEnabled" size="small" @change="row.customized = true">页脚</el-checkbox>
+            <el-input
+              v-model="row.footerText"
+              size="small"
+              :disabled="!row.footerEnabled"
+              placeholder="页脚左侧备注 (可选，填写后页码靠右)"
+              @input="row.customized = true"
+            />
+            <el-select
+              v-model="row.footerPageNumberStyle"
+              size="small"
+              :disabled="!row.footerEnabled"
+              style="width: 175px"
+              @change="row.customized = true"
+            >
+              <el-option
+                v-for="preset in longSliceFooterPresetOptions"
+                :key="preset.value"
+                :label="preset.label"
+                :value="preset.value"
+              />
+            </el-select>
+            <el-select
+              v-model="row.footerDigitStyle"
+              size="small"
+              :disabled="!row.footerEnabled"
+              style="width: 140px"
+              @change="row.customized = true"
+            >
+              <el-option
+                v-for="style in PAGE_NUMBER_STYLES"
+                :key="style.value"
+                :label="`${style.label}（${style.sample}）`"
+                :value="style.value"
+              />
+            </el-select>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="batchHeaderDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="applyBatchHeaderDialog">保存并刷新预览</el-button>
+      </template>
+    </el-dialog>
     <ImagePdfImportDialog ref="imageImportDialog" />
   </div>
 </template>
@@ -1148,7 +1327,9 @@ import {
 } from '../../../shared/pdf-tools/composables/pdfPageNumberRules.js'
 import { sizeSavingText, batchSummaryText } from '../../../shared/pdf-tools/composables/pdfLosslessOptimize.js'
 import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
-import { getPdfPageCount, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { hasDesktopRuntime } from '../../../core/desktopRuntime.js'
+import * as tauriBridge from '../../../core/tauriBridge.js'
+const { getPdfPageCount, tauriCallSafe, userFacingError } = tauriBridge
 import { fileName, parentDir, stripPdf } from '../../../core/filePath.js'
 import { useWindowFileDrop } from '../../../core/composables/useWindowFileDrop.js'
 import { usePointerReorder } from '../../../core/composables/usePointerReorder.js'
@@ -1612,6 +1793,8 @@ const longSliceEffectiveOutputDir = computed(() => {
   return parentDir(current?.path || '')
 })
 
+const LONG_SLICE_PLACEHOLDERS = ['{filename}', '{title}', '{url}', '{date}']
+
 const longSliceOrientation = ref('portrait')
 const longSliceMarginMm = ref(5)
 const longSliceWidthMode = ref('fit')
@@ -1619,43 +1802,165 @@ const longSliceCustomWidth = ref(55)
 const longSliceAlignment = ref('center')
 const longSliceSmartCut = ref(true)
 const longSliceOverlapMm = ref(0)
+const longSliceQualityPreset = ref('balanced')
+const longSlicePdfVector = ref(true)
 const longSliceHeaderEnabled = ref(false)
 const longSliceHeaderTitle = ref('')
 const longSliceHeaderDate = ref(true)
 const longSliceHeaderDatePrefix = ref(true)
+const longSliceCustomDate = ref('')
 const longSliceFooterEnabled = ref(true)
 const longSliceFooterShowTotal = ref(true)
 const longSliceLastTemplateWithTotal = ref('')
 const longSliceFooterPresets = computed(() => pageNumberPresets(longSliceFooterShowTotal.value))
 const longSliceFooterNumberStyle = ref('第{page}页 / 共{total}页')
 const longSliceFooterDigitStyle = ref('arabic')
+const longSliceFooterText = ref('')
+const batchHeaderDialogVisible = ref(false)
+const batchHeaderRows = ref([])
+const showBatchPasteBox = ref(false)
+const batchPasteText = ref('')
+
+const longSliceHasPdfFiles = computed(() => longSliceFiles.value.some((f) => /\.pdf$/i.test(f.path || '')))
+const selectedLongSliceItem = computed(() => longSliceFiles.value[selectedLongSliceIndex.value] || null)
+
+function snapshotGlobalLongSliceHeaderFooter() {
+  return {
+    headerEnabled: Boolean(longSliceHeaderEnabled.value),
+    headerTitle: longSliceHeaderTitle.value || '',
+    headerDate: Boolean(longSliceHeaderDate.value),
+    headerDatePrefix: Boolean(longSliceHeaderDatePrefix.value),
+    customDate: longSliceCustomDate.value || '',
+    footerEnabled: Boolean(longSliceFooterEnabled.value),
+    footerPageNumberStyle: longSliceFooterNumberStyle.value,
+    footerDigitStyle: longSliceFooterDigitStyle.value,
+    footerText: longSliceFooterText.value || '',
+  }
+}
+
+const longSliceHeaderScope = computed({
+  get: () => (selectedLongSliceItem.value?.overrides ? 'file' : 'global'),
+  set: (mode) => {
+    const item = selectedLongSliceItem.value
+    if (!item) return
+    if (mode === 'file') {
+      if (!item.overrides) item.overrides = snapshotGlobalLongSliceHeaderFooter()
+    } else {
+      item.overrides = null
+    }
+    schedulePreviewRefresh()
+  },
+})
+
+function resetSelectedLongSliceOverrides() {
+  if (!selectedLongSliceItem.value) return
+  selectedLongSliceItem.value.overrides = null
+  schedulePreviewRefresh()
+}
+
+function makeScopedField(prop, globalRef) {
+  return computed({
+    get: () => {
+      const ov = selectedLongSliceItem.value?.overrides
+      if (ov && prop in ov) return ov[prop]
+      return globalRef.value
+    },
+    set: (val) => {
+      const ov = selectedLongSliceItem.value?.overrides
+      if (ov) ov[prop] = val
+      else globalRef.value = val
+    },
+  })
+}
+
+const activeLongSliceHeaderEnabled = makeScopedField('headerEnabled', longSliceHeaderEnabled)
+const activeLongSliceHeaderTitle = makeScopedField('headerTitle', longSliceHeaderTitle)
+const activeLongSliceHeaderDate = makeScopedField('headerDate', longSliceHeaderDate)
+const activeLongSliceHeaderDatePrefix = makeScopedField('headerDatePrefix', longSliceHeaderDatePrefix)
+const activeLongSliceCustomDate = makeScopedField('customDate', longSliceCustomDate)
+const activeLongSliceFooterEnabled = makeScopedField('footerEnabled', longSliceFooterEnabled)
+const activeLongSliceFooterNumberStyle = makeScopedField('footerPageNumberStyle', longSliceFooterNumberStyle)
+const activeLongSliceFooterDigitStyle = makeScopedField('footerDigitStyle', longSliceFooterDigitStyle)
+const activeLongSliceFooterText = makeScopedField('footerText', longSliceFooterText)
+
 const longSliceFooterPresetOptions = computed(() =>
   longSliceFooterPresets.value.map((preset) => ({
     ...preset,
-    label: `${preset.label}：${renderPageNumberTemplate(preset.value, 1, 5, longSliceFooterDigitStyle.value)}`,
+    label: `${preset.label}：${renderPageNumberTemplate(preset.value, 1, 5, activeLongSliceFooterDigitStyle.value)}`,
   })),
 )
 const longSliceFooterPreview = computed(() =>
-  renderPageNumberTemplate(longSliceFooterNumberStyle.value, 1, 5, longSliceFooterDigitStyle.value),
+  renderPageNumberTemplate(activeLongSliceFooterNumberStyle.value, 1, 5, activeLongSliceFooterDigitStyle.value),
 )
 
-function onLongSliceFooterShowTotalChange() {
-  const current = longSliceFooterNumberStyle.value
-  if (!longSliceFooterShowTotal.value && usesPageTotal(current)) {
-    longSliceLastTemplateWithTotal.value = current
-  }
-  longSliceFooterNumberStyle.value = templateForTotal(
-    current,
-    longSliceFooterShowTotal.value,
-    longSliceLastTemplateWithTotal.value,
-  )
-  if (longSliceFooterShowTotal.value && usesPageTotal(longSliceFooterNumberStyle.value)) {
-    longSliceLastTemplateWithTotal.value = longSliceFooterNumberStyle.value
+function appendLongSlicePlaceholder(token, target = 'header') {
+  if (target === 'header') {
+    const cur = activeLongSliceHeaderTitle.value || ''
+    activeLongSliceHeaderTitle.value = cur ? `${cur} ${token}` : token
+  } else {
+    const cur = activeLongSliceFooterText.value || ''
+    activeLongSliceFooterText.value = cur ? `${cur} ${token}` : token
   }
   schedulePreviewRefresh()
 }
 
-function getLongSliceArgs(path, outputDir = null) {
+function onLongSliceFooterShowTotalChange() {
+  const current = activeLongSliceFooterNumberStyle.value
+  if (!longSliceFooterShowTotal.value && usesPageTotal(current)) {
+    longSliceLastTemplateWithTotal.value = current
+  }
+  activeLongSliceFooterNumberStyle.value = templateForTotal(
+    current,
+    longSliceFooterShowTotal.value,
+    longSliceLastTemplateWithTotal.value,
+  )
+  if (longSliceFooterShowTotal.value && usesPageTotal(activeLongSliceFooterNumberStyle.value)) {
+    longSliceLastTemplateWithTotal.value = activeLongSliceFooterNumberStyle.value
+  }
+  schedulePreviewRefresh()
+}
+
+function formatCaptureDateOnly(rawDate) {
+  if (!rawDate) return ''
+  const parsed = new Date(rawDate)
+  if (Number.isNaN(parsed.getTime())) return ''
+  const y = parsed.getFullYear()
+  const m = String(parsed.getMonth() + 1).padStart(2, '0')
+  const d = String(parsed.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function createCaptureOverridesFromMeta(meta) {
+  if (!meta) return null
+  const title = String(meta.title || '').trim()
+  const url = String(meta.url || '').trim()
+  const customDate = formatCaptureDateOnly(meta.capturedAt || meta.captured_at)
+  if (!title && !url && !customDate) return null
+  return {
+    ...snapshotGlobalLongSliceHeaderFooter(),
+    headerEnabled: true,
+    headerTitle: title || url || '{filename}',
+    headerDate: true,
+    customDate,
+    footerText: url && title ? url : '',
+  }
+}
+
+function getLongSliceArgs(fileOrPath, outputDir = null) {
+  const item =
+    typeof fileOrPath === 'string' ? longSliceFiles.value.find((f) => f.path === fileOrPath) : fileOrPath || null
+  const path = typeof fileOrPath === 'string' ? fileOrPath : item?.path || ''
+  const ov = item?.overrides || null
+  const headerEnabled = Boolean(ov?.headerEnabled ?? longSliceHeaderEnabled.value)
+  const rawTitle = ov?.headerTitle ?? longSliceHeaderTitle.value
+  const headerDate = Boolean(ov?.headerDate ?? longSliceHeaderDate.value)
+  const headerDatePrefix = Boolean(ov?.headerDatePrefix ?? longSliceHeaderDatePrefix.value)
+  const rawCustomDate = ov?.customDate ?? longSliceCustomDate.value
+  const footerEnabled = Boolean(ov?.footerEnabled ?? longSliceFooterEnabled.value)
+  const footerPageNumberStyle = ov?.footerPageNumberStyle || longSliceFooterNumberStyle.value
+  const footerDigitStyle = ov?.footerDigitStyle || longSliceFooterDigitStyle.value
+  const rawFooterText = ov?.footerText ?? longSliceFooterText.value
+
   return {
     inputPath: path,
     outputDir: outputDir || longSliceOutputDir.value || null,
@@ -1667,13 +1972,19 @@ function getLongSliceArgs(path, outputDir = null) {
     alignment: longSliceAlignment.value,
     smartCut: Boolean(longSliceSmartCut.value),
     overlapMm: Number(longSliceOverlapMm.value) || 0,
-    headerEnabled: Boolean(longSliceHeaderEnabled.value),
-    headerTitle: longSliceHeaderTitle.value?.trim() || null,
-    headerDate: Boolean(longSliceHeaderDate.value),
-    headerDatePrefix: Boolean(longSliceHeaderDatePrefix.value),
-    footerEnabled: Boolean(longSliceFooterEnabled.value),
-    footerPageNumberStyle: longSliceFooterNumberStyle.value,
-    footerDigitStyle: longSliceFooterDigitStyle.value,
+    qualityPreset: longSliceQualityPreset.value,
+    pdfMode: longSlicePdfVector.value ? 'vector' : 'raster',
+    headerEnabled,
+    headerTitle: String(rawTitle || '').trim() || null,
+    headerDate,
+    headerDatePrefix,
+    customDate: String(rawCustomDate || '').trim() || null,
+    footerEnabled,
+    footerPageNumberStyle,
+    footerDigitStyle,
+    footerText: String(rawFooterText || '').trim() || null,
+    metadataTitle: item?.captureMeta?.title || null,
+    metadataUrl: item?.captureMeta?.url || null,
   }
 }
 
@@ -1753,27 +2064,182 @@ function changePreviewPage(delta) {
   }
 }
 
-function addLongSliceFiles(paths) {
+async function hydrateLongSliceItemMetadata(item) {
+  if (!hasDesktopRuntime() || !item?.path || !/\.pdf$/i.test(item.path)) return
+  const callQuiet = tauriBridge.tauriCallQuiet || tauriCallSafe
+  const res = await callQuiet('inspect_long_slice_metadata', { inputPath: item.path })
+  if (!res.ok || !res.data) return
+  const { title, url, capturedAt } = res.data
+  if (!title && !url && !capturedAt) return
+  item.captureMeta = res.data
+  if (!item.overrides) {
+    item.overrides = createCaptureOverridesFromMeta(res.data)
+    if (selectedLongSliceItem.value?.path === item.path) {
+      schedulePreviewRefresh()
+    }
+  }
+}
+
+function addLongSliceFiles(paths, metadataByPath = null) {
   if (longSliceProcessing.value) return
   const existing = new Set(longSliceFiles.value.map((f) => f.path))
   const newItems = paths
     .filter((p) => !existing.has(p) && isLongSliceSupportedPath(p))
-    .map((p) => ({
-      path: p,
-      name: fileName(p),
-      statusText: '待处理',
-      statusType: 'info',
-      dimText: '',
-      outputPath: null,
-    }))
+    .map((p) => {
+      const meta = metadataByPath?.[p] || null
+      return {
+        path: p,
+        name: fileName(p),
+        statusText: '待处理',
+        statusType: 'info',
+        dimText: '',
+        outputPath: null,
+        vectorBadge: false,
+        captureMeta: meta,
+        overrides: createCaptureOverridesFromMeta(meta),
+      }
+    })
   if (!newItems.length) return
   const wasEmpty = longSliceFiles.value.length === 0
   longSliceFiles.value = [...longSliceFiles.value, ...newItems]
+  for (const item of newItems) {
+    if (!item.captureMeta) {
+      void hydrateLongSliceItemMetadata(item)
+    }
+  }
   if (wasEmpty) {
     selectedLongSliceIndex.value = 0
     currentPreviewPage.value = 1
     void refreshPreview()
   }
+}
+
+function openBatchHeaderDialog() {
+  const globalSnap = snapshotGlobalLongSliceHeaderFooter()
+  batchHeaderRows.value = longSliceFiles.value.map((item) => {
+    const ov = item.overrides || null
+    return {
+      path: item.path,
+      name: item.name,
+      customized: Boolean(ov),
+      headerEnabled: ov?.headerEnabled ?? globalSnap.headerEnabled,
+      headerTitle: ov?.headerTitle ?? globalSnap.headerTitle,
+      headerDate: ov?.headerDate ?? globalSnap.headerDate,
+      headerDatePrefix: ov?.headerDatePrefix ?? globalSnap.headerDatePrefix,
+      customDate: ov?.customDate ?? globalSnap.customDate,
+      footerEnabled: ov?.footerEnabled ?? globalSnap.footerEnabled,
+      footerText: ov?.footerText ?? globalSnap.footerText,
+      footerPageNumberStyle: ov?.footerPageNumberStyle ?? globalSnap.footerPageNumberStyle,
+      footerDigitStyle: ov?.footerDigitStyle ?? globalSnap.footerDigitStyle,
+      captureMeta: item.captureMeta || null,
+    }
+  })
+  showBatchPasteBox.value = false
+  batchPasteText.value = ''
+  batchHeaderDialogVisible.value = true
+}
+
+function fillBatchHeadersWithFilename() {
+  for (const row of batchHeaderRows.value) {
+    row.customized = true
+    row.headerEnabled = true
+    row.headerTitle = String(row.name || '').replace(/\.[^.]+$/, '')
+  }
+}
+
+function fillBatchHeadersWithCaptureMeta() {
+  for (const row of batchHeaderRows.value) {
+    const meta = row.captureMeta
+    if (!meta) continue
+    row.customized = true
+    row.headerEnabled = true
+    row.headerTitle = meta.title || meta.url || String(row.name || '').replace(/\.[^.]+$/, '')
+    if (meta.url && meta.title) {
+      row.footerEnabled = true
+      row.footerText = meta.url
+    }
+    const d = formatCaptureDateOnly(meta.capturedAt || meta.captured_at)
+    if (d) {
+      row.headerDate = true
+      row.customDate = d
+    }
+  }
+}
+
+function applyBatchPasteLines() {
+  const lines = String(batchPasteText.value || '').split(/\r?\n/)
+  batchHeaderRows.value.forEach((row, index) => {
+    if (index >= lines.length || !lines[index].trim()) return
+    const sep = lines[index].includes('\t') ? '\t' : lines[index].includes('|') ? '|' : null
+    if (!sep) {
+      row.customized = true
+      row.headerEnabled = true
+      row.headerTitle = lines[index].trim()
+      return
+    }
+    const cols = lines[index].split(sep).map((c) => c.trim())
+    let changed = false
+    if (cols[0]) {
+      row.headerEnabled = true
+      row.headerTitle = cols[0]
+      changed = true
+    }
+    if (cols[1]) {
+      row.headerDate = true
+      row.customDate = cols[1]
+      changed = true
+    }
+    if (cols[2]) {
+      row.footerEnabled = true
+      row.footerText = cols[2]
+      changed = true
+    }
+    if (changed) row.customized = true
+  })
+  showBatchPasteBox.value = false
+}
+
+function resetAllBatchHeaderRows() {
+  const globalSnap = snapshotGlobalLongSliceHeaderFooter()
+  for (const row of batchHeaderRows.value) {
+    row.customized = false
+    row.headerEnabled = globalSnap.headerEnabled
+    row.headerTitle = globalSnap.headerTitle
+    row.headerDate = globalSnap.headerDate
+    row.headerDatePrefix = globalSnap.headerDatePrefix
+    row.customDate = globalSnap.customDate
+    row.footerEnabled = globalSnap.footerEnabled
+    row.footerText = globalSnap.footerText
+    row.footerPageNumberStyle = globalSnap.footerPageNumberStyle
+    row.footerDigitStyle = globalSnap.footerDigitStyle
+  }
+}
+
+function applyBatchHeaderDialog() {
+  const rowMap = new Map(batchHeaderRows.value.map((r) => [r.path, r]))
+  const base = snapshotGlobalLongSliceHeaderFooter()
+  for (const item of longSliceFiles.value) {
+    const row = rowMap.get(item.path)
+    if (!row) continue
+    if (row.customized) {
+      item.overrides = {
+        ...(item.overrides || base),
+        headerEnabled: Boolean(row.headerEnabled),
+        headerTitle: row.headerTitle || '',
+        headerDate: Boolean(row.headerDate),
+        headerDatePrefix: Boolean(row.headerDatePrefix),
+        customDate: row.customDate || '',
+        footerEnabled: Boolean(row.footerEnabled),
+        footerText: row.footerText || '',
+        footerPageNumberStyle: row.footerPageNumberStyle || base.footerPageNumberStyle,
+        footerDigitStyle: row.footerDigitStyle || base.footerDigitStyle,
+      }
+    } else {
+      item.overrides = null
+    }
+  }
+  batchHeaderDialogVisible.value = false
+  schedulePreviewRefresh()
 }
 
 async function selectLongSliceFiles() {
@@ -1834,10 +2300,11 @@ async function batchProcessLongSlice() {
       if (longSliceCancellation.cancelled.value) break
       file.statusText = '切片中…'
       file.statusType = 'warning'
-      const args = getLongSliceArgs(file.path)
+      const args = getLongSliceArgs(file)
       const res = await withMinimumDuration(() => tauriCallSafe('process_long_slice', { args }), 450)
       if (res.ok && res.data) {
         file.outputPath = res.data.outputPath
+        file.vectorBadge = Boolean(res.data.usedVectorMode)
         file.statusText = `已生成 ${res.data.totalPages} 页`
         file.statusType = 'success'
         successCount++
@@ -2650,7 +3117,7 @@ function splitRangeStatus(row) {
 const incomingReady = ref(false)
 const incoming = useIncomingFiles(
   'pdf-tools',
-  async ({ paths, target }) => {
+  async ({ paths, target, metadataByPath }) => {
     const tab = target === 'long-slice' ? target : target.replace('pdf-', '')
     const previousPath =
       tab === 'extract'
@@ -2690,7 +3157,13 @@ const incoming = useIncomingFiles(
       return paths.every((path) => compressFiles.value.some((file) => file.path === path))
     }
     if (tab === 'long-slice') {
-      addLongSliceFiles(paths)
+      const prevLen = longSliceFiles.value.length
+      addLongSliceFiles(paths, metadataByPath || null)
+      if (longSliceFiles.value.length > prevLen) {
+        selectedLongSliceIndex.value = longSliceFiles.value.length - 1
+        currentPreviewPage.value = 1
+        void refreshPreview()
+      }
       return true
     }
     return false
@@ -3419,11 +3892,120 @@ h3 {
   border-top: 1px solid var(--docsy-border-subtle);
   margin-top: 8px;
 }
-.settings-group-title {
+.settings-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin: 10px 0 8px;
+}
+.settings-group-title {
+  margin: 0;
   color: var(--docsy-text-strong);
   font-size: 12px;
   font-weight: 600;
+}
+.per-file-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--docsy-primary) 28%, var(--docsy-border-subtle));
+  background: var(--docsy-primary-soft);
+  font-size: 11.5px;
+  color: var(--docsy-text-strong);
+}
+.placeholder-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.placeholder-chips-label {
+  font-size: 11px;
+  color: var(--docsy-text-muted);
+}
+.placeholder-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: 999px;
+  background: var(--docsy-surface-muted);
+  color: var(--docsy-text);
+  font-family: var(--docsy-font-mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.placeholder-chip:hover {
+  border-color: var(--docsy-primary);
+  color: var(--docsy-primary);
+}
+.batch-hf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.batch-hf-paste-box {
+  margin-bottom: 12px;
+  padding: 10px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+}
+.batch-hf-paste-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.batch-hf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+}
+.batch-hf-row {
+  padding: 10px 12px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.batch-hf-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.batch-hf-index {
+  font-size: 11.5px;
+  font-family: var(--docsy-font-mono);
+  color: var(--docsy-text-muted);
+}
+.batch-hf-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--docsy-text-strong);
+}
+.batch-hf-fields {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 1.4fr) auto auto auto;
+  gap: 8px;
+  align-items: center;
+}
+.batch-hf-footer-fields {
+  grid-template-columns: auto minmax(180px, 1.2fr) auto auto;
 }
 .sub-fields {
   margin-top: 8px;

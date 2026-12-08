@@ -1,5 +1,223 @@
 <template>
-  <ToolWorkspaceShell class="settings-view" title="设置" description="管理外部工具、下载方式、工作空间偏好与诊断日志。">
+  <ToolWorkspaceShell
+    class="settings-view"
+    title="设置"
+    description="管理应用更新、外部工具、下载方式、工作空间偏好与诊断日志。"
+  >
+    <!-- App Update -->
+    <el-card id="app-update" class="settings-section" shadow="never">
+      <template #header>
+        <div class="card-header">
+          <div class="card-header-title">
+            <span>应用更新</span>
+            <el-tag size="small" type="info" class="update-version-chip">v{{ currentAppVersion }}</el-tag>
+            <el-tag v-if="updaterStore.hasUnreadUpdate" size="small" type="warning">发现新版本</el-tag>
+          </div>
+          <div class="card-header-actions">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="updaterStore.checking"
+              :disabled="updaterStore.installing || updaterStore.saving"
+              @click="checkUpdateNow"
+            >
+              <el-icon><Refresh /></el-icon>
+              立即检查更新
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <div class="update-summary-grid">
+        <div class="update-stat-cell">
+          <span class="update-stat-label">当前版本</span>
+          <strong class="update-stat-value update-mono">v{{ currentAppVersion }}</strong>
+        </div>
+        <div class="update-stat-cell">
+          <span class="update-stat-label">更新途径</span>
+          <strong class="update-stat-value">
+            {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源 (dl.muxiaoxi.top)' }}
+          </strong>
+        </div>
+        <div class="update-stat-cell">
+          <span class="update-stat-label">安装位置</span>
+          <span class="update-stat-value update-mono update-path" :title="updateTargetLabel">
+            {{ updateTargetLabel }}
+          </span>
+        </div>
+        <div class="update-stat-cell">
+          <span class="update-stat-label">上次检查</span>
+          <span class="update-stat-value update-mono">{{ updateLastCheckedLabel }}</span>
+        </div>
+      </div>
+
+      <el-alert v-if="updaterStore.error" type="error" :closable="false" show-icon class="update-error-alert">
+        <template #title>检查或安装更新遇到问题</template>
+        <div class="update-error-body">
+          <span>{{ updaterStore.error }}</span>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :loading="updaterStore.checking || updaterStore.saving"
+            :disabled="updaterStore.installing"
+            @click="switchToAlternateSourceAndCheck"
+          >
+            {{ updaterStore.activeSource === 'mirror' ? '改用 GitHub 检查' : '改用自有发布源检查' }}
+          </el-button>
+        </div>
+      </el-alert>
+
+      <div v-if="updaterStore.status?.hasUpdate" class="update-available-panel">
+        <div class="update-available-head">
+          <div class="update-available-title-group">
+            <strong class="update-available-title">发现新版本：v{{ updaterStore.status.latestVersion }}</strong>
+            <el-tag size="small" :type="updaterStore.status.source === 'github' ? 'info' : 'success'">
+              {{ updaterStore.status.source === 'github' ? 'GitHub' : '自有发布源' }}
+            </el-tag>
+            <el-tag v-if="updaterStore.status.assetSha256" size="small" type="success">SHA-256 校验已就绪</el-tag>
+            <el-tag v-if="isSkippedLatest" size="small" type="info">已忽略提醒</el-tag>
+          </div>
+          <span v-if="updaterStore.status.assetName" class="update-asset-meta update-mono">
+            {{ updaterStore.status.assetName
+            }}<template v-if="updaterStore.status.assetSize > 0">
+              · {{ formatMegabytes(updaterStore.status.assetSize) }}</template
+            >
+          </span>
+        </div>
+
+        <pre v-if="updaterStore.status.releaseNotes" class="update-release-notes">{{
+          updaterStore.status.releaseNotes
+        }}</pre>
+
+        <div v-if="updaterStore.installing && updaterStore.progress" class="update-progress-box">
+          <div class="update-progress-meta">
+            <span>{{ updaterStore.progress.message }}</span>
+            <span class="update-mono">{{ updaterStore.progress.percent }}%</span>
+          </div>
+          <el-progress
+            :percentage="Math.max(4, Math.min(100, updaterStore.progress.percent || 0))"
+            :show-text="false"
+          />
+        </div>
+
+        <div class="update-actions-row">
+          <el-button
+            v-if="updaterStore.status.canAutoInstall"
+            type="primary"
+            size="small"
+            :loading="updaterStore.installing"
+            :disabled="updaterStore.checking || updaterStore.saving"
+            @click="installUpdateNow"
+          >
+            <el-icon><Download /></el-icon>
+            {{ updaterStore.installing ? '正在下载与安装…' : '一键下载更新并重启' }}
+          </el-button>
+          <el-button size="small" @click="openUpdateReleasePage">
+            {{ updaterStore.status.canAutoInstall ? '前往发布页下载' : '打开下载页面' }}
+          </el-button>
+          <el-button
+            v-if="!isSkippedLatest"
+            size="small"
+            text
+            class="update-skip-btn"
+            :disabled="updaterStore.installing || updaterStore.saving"
+            @click="skipCurrentUpdate"
+          >
+            忽略此版本
+          </el-button>
+        </div>
+      </div>
+
+      <div v-else class="update-latest-banner">
+        <span class="update-latest-text">
+          <template v-if="updaterStore.status">
+            当前 v{{ updaterStore.status.currentVersion }} 已是最新版本（线上最新：v{{
+              updaterStore.status.latestVersion
+            }}）
+          </template>
+          <template v-else>
+            {{
+              updaterStore.activeSource === 'github'
+                ? '点击右上角「立即检查更新」可向 GitHub Releases 查询最新版本。'
+                : '点击右上角「立即检查更新」可向自有发布源查询最新版本。'
+            }}
+          </template>
+        </span>
+        <el-button size="small" text type="primary" @click="openUpdateReleasePage">
+          {{ updaterStore.activeSource === 'github' ? '查看 GitHub Releases' : '查看发布目录清单' }}
+        </el-button>
+      </div>
+
+      <div class="update-source-config">
+        <div class="update-source-row">
+          <span class="update-source-label">首选更新途径：</span>
+          <el-radio-group
+            :model-value="updaterStore.activeSource"
+            :disabled="updaterStore.installing || updaterStore.checking || updaterStore.saving"
+            @change="switchUpdateSource"
+          >
+            <el-radio-button value="mirror">自有发布源（推荐 · 自动同步 GitHub）</el-radio-button>
+            <el-radio-button value="github">GitHub 官方源（muxiaoxiii/docsy）</el-radio-button>
+          </el-radio-group>
+        </div>
+
+        <div v-if="updaterStore.activeSource === 'mirror'" class="update-mirror-box">
+          <div class="update-mirror-head">
+            <span class="update-mirror-label">发布源目录地址（自动读取 latest.json / BUILD-MANIFEST.json）</span>
+            <div class="update-mirror-presets">
+              <el-button
+                v-for="preset in mirrorPresets"
+                :key="preset"
+                size="small"
+                text
+                class="update-mono"
+                :disabled="updaterStore.installing || updaterStore.checking"
+                @click="mirrorUrlDraft = preset"
+              >
+                {{ preset.replace('https://', '') }}
+              </el-button>
+            </div>
+          </div>
+          <div class="update-mirror-input-row">
+            <el-input
+              v-model="mirrorUrlDraft"
+              size="small"
+              placeholder="https://dl.muxiaoxi.top/docsy 或测试子目录 https://dl.muxiaoxi.top/docsy-test"
+              :disabled="updaterStore.installing"
+              @keyup.enter="saveMirrorAndCheck"
+            />
+            <el-button
+              size="small"
+              :loading="updaterStore.saving || updaterStore.checking"
+              :disabled="updaterStore.installing"
+              @click="saveMirrorAndCheck"
+            >
+              保存并检查
+            </el-button>
+          </div>
+          <div class="update-source-hint">
+            发布站由 release-sync 自动同步 GitHub Release 并对清单设置 no-cache；也可以填入上传到 rel.muxiaoxi.top
+            的测试子目录地址。
+          </div>
+        </div>
+
+        <div v-else class="update-source-hint">
+          通过 GitHub Releases 检测更新时，安装包下载会自动复用下方「GitHub
+          镜像与下载加速」通道，并在失败时自动回退官方直连。
+        </div>
+
+        <el-checkbox
+          :model-value="updaterStore.config.autoCheck"
+          :disabled="updaterStore.installing || updaterStore.saving"
+          @change="saveUpdateAutoCheck"
+        >
+          启动时自动检查新版本（仅轻量徽标提示，点击后才下载安装）
+        </el-checkbox>
+      </div>
+    </el-card>
+
     <!-- External Tools Status -->
     <el-card class="settings-section" shadow="never">
       <template #header>
@@ -28,7 +246,9 @@
       </el-alert>
       <p class="section-desc">
         Windows 支持自动下载安装工具包到 Docsy 托管目录；macOS 推荐使用 Homebrew
-        安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。如果某个工具出现问题，可以清除托管版本后重新安装。
+        安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。在线安装优先走 Docsy
+        内置私有源（docsy/supports），不可用时自动回退 GitHub
+        加速通道；如果某个工具出现问题，可以清除托管版本后重新安装。
       </p>
       <div v-if="managedToolsDir" class="managed-dir">{{ managedToolsDir }}</div>
       <div v-if="hasMissingTools" class="quick-setup-banner">
@@ -107,6 +327,91 @@
             <el-button size="small" @click="openToolDownload(tool)"> 下载页 </el-button>
             <el-button v-if="tool.runtimeUrl" size="small" @click="openExternalUrl(tool.runtimeUrl)">
               VC++ 运行库
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </el-card>
+
+    <!-- Extensions & CLI Auto Installer -->
+    <el-card id="extensions-install" class="settings-section" shadow="never">
+      <template #header>
+        <div class="card-header">
+          <div class="card-header-title">
+            <span>配套扩展与 CLI 自动安装</span>
+          </div>
+          <div class="card-header-actions">
+            <el-select v-model="extensionDownloadSource" size="small" style="width: 170px">
+              <el-option label="优先内置私有源（推荐）" value="mirror" />
+              <el-option label="GitHub 官方源" value="github" />
+            </el-select>
+            <el-button size="small" :loading="loadingExtensions" @click="loadExtensionsStatus">
+              <el-icon><Refresh /></el-icon>
+              刷新状态
+            </el-button>
+            <el-button size="small" @click="openExtensionsDir">打开扩展目录</el-button>
+          </div>
+        </div>
+      </template>
+      <p class="section-desc">
+        可自动从内置私有发布源（不可用时回退 GitHub）下载并解压 <code>docsy-cli</code>（含 AI <code>SKILL.md</code>）与
+        Chrome / Vivaldi 网页矢量长图采集扩展包；浏览器扩展解压后可在 <code>chrome://extensions</code> 或
+        <code>vivaldi://extensions</code> 开启开发者模式「加载已解压的扩展程序」。
+      </p>
+      <div class="tool-list">
+        <div v-for="ext in extensionsList" :key="ext.id" class="tool-item">
+          <div class="tool-info">
+            <span class="tool-name">{{ ext.name }}</span>
+            <el-tag v-if="ext.installed" type="success" size="small">
+              已安装{{ ext.version ? ` v${ext.version}` : '' }}
+            </el-tag>
+            <el-tag v-else type="info" size="small">未安装</el-tag>
+            <el-tag v-if="ext.installed && ext.source" size="small" type="primary">
+              {{ ext.source === 'github' ? 'GitHub 源' : ext.source === 'local' ? '本地导入' : '私有发布源' }}
+            </el-tag>
+          </div>
+          <div v-if="ext.installed" class="tool-detail">
+            <span class="tool-path">{{ ext.installDir }}</span>
+            <span v-if="ext.binaryPath" class="tool-version">CLI：{{ ext.binaryPath }}</span>
+            <span v-if="ext.skillPath" class="tool-version">Skill：{{ ext.skillPath }}</span>
+          </div>
+          <div class="tool-desc">{{ ext.description }}</div>
+          <div class="tool-actions action-row">
+            <el-button
+              size="small"
+              type="primary"
+              :loading="extLoadingMap[ext.id] === 'download'"
+              :disabled="Boolean(extLoadingMap[ext.id])"
+              @click="installDocsyExtension(ext.id)"
+            >
+              <el-icon><Download /></el-icon>
+              {{ ext.installed ? '重新下载并更新' : '一键下载并解压' }}
+            </el-button>
+            <el-button
+              size="small"
+              :loading="extLoadingMap[ext.id] === 'local'"
+              :disabled="Boolean(extLoadingMap[ext.id])"
+              @click="installDocsyExtensionFromPackage(ext.id)"
+            >
+              本地导入压缩包
+            </el-button>
+            <el-button v-if="ext.binaryPath" size="small" @click="copyExtensionPath(ext.binaryPath, 'CLI 路径')">
+              复制 CLI 路径
+            </el-button>
+            <el-button v-if="ext.skillPath" size="small" @click="copyExtensionPath(ext.skillPath, 'SKILL.md 路径')">
+              复制 Skill 路径
+            </el-button>
+            <el-button
+              v-if="ext.installed"
+              size="small"
+              type="danger"
+              text
+              class="remove-tool-action"
+              :loading="extLoadingMap[ext.id] === 'remove'"
+              :disabled="Boolean(extLoadingMap[ext.id])"
+              @click="removeDocsyExtension(ext.id)"
+            >
+              清除
             </el-button>
           </div>
         </div>
@@ -297,17 +602,24 @@
 <script setup>
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
-import { computed, ref, reactive, onMounted, onUnmounted } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
 import { defaultMenuOrder, getMenuModules } from '../../../core/moduleRegistry.js'
 import { useAppStore } from '../../../stores/app.js'
+import { DEFAULT_MIRROR_URL, useUpdaterStore } from '../../../stores/updater.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Message, Compass, Refresh } from '@element-plus/icons-vue'
+import { Message, Compass, Refresh, Download } from '@element-plus/icons-vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { isMac, installToolViaTerminal, openToolDownloadWithGuide } from '../../../core/terminalInstall.js'
 
+const route = getCurrentInstance() ? useRoute() : null
 const appStore = useAppStore()
+const updaterStore = useUpdaterStore()
+const packageVersion = import.meta.env.PACKAGE_VERSION || ''
+const mirrorPresets = ['https://dl.muxiaoxi.top/docsy', 'https://dl4.muxiaoxi.top:44/docsy']
+const mirrorUrlDraft = ref(updaterStore.config.mirrorUrl || DEFAULT_MIRROR_URL)
 const settings = ref({
   menu_visibility: {},
   menu_order: [],
@@ -323,9 +635,143 @@ const composingLogEmail = ref(false)
 const testingProxies = ref(false)
 const proxyResults = ref([])
 const newCustomProxy = ref('')
+const loadingExtensions = ref(false)
+const extensionDownloadSource = ref('mirror')
+const extensionsList = ref([
+  {
+    id: 'cli',
+    name: 'Docsy CLI & AI 扩展包',
+    description: '无界面全功能命令行工具与 AI Agent SKILL.md 技能包，支持 --json 结构化输出。',
+    installed: false,
+  },
+  {
+    id: 'web-capture',
+    name: 'Chrome / Vivaldi 网页采集扩展',
+    description:
+      '纯本地 Manifest V3 矢量长图/PDF 采集插件，支持双 PPI 与可视化标注，解压后即可在浏览器开发者模式加载。',
+    installed: false,
+  },
+])
+const extLoadingMap = reactive({})
 const activeInstallTimers = new Set()
 const menuModules = getMenuModules()
 const hasMissingTools = computed(() => tools.some((tool) => !tool.status?.available))
+const currentAppVersion = computed(
+  () => updaterStore.status?.currentVersion || diagnostic.value.version || packageVersion || '开发版',
+)
+const updateTargetLabel = computed(() => updaterStore.status?.targetPath || '开发运行模式')
+const updateLastCheckedLabel = computed(
+  () => updaterStore.status?.lastCheckedAt || updaterStore.config.lastCheckedAt || '尚未检查',
+)
+const isSkippedLatest = computed(() => {
+  const latest = updaterStore.status?.latestVersion || ''
+  const skipped = updaterStore.status?.skippedVersion || updaterStore.config.skippedVersion || ''
+  return Boolean(latest && skipped && latest === skipped)
+})
+
+watch(
+  () => updaterStore.config.mirrorUrl,
+  (val) => {
+    if (val) mirrorUrlDraft.value = val
+  },
+)
+
+function formatMegabytes(bytes) {
+  return `${(Number(bytes || 0) / 1_048_576).toFixed(1)} MB`
+}
+
+async function checkUpdateNow() {
+  const res = await updaterStore.checkForUpdate()
+  if (!res.ok) {
+    ElMessage.error(res.error || '检查更新失败，请稍后重试')
+    return
+  }
+  if (res.data?.hasUpdate) {
+    ElMessage.success(`发现新版本 v${res.data.latestVersion}`)
+  } else {
+    ElMessage.success(`当前已是最新版本 (v${res.data?.currentVersion || currentAppVersion.value})`)
+  }
+}
+
+async function switchUpdateSource(nextSource) {
+  const saved = await updaterStore.saveConfig({ source: nextSource })
+  if (!saved.ok) {
+    ElMessage.error(saved.error || '切换更新途径失败')
+    return
+  }
+  await checkUpdateNow()
+}
+
+async function switchToAlternateSourceAndCheck() {
+  const nextSource = updaterStore.activeSource === 'mirror' ? 'github' : 'mirror'
+  await switchUpdateSource(nextSource)
+}
+
+async function saveMirrorAndCheck() {
+  const clean = (mirrorUrlDraft.value || '').trim()
+  if (clean && !clean.startsWith('https://')) {
+    ElMessage.warning('自有发布源地址必须以 https:// 开头')
+    return
+  }
+  const saved = await updaterStore.saveConfig({
+    source: 'mirror',
+    mirrorUrl: clean || DEFAULT_MIRROR_URL,
+  })
+  if (!saved.ok) {
+    ElMessage.error(saved.error || '保存发布源地址失败')
+    return
+  }
+  mirrorUrlDraft.value = saved.data?.mirrorUrl || DEFAULT_MIRROR_URL
+  await checkUpdateNow()
+}
+
+async function saveUpdateAutoCheck(value) {
+  const saved = await updaterStore.saveConfig({ autoCheck: Boolean(value) })
+  if (!saved.ok) {
+    ElMessage.error(saved.error || '保存自动检查设置失败')
+  }
+}
+
+async function installUpdateNow() {
+  const res = await updaterStore.installUpdate(true)
+  if (!res.ok) {
+    ElMessage.error(res.error || '更新安装失败')
+    return
+  }
+  if (!res.data?.willRelaunch) {
+    ElMessage.success(res.data?.message || `已更新至 v${res.data?.installedVersion || ''}`)
+  }
+}
+
+async function skipCurrentUpdate() {
+  const ver = updaterStore.status?.latestVersion
+  if (!ver) return
+  const res = await updaterStore.skipVersion(ver)
+  if (res.ok) {
+    ElMessage.info(`已忽略 v${ver} 的徽标提醒`)
+  }
+}
+
+function openUpdateReleasePage() {
+  const fallbackUrl =
+    updaterStore.activeSource === 'github'
+      ? 'https://github.com/muxiaoxiii/docsy/releases'
+      : `${(mirrorUrlDraft.value || DEFAULT_MIRROR_URL).replace(/\/+$/, '')}/latest.json`
+  openExternalUrl(updaterStore.status?.releaseUrl || updaterStore.status?.assetUrl || fallbackUrl)
+}
+
+async function scrollToUpdateSectionIfNeeded() {
+  if (route?.query?.section !== 'update') return
+  await nextTick()
+  document.getElementById('app-update')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+watch(
+  () => route?.query?.section,
+  () => {
+    void scrollToUpdateSectionIfNeeded()
+  },
+)
 const menuSettingsItems = computed(() =>
   normalizedMenuOrder()
     .map((id) => menuModules.find((item) => item.id === id))
@@ -852,11 +1298,101 @@ async function removeCustomProxy(url) {
   ElMessage.success('已移除自定义代理')
 }
 
+async function loadExtensionsStatus() {
+  loadingExtensions.value = true
+  try {
+    const res = await tauriCallSafe('get_extensions_status')
+    if (res.ok && Array.isArray(res.data)) {
+      extensionsList.value = res.data
+    }
+  } finally {
+    loadingExtensions.value = false
+  }
+}
+
+async function installDocsyExtension(extensionId) {
+  extLoadingMap[extensionId] = 'download'
+  try {
+    const res = await tauriCallSafe('install_docsy_extension', {
+      extensionId,
+      source: extensionDownloadSource.value,
+    })
+    if (res.ok && res.data) {
+      ElMessage.success(`${res.data.name} 下载并解压完成`)
+      await loadExtensionsStatus()
+    } else {
+      ElMessage.error(userFacingError(res.error, '扩展下载安装失败'))
+    }
+  } finally {
+    extLoadingMap[extensionId] = ''
+  }
+}
+
+async function installDocsyExtensionFromPackage(extensionId) {
+  const filters =
+    extensionId === 'cli'
+      ? [{ name: 'CLI 扩展压缩包', extensions: ['tar.gz', 'tgz', 'gz', 'zip'] }]
+      : [{ name: '浏览器扩展压缩包', extensions: ['zip'] }]
+  const selected = await open({ multiple: false, filters })
+  if (!selected) return
+
+  extLoadingMap[extensionId] = 'local'
+  try {
+    const res = await tauriCallSafe('install_docsy_extension_from_package', {
+      extensionId,
+      packagePath: Array.isArray(selected) ? selected[0] : selected,
+    })
+    if (res.ok && res.data) {
+      ElMessage.success(`${res.data.name} 导入解压成功`)
+      await loadExtensionsStatus()
+    } else {
+      ElMessage.error(userFacingError(res.error, '本地导入扩展失败'))
+    }
+  } finally {
+    extLoadingMap[extensionId] = ''
+  }
+}
+
+async function removeDocsyExtension(extensionId) {
+  extLoadingMap[extensionId] = 'remove'
+  try {
+    const res = await tauriCallSafe('remove_docsy_extension', { extensionId })
+    if (res.ok) {
+      ElMessage.success(res.data || '已清除扩展')
+      await loadExtensionsStatus()
+    } else {
+      ElMessage.error(userFacingError(res.error, '清除扩展失败'))
+    }
+  } finally {
+    extLoadingMap[extensionId] = ''
+  }
+}
+
+async function openExtensionsDir() {
+  const res = await tauriCallSafe('open_extensions_dir')
+  if (!res.ok) {
+    ElMessage.error(userFacingError(res.error, '无法打开扩展目录'))
+  }
+}
+
+async function copyExtensionPath(value, label) {
+  try {
+    await navigator.clipboard.writeText(value)
+    ElMessage.success(`已复制${label}：${value}`)
+  } catch {
+    ElMessage.info(`${label}：${value}`)
+  }
+}
+
 onMounted(() => {
   loadSettings()
+  void updaterStore.ensureProgressListener()
+  void updaterStore.loadConfig()
   loadManagedToolsDir()
   loadDiagnostic()
   checkTools()
+  void loadExtensionsStatus()
+  void scrollToUpdateSectionIfNeeded()
 })
 
 onUnmounted(() => {
@@ -1008,6 +1544,218 @@ onUnmounted(() => {
   padding-block: 12px;
   padding-inline: 18px;
   overflow: visible;
+}
+
+.card-header-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.update-mono {
+  font-family: var(--docsy-font-mono);
+}
+
+.update-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.update-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  min-width: 0;
+}
+
+.update-stat-label {
+  font-size: 11px;
+  color: var(--docsy-text-muted);
+}
+
+.update-stat-value {
+  font-size: 12.5px;
+  color: var(--docsy-text-strong);
+}
+
+.update-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-error-alert {
+  margin-bottom: 12px;
+  border-radius: var(--docsy-radius);
+}
+
+.update-error-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.update-available-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 12px;
+  border-radius: var(--docsy-radius);
+  border: 1px solid color-mix(in srgb, var(--docsy-primary) 42%, var(--docsy-border-subtle));
+  background: color-mix(in srgb, var(--docsy-primary-soft) 55%, var(--docsy-surface-elevated));
+}
+
+.update-available-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-available-title-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-available-title {
+  font-size: 14px;
+  color: var(--docsy-primary);
+}
+
+.update-asset-meta {
+  font-size: 11.5px;
+  color: var(--docsy-text-muted);
+}
+
+.update-release-notes {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 150px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--docsy-text);
+  background: var(--docsy-surface);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+}
+
+.update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--docsy-text);
+}
+
+.update-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-skip-btn {
+  margin-left: auto;
+}
+
+.update-latest-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  font-size: 12.5px;
+  color: var(--docsy-text);
+}
+
+.update-source-config {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--docsy-border-subtle);
+}
+
+.update-source-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.update-source-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--docsy-text);
+}
+
+.update-mirror-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+}
+
+.update-mirror-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.update-mirror-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--docsy-text);
+}
+
+.update-mirror-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.update-mirror-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.update-source-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--docsy-text-muted);
 }
 
 .card-header {

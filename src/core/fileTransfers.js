@@ -55,7 +55,7 @@ export function transferTargets(paths, exclude = '') {
       files.every((p) => t.extensions.includes(p.split('.').pop().toLowerCase())),
   )
 }
-export function createFileTransfer(paths, target, source = '') {
+export function createFileTransfer(paths, target, source = '', metadataByPath = null) {
   const files = transferPaths(paths)
   const match = transferTargets(files).find((t) => t.id === target)
   if (!match) throw new Error('这些文件不能一起导入所选工具')
@@ -64,6 +64,7 @@ export function createFileTransfer(paths, target, source = '') {
     target,
     paths: files,
     source,
+    metadataByPath: metadataByPath && typeof metadataByPath === 'object' ? { ...metadataByPath } : null,
     createdAt: new Date().toISOString(),
   }
 }

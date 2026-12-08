@@ -53,6 +53,7 @@
           >
             <el-icon><Setting /></el-icon>
             <span class="footer-label">设置</span>
+            <span v-if="updaterStore.hasUnreadUpdate" class="footer-update-dot" aria-hidden="true"></span>
           </el-button>
         </el-tooltip>
       </div>
@@ -78,7 +79,21 @@
         </div>
         <div class="header-runtime">
           <span v-if="!hasDesktopRuntime()" class="browser-preview-note">浏览器预览 · 文件处理请使用桌面版</span>
-          <span class="app-version">v{{ version }}</span>
+          <button
+            type="button"
+            class="app-version"
+            :class="{ 'has-update': updaterStore.hasUnreadUpdate }"
+            :title="
+              updaterStore.hasUnreadUpdate
+                ? `发现新版本 v${updaterStore.status?.latestVersion}，点击查看更新`
+                : `当前版本 v${version}，点击检查更新`
+            "
+            @click="router.push({ name: 'settings', query: { section: 'update' } })"
+          >
+            <span>v{{ version }}</span>
+            <span v-if="updaterStore.hasUnreadUpdate" class="update-pill-dot" aria-hidden="true"></span>
+            <span v-if="updaterStore.hasUnreadUpdate" class="update-pill-text">新版本</span>
+          </button>
         </div>
       </el-header>
       <el-main ref="mainRef" class="app-main">
@@ -118,12 +133,14 @@ import { Setting, InfoFilled } from '@element-plus/icons-vue'
 import { getMenuItems } from './core/moduleRegistry.js'
 import { confirmAppClose, listActiveOperations, tauriCallSafe } from './core/tauriBridge.js'
 import { hasDesktopRuntime, listenDesktop as listen } from './core/desktopRuntime.js'
-import { ElMessageBox } from 'element-plus'
+import { ElMessageBox, ElNotification } from 'element-plus'
 import DocletWorkingPet from './shared/components/DocletWorkingPet.vue'
 import { diagnosticBuild } from './shared/composables/docletGazeDiagnostics.js'
 import DocletDiagnosticPanel from './shared/components/DocletDiagnosticPanel.vue'
 import OnboardingModal from './shared/components/OnboardingModal.vue'
 import { useAppStore } from './stores/app.js'
+import { useUpdaterStore } from './stores/updater.js'
+import { useWorkspaceStore } from './stores/workspace.js'
 import evidenceIconUrl from './assets/icons/evidence.svg?url'
 import documentsIconUrl from './assets/icons/documents.svg?url'
 import markdownWordIconUrl from './assets/icons/markdown-word.svg?url'
@@ -153,6 +170,8 @@ watch(
 onBeforeUnmount(() => pageEntrance?.cancel())
 
 const appStore = useAppStore()
+const updaterStore = useUpdaterStore()
+const workspaceStore = useWorkspaceStore()
 
 const menuItems = computed(() => getMenuItems(appStore.settings))
 const menuIconByRoute = {
@@ -276,6 +295,7 @@ let unlistenConversionTimeout = null
 let unlistenDownloadProgress = null
 let unlistenOperationProgress = null
 let unlistenCloseRequested = null
+let unlistenWebCapture = null
 let closeConfirmationOpen = false
 
 async function handleCloseRequested(event) {
@@ -320,6 +340,7 @@ onMounted(() => {
   document.documentElement.dataset.os = /mac/i.test(navigator.platform || navigator.userAgent) ? 'macos' : 'windows'
 
   appStore.loadSettings()
+  void updaterStore.initAutoCheck()
   window.addEventListener('docsy-settings-updated', applySettingsEvent)
   window.addEventListener('docsy-operation-start', startOperation)
   window.addEventListener('docsy-operation-finish', finishOperation)
@@ -368,6 +389,22 @@ onMounted(() => {
   listen('docsy-close-requested', handleCloseRequested).then((unlisten) => {
     unlistenCloseRequested = unlisten
   })
+
+  listen('docsy:web-capture-received', (event) => {
+    const payload = event?.payload
+    if (!payload?.path) return
+    const target = payload.action === 'merge' ? 'pdf-merge' : 'long-slice'
+    const tab = target === 'pdf-merge' ? 'merge' : 'long-slice'
+    workspaceStore.sendFiles([payload.path], target, '浏览器网页采集', { [payload.path]: payload })
+    void router.push({ name: 'pdf-tools', params: { tab } })
+    ElNotification({
+      title: '已收到网页采集',
+      message: payload.title || payload.name || '已加入处理队列',
+      type: 'success',
+    })
+  }).then((unlisten) => {
+    unlistenWebCapture = unlisten
+  })
 })
 
 function handleOpenOnboardingModal() {
@@ -375,6 +412,7 @@ function handleOpenOnboardingModal() {
 }
 
 onBeforeUnmount(() => {
+  updaterStore.dispose()
   clearTimeout(operationTimer)
   window.clearInterval(elapsedTimer)
   clearTimeout(cancelTimer)
@@ -387,6 +425,7 @@ onBeforeUnmount(() => {
   if (unlistenDownloadProgress) unlistenDownloadProgress()
   if (unlistenOperationProgress) unlistenOperationProgress()
   if (unlistenCloseRequested) unlistenCloseRequested()
+  if (unlistenWebCapture) unlistenWebCapture()
 })
 </script>
 
@@ -650,6 +689,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-footer .footer-btn {
+  position: relative;
   display: flex;
   flex: 1 0 32px;
   align-items: center;
@@ -681,6 +721,17 @@ onBeforeUnmount(() => {
 .sidebar-footer .footer-btn.active {
   color: #fff;
   background: rgba(255, 255, 255, 0.1);
+}
+
+.footer-update-dot {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--docsy-accent-light);
+  box-shadow: 0 0 0 2px var(--docsy-sidebar);
 }
 
 .app-header {
@@ -740,12 +791,46 @@ onBeforeUnmount(() => {
 }
 
 .app-version {
-  padding: 5px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
   color: var(--docsy-text-muted);
+  background: transparent;
   border: 1px solid var(--docsy-border-subtle);
   border-radius: 999px;
   font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
   font-size: 10px;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background-color 0.15s;
+}
+
+.app-version:hover {
+  color: var(--docsy-primary);
+  border-color: color-mix(in srgb, var(--docsy-primary) 42%, var(--docsy-border-subtle));
+  background: var(--docsy-surface-elevated);
+}
+
+.app-version.has-update {
+  color: var(--docsy-primary);
+  border-color: color-mix(in srgb, var(--docsy-accent) 55%, var(--docsy-border-subtle));
+  background: var(--docsy-accent-soft);
+}
+
+.update-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--docsy-accent);
+}
+
+.update-pill-text {
+  font-family: var(--docsy-font-sans);
+  font-weight: 600;
+  color: var(--docsy-accent-hover);
 }
 
 .app-main {

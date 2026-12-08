@@ -133,7 +133,7 @@ mod tests {
     }
 }
 
-fn data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     dirs::data_dir()
         .or_else(|| dirs::home_dir().map(|dir| dir.join(".local").join("share")))
         .unwrap_or_else(std::env::temp_dir)

@@ -3,7 +3,7 @@
 > 一个专为法律人、行政党、文字工作者打造的本地文档处理效率工具 ✨  
 > 文档处理在本地电脑完成，**不上传文档文件**；所需组件安装完成后可离线使用。组件下载与版本检查需要联网。🔒
 
-[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/muxiaoxiii/docsy/releases)
 
@@ -17,7 +17,7 @@
 
 还有一只超可爱的桌宠 **Doclet** 🐾，在遇到大批文件处理或外部工具调用时，它会在界面一角安静地陪你等待～
 
-当前源码版本为 **v1.2.0**：全面升级 Warm Paper 温润纸感界面、12 组工作区 SVG 动效与 6 套 Markdown 转 Word 法律/彩色排版模板（默认仿宋），完善 PDF 页面提取预览、精确边距裁剪、批量分段与全模块批处理交互体验。安装包见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
+当前源码版本为 **v1.3.0**：新增双源自动更新模块（GitHub + 镜像测试通道）、Chrome / Vivaldi 纯本地矢量长图扩展（含双 PPI 图像保真与区域标注）与本地接收桥、长图 PDF 矢量保真切片及全功能 `docsy-cli` + AI Agent 扩展包。安装包与扩展包见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
 
 ![Docsy 主页界面](site/public/assets/screenshots/home.png)
 
@@ -145,10 +145,22 @@
 
 | 功能 | 说明 |
 | :--- | :--- |
-| 🔍 **外部工具检测与托管** | 自动探测系统或托管目录中的 `qpdf`、`Poppler`、`FFmpeg`，支持在设置页一键下载安装，自动做 SHA256 完整性校验。 |
+| 🔍 **外部工具与扩展托管** | 自动探测系统或托管目录中的 `qpdf`、`Poppler`、`FFmpeg`，优先走内置私有支持源（`docsy/supports`）一键下载并自动回退 GitHub 加速通道；设置页同时支持一键下载并自动解压 `docsy-cli` 与网页采集扩展包。 |
 | 📋 **主菜单自定义** | 左侧模块支持拖拽排序、按需隐藏，只留自己最常用的工具。 |
 | 🗑️ **模板回收站** | 误删的文书模板可在回收站中一键恢复或彻底删除。 |
 | 📊 **脱敏诊断日志** | 遇到异常时可一键生成脱敏日志并唤起邮件草稿，日志中自动隐去本地真实用户名与案件路径，安全无忧。 |
+| 🔄 **双源版本更新** | 支持切换 GitHub Releases 与镜像测试通道，自动核验 SHA-256 并提供启动检测提醒。 |
+
+---
+
+## 🧩 官方配套扩展：网页采集插件与独立 CLI
+
+除了桌面客户端外，仓库还附带两套可独立部署的效率扩展：
+
+- **🌐 Chrome / Vivaldi 网页矢量长图扩展**（[`extensions/docsy-web-capture/README.md`](extensions/docsy-web-capture/README.md)）
+  - 零登录、无 VIP 弹窗，本地导出连续矢量长页或标准分页 PDF，支持悬浮区域标注与 **双 PPI 策略**（正文图片 100% 原图保真、外围元素低画质降采样），一键推送至 Docsy 进行高精度 PDF 矢量切片并自动带出网页标题、链接与采集日期。
+- **⌨️ `docsy-cli` 全功能命令行与 AI 扩展包**（[`extensions/docsy-cli/README.md`](extensions/docsy-cli/README.md) / [`SKILL.md`](extensions/docsy-cli/SKILL.md)）
+  - 与桌面端共享底层 Rust 引擎，无界面直接驱动 PDF 处理、证据打包目录、Markdown 法律文书转换、`.docsytpl` 批量填表、视频抽帧与 A4 图片排版，支持 `--json` 结构化输出与 `capabilities --json` 发现契约，可直接作为 Claude Code / Antigravity / Codex 等 AI 助手的工具插件运行。
 
 ---
 

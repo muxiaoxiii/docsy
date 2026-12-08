@@ -230,6 +230,21 @@
 
   var FALLBACK_CHANGELOG = [
     {
+      "version": "1.3.0",
+      "date": "2026-12-08",
+      "sections": [
+        {
+          "title": "新增与升级",
+          "items": [
+            "**双源自动更新与内置支持包私有源**：支持 GitHub Releases 与私有发布源切换与 SHA-256 校验，设置页支持一键通过内置私有源（含回退）自动下载外部支持组件、docsy-cli 与浏览器采集扩展包。",
+            "**Chrome / Vivaldi 网页矢量长图扩展与双 PPI 引擎**：纯本地无 VIP 限制导出连续矢量长页或标准分页 PDF，支持自动/交互式双 PPI（正文原图保真 + 外围低画质降采），直接回传 Docsy。",
+            "**长图高精度切片与常规裁剪 PPI 降采**：长图模块新增 PDF 矢量保真切片、4 档清晰度预设、占位符变量与批量全字段页眉页脚设置；常规 PDF 裁剪新增目标 PPI 降采压缩选项。",
+            "**全功能 `docsy-cli` 与 AI 扩展包**：支持无界面运行 Docsy 全部核心功能并输出结构化 `--json`，内置 `SKILL.md` 与双源官网下载入口。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.2.0",
       "date": "2026-12-06",
       "sections": [
@@ -284,23 +299,6 @@
             "修复长图输出图片被过度降采样，统一 PDF 预览和导出的切分位置，增加相邻页对照与扫描图切线判断。",
             "统一文档处理结果的“继续处理”入口，按格式提供兼容工具；保留跨模块工作状态，导入失败可重试。",
             "收敛 SVG 场景动效，修正短窗口下 MD 操作栏显示；证据合并先导入文件再展示处理选项。"
-          ]
-        }
-      ]
-    },
-    {
-      "version": "1.1.4",
-      "date": "2026-11-02",
-      "sections": [
-        {
-          "title": "新增功能与体验优化",
-          "items": [
-            "新增「长图处理」功能：支持网页长截图、手机长截屏图片（PNG/JPG/WebP/BMP）以及单页或多页 PDF 逐页智能切片，合并输出标准 A4 打印文件；多页预览标明来源页码。",
-            "智能切刀防截断：通过视觉空白间隙与色差方差检测，自动寻找自然段落留白处下刀，避免文字行被截断或腰斩。",
-            "多维度排版适配：支持 A4 纵向/横向切换、四周边距调节、内容宽度模式（满版 / 手机适中 55% / 自定义比例）与水平对齐设置。",
-            "页眉与页脚定制：支持添加来源网址或标题、打印日期（可自定义是否显示“打印日期：”前缀）及标准多样式页脚页码。",
-            "实时 A4 打印预览：提供 A4 纸张模拟翻页预览，所见即所得；支持拖拽批量处理，并融入 Doclet 动效与完成庆祝反馈。",
-            "依赖与兼容性：升级 PdfCraft v0.18.0、Mermaid 12 及 Tauri/Rust 安全依赖，适配 quick-xml 新版实体引用解析。"
           ]
         }
       ]
@@ -359,13 +357,59 @@
 
   /* ---------- 下载区渲染 ---------- */
 
+  var privateAssetMap = {};
+
+  function resolvePrivateAssetUrl(fileName) {
+    return ['https:', '', 'dl.muxiaoxi.top', 'docsy', fileName].join('/');
+  }
+
+  function triggerPrivateDownload(assetKey) {
+    var fileName = privateAssetMap[assetKey];
+    if (!fileName) return;
+    var targetUrl = resolvePrivateAssetUrl(fileName);
+    var anchor = document.createElement('a');
+    if (anchor && typeof anchor.setAttribute === 'function') {
+      anchor.setAttribute('href', targetUrl);
+      anchor.setAttribute('download', fileName);
+      anchor.style.display = 'none';
+      if (document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(anchor);
+        if (typeof anchor.click === 'function') anchor.click();
+        document.body.removeChild(anchor);
+        return;
+      }
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      window.location.href = targetUrl;
+    }
+  }
+
+  function initPrivateDownloadButtons() {
+    var buttons = document.querySelectorAll('.dl-private-btn');
+    if (!buttons || !buttons.length) return;
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.getAttribute('data-asset-key');
+        if (key) triggerPrivateDownload(key);
+      });
+    });
+  }
+
   function renderDownloads(releases) {
     if (!releases || !releases.length) return;
     var latest = releases[0];
     var current = platform();
+    var metaVersionEl = document.querySelector('meta[name="docsy-source-version"]');
+    var sourceVersion = (metaVersionEl && metaVersionEl.getAttribute('content')) || latest.version;
 
     var mac = assetFor(latest, 'macos');
     var win = assetFor(latest, 'windows');
+    var x86 = assetFor(latest, 'windows-x86');
+    var intel = assetFor(latest, 'macos-intel');
+
+    var cliKey = current === 'windows' ? 'cli-windows' : 'cli-macos';
+    var cliAsset = assetFor(latest, cliKey) || assetFor(latest, 'cli-macos') || assetFor(latest, 'cli-windows');
+    var webAsset = assetFor(latest, 'web-capture');
 
     var versionEl = document.getElementById('dl-version-static');
     if (versionEl) versionEl.textContent = 'v' + latest.version;
@@ -378,20 +422,45 @@
       setText('dl-mac-size', formatSize(mac.size));
       setText('dl-mac-sha', mac.sha256 || '见 GitHub Releases 发布页');
       setAttr('dl-mac-link', 'href', macDownload || '#');
+      privateAssetMap.macos = mac.name;
     }
     if (win) {
       setText('dl-win-name', win.name);
       setText('dl-win-size', formatSize(win.size));
       setText('dl-win-sha', win.sha256 || '见 GitHub Releases 发布页');
       setAttr('dl-win-link', 'href', winDownload || '#');
+      privateAssetMap.windows = win.name;
     }
+
+    setText('dl-mac-mirror', '私有加速源 · v' + latest.version);
+    setText('dl-mac-intel-mirror', '私有源 · Intel 版 v' + latest.version);
+    setText('dl-win-mirror', '私有加速源 · v' + latest.version);
+    setText('dl-win-x86-mirror', '私有源 · 32位版 v' + latest.version);
+
+    if (intel) privateAssetMap['macos-intel'] = intel.name;
+    else privateAssetMap['macos-intel'] = 'Docsy_' + latest.version + '_x64.dmg';
+
+    if (x86) privateAssetMap['windows-x86'] = x86.name;
+    else privateAssetMap['windows-x86'] = 'Docsy_' + latest.version + '_x86-setup.exe';
+
+    var extVersion = cliAsset || webAsset ? latest.version : sourceVersion;
+    privateAssetMap.cli =
+      (cliAsset && cliAsset.name) ||
+      (current === 'windows'
+        ? 'docsy-cli_' + extVersion + '_windows-x64.zip'
+        : 'docsy-cli_' + extVersion + '_macos-aarch64.tar.gz');
+    privateAssetMap['web-capture'] = (webAsset && webAsset.name) || 'docsy-web-capture_' + extVersion + '.zip';
+
+    setText('dl-ext-cli-mirror', '私有加速源 · v' + extVersion);
+    setText('dl-ext-web-mirror', '私有加速源 · v' + extVersion);
+    var releaseTagUrl = FALLBACK.githubUrl + '/tag/' + (latest.tag || 'v' + latest.version);
+    setAttr('dl-ext-cli-link', 'href', (cliAsset && (cliAsset.github_url || cliAsset.url)) || releaseTagUrl);
+    setAttr('dl-ext-web-link', 'href', (webAsset && (webAsset.github_url || webAsset.url)) || releaseTagUrl);
 
     /* Hero CTA 也指向最新版 */
     if (mac) setAttr('cta-macos', 'href', macDownload || '#');
     if (win) setAttr('cta-windows', 'href', winDownload || '#');
-    var x86 = assetFor(latest, 'windows-x86');
     if (x86) setAttr('dl-win-x86', 'href', x86.github_url || x86.url);
-    var intel = assetFor(latest, 'macos-intel');
     if (intel) setAttr('dl-mac-intel', 'href', intel.github_url || intel.url);
 
     /* 标记当前系统 */
@@ -412,7 +481,7 @@
       }
     }
 
-    setAttr('dl-release-page', 'href', FALLBACK.githubUrl + '/tag/' + (latest.tag || 'v' + latest.version));
+    setAttr('dl-release-page', 'href', releaseTagUrl);
   }
 
 
@@ -663,6 +732,7 @@
 
   function init() {
     initCopyButtons();
+    initPrivateDownloadButtons();
     initReveal();
     initNav();
     initChangelogToggle();

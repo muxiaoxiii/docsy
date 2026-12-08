@@ -31,6 +31,7 @@ const operationLabels = {
   analyze_frame_selection: 'Doclet 正在智能分析图片…',
   unlock_pdf: 'Doclet 正在解锁 PDF…',
   run_image_paddler: 'Doclet 正在生成文档…',
+  install_app_update: 'Doclet 正在下载并安装更新…',
 }
 
 let operationSeq = 0

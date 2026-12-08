@@ -4,6 +4,9 @@ vi.mock('vue', async (original) => ({
   ...(await original()),
   useSSRContext: () => ({ modules: new Set() }),
 }))
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}))
 vi.mock('element-plus', () => ({
   ElMessage: { success: vi.fn(), error: vi.fn() },
 }))
@@ -48,6 +51,7 @@ describe('AboutView', () => {
     await exposed.checkUpdate()
     expect(exposed.updateInfo.value.hasUpdate).toBe(true)
     expect(ElMessage.success).toHaveBeenCalledWith('发现新版本 v1.2.0')
+    exposed.openUpdateSettings()
     exposed.openReleaseDownload()
     expect(openExternalUrl).toHaveBeenCalledWith('https://github.com/muxiaoxiii/docsy/releases/tag/v1.2.0')
 

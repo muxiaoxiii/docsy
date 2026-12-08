@@ -52,6 +52,13 @@ class ReleaseDataTests(unittest.TestCase):
         self.assertNotIn("example.com/old", synced)
         self.assertEqual(synced.count("/tag/v1.1.4"), 2)
 
+    def test_cli_and_web_extension_assets_are_classified_cleanly(self):
+        self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_macos-aarch64.tar.gz"), "cli-macos")
+        self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_macos-x64.tar.gz"), "cli-macos-intel")
+        self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_windows-x64.zip"), "cli-windows")
+        self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_windows-x86.zip"), "cli-windows-x86")
+        self.assertEqual(build_data.platform_of("docsy-web-capture_1.3.0.zip"), "web-capture")
+
 
 if __name__ == "__main__":
     unittest.main()

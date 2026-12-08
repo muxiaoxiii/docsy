@@ -570,6 +570,112 @@ describe('长图处理界面链路', () => {
     }
   })
 
+  it('长图预设、矢量开关、独立页眉页脚与批量配置会精确透传到 process_long_slice', async () => {
+    vi.useFakeTimers()
+    try {
+      const state = PdfToolsView.setup({}, { expose: vi.fn() })
+      expect(state.longSliceQualityPreset.value).toBe('balanced')
+      expect(state.longSlicePdfVector.value).toBe(true)
+
+      state.longSliceHeaderEnabled.value = true
+      state.longSliceHeaderTitle.value = '全局证据标题'
+      state.longSliceCustomDate.value = '2026-04-01'
+      state.longSliceFooterText.value = '{url}'
+
+      tauriCallSafe.mockResolvedValue({ ok: true, data: { sourceWidth: 800, sourceHeight: 1600, totalPages: 2 } })
+      state.addLongSliceFiles(['/case/web-capture.pdf', '/case/screenshot.png'], {
+        '/case/web-capture.pdf': {
+          title: '最高院典型案例全文',
+          url: 'https://example.com/article/42',
+          capturedAt: '2026-04-02T10:30:00Z',
+        },
+      })
+
+      expect(state.longSliceFiles.value).toHaveLength(2)
+      expect(state.longSliceHeaderScope.value).toBe('file')
+
+      const webArgs = state.getLongSliceArgs('/case/web-capture.pdf')
+      expect(webArgs).toMatchObject({
+        qualityPreset: 'balanced',
+        pdfMode: 'vector',
+        headerEnabled: true,
+        headerTitle: '最高院典型案例全文',
+        customDate: '2026-04-02',
+        footerText: 'https://example.com/article/42',
+        metadataTitle: '最高院典型案例全文',
+        metadataUrl: 'https://example.com/article/42',
+      })
+
+      state.longSliceQualityPreset.value = 'compact'
+      state.longSlicePdfVector.value = false
+      const globalFallbackArgs = state.getLongSliceArgs('/case/screenshot.png')
+      expect(globalFallbackArgs).toMatchObject({
+        qualityPreset: 'compact',
+        pdfMode: 'raster',
+        headerTitle: '全局证据标题',
+        customDate: '2026-04-01',
+        footerText: '{url}',
+      })
+
+      // 批量弹窗粘贴多列（页眉标题 | 日期 | 页脚）并应用独立页脚开关/样式到各文件
+      state.openBatchHeaderDialog()
+      expect(state.batchHeaderRows.value).toHaveLength(2)
+      state.batchPasteText.value = '证据一：网页存证 | 2026-12-08 | https://example.com/1\n证据二：手机长截图'
+      state.applyBatchPasteLines()
+      state.batchHeaderRows.value[0].headerDatePrefix = false
+      state.batchHeaderRows.value[0].footerPageNumberStyle = 'Page {page} of {total}'
+      state.batchHeaderRows.value[1].footerEnabled = false
+      state.applyBatchHeaderDialog()
+
+      expect(state.getLongSliceArgs('/case/web-capture.pdf')).toMatchObject({
+        headerTitle: '证据一：网页存证',
+        customDate: '2026-12-08',
+        headerDatePrefix: false,
+        footerText: 'https://example.com/1',
+        footerEnabled: true,
+        footerPageNumberStyle: 'Page {page} of {total}',
+      })
+      expect(state.getLongSliceArgs('/case/screenshot.png')).toMatchObject({
+        headerTitle: '证据二：手机长截图',
+        footerEnabled: false,
+      })
+
+      // 清除第 1 个文件的独立覆写后回退全局默认
+      state.selectedLongSliceIndex.value = 0
+      state.resetSelectedLongSliceOverrides()
+      expect(state.longSliceHeaderScope.value).toBe('global')
+      expect(state.getLongSliceArgs('/case/web-capture.pdf').headerTitle).toBe('全局证据标题')
+
+      // 先推进防抖计时器，清空待触发的预览请求
+      await vi.advanceTimersByTimeAsync(300)
+
+      // 执行批量处理应按文件逐条传参并记录矢量徽标
+      tauriCallSafe.mockReset()
+      tauriCallSafe
+        .mockResolvedValueOnce({
+          ok: true,
+          data: { outputPath: '/case/out1.pdf', totalPages: 3, usedVectorMode: true },
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          data: { outputPath: '/case/out2.pdf', totalPages: 2, usedVectorMode: false },
+        })
+
+      const runPromise = state.batchProcessLongSlice()
+      await vi.advanceTimersByTimeAsync(1500)
+      await runPromise
+
+      expect(tauriCallSafe).toHaveBeenCalledTimes(2)
+      expect(tauriCallSafe.mock.calls[0][0]).toBe('process_long_slice')
+      expect(tauriCallSafe.mock.calls[0][1].args.headerTitle).toBe('全局证据标题')
+      expect(tauriCallSafe.mock.calls[1][1].args.headerTitle).toBe('证据二：手机长截图')
+      expect(state.longSliceFiles.value[0].vectorBadge).toBe(true)
+      expect(state.longSliceFiles.value[1].vectorBadge).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('页面提取支持可视翻页勾选、快捷奇偶页及失效范围识别，拆分支持批量分段', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 6 })

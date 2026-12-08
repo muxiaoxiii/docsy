@@ -7,6 +7,8 @@
 use anyhow::{bail, Context, Result};
 use chrono::Local;
 use image::{DynamicImage, GenericImageView, GrayImage};
+use base64::Engine as _;
+use lopdf::dictionary;
 use printpdf::{
     Mm, Op, PdfDocument, PdfPage, PdfSaveOptions, Pt, RawImage, XObjectTransform,
 };
@@ -77,6 +79,50 @@ pub struct LongSliceArgs {
     /// 数字形式：arabic、chinese、roman-upper、roman-lower、circled、dingbat
     #[serde(default = "default_footer_digit_style")]
     pub footer_digit_style: String,
+    /// 页脚左侧备注文本（可选），支持 `{filename}`、`{title}`、`{url}`、`{date}` 变量
+    #[serde(default)]
+    pub footer_text: Option<String>,
+    /// 导出画质/体积预设："balanced" (200 DPI JPEG)、"print" (300 DPI JPEG)、"compact" (150 DPI JPEG)、"lossless" (Flate 原图)
+    #[serde(default = "default_quality_preset")]
+    pub quality_preset: String,
+    /// PDF 输入时的切片方式："vector"（优先保留矢量文字与小体积）或 "raster"（光栅化切片）
+    #[serde(default = "default_pdf_mode")]
+    pub pdf_mode: String,
+    /// 来源元数据标题/网址（供 `{title}` / `{url}` 变量使用）
+    #[serde(default)]
+    pub metadata_title: Option<String>,
+    #[serde(default)]
+    pub metadata_url: Option<String>,
+}
+
+impl Default for LongSliceArgs {
+    fn default() -> Self {
+        Self {
+            input_path: String::new(),
+            output_dir: None,
+            output_filename: None,
+            orientation: default_orientation(),
+            margin_mm: default_margin_mm(),
+            content_width_mode: default_width_mode(),
+            custom_width_percent: default_custom_width_percent(),
+            alignment: default_alignment(),
+            smart_cut: default_true(),
+            overlap_mm: 0.0,
+            header_enabled: false,
+            header_title: None,
+            header_date: true,
+            header_date_prefix: true,
+            custom_date: None,
+            footer_enabled: true,
+            footer_page_number_style: default_page_number_style(),
+            footer_digit_style: default_footer_digit_style(),
+            footer_text: None,
+            quality_preset: default_quality_preset(),
+            pdf_mode: default_pdf_mode(),
+            metadata_title: None,
+            metadata_url: None,
+        }
+    }
 }
 
 fn default_orientation() -> String {
@@ -102,6 +148,12 @@ fn default_page_number_style() -> String {
 }
 fn default_footer_digit_style() -> String {
     "arabic".to_string()
+}
+fn default_quality_preset() -> String {
+    "print".to_string()
+}
+fn default_pdf_mode() -> String {
+    "vector".to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,6 +192,17 @@ pub struct LongSliceResult {
     pub source_width: u32,
     pub source_height: u32,
     pub source_page_count: usize,
+    pub used_vector_mode: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LongSliceFileMetadata {
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub captured_at: Option<String>,
+    pub headings_count: usize,
+    pub is_pdf: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -447,11 +510,17 @@ pub fn calculate_slices(
 }
 
 /// 格式化打印日期
+fn resolve_date_text(args: &LongSliceArgs) -> String {
+    args.custom_date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string())
+}
+
 fn format_print_date(args: &LongSliceArgs) -> String {
-    let date_str = args
-        .custom_date
-        .clone()
-        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    let date_str = resolve_date_text(args);
     if args.header_date_prefix {
         format!("打印日期：{}", date_str)
     } else {
@@ -459,8 +528,32 @@ fn format_print_date(args: &LongSliceArgs) -> String {
     }
 }
 
+/// 展开自定义页眉/页脚文本变量（`{filename}`, `{title}`, `{url}`, `{date}`）
+pub fn expand_overlay_placeholders(raw: &str, input_path: &Path, args: &LongSliceArgs) -> String {
+    let filename = input_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+    let date = resolve_date_text(args);
+    let title = args
+        .metadata_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(filename);
+    let url = args.metadata_url.as_deref().map(str::trim).unwrap_or("");
+
+    raw.replace("{filename}", filename)
+        .replace("{title}", title)
+        .replace("{url}", url)
+        .replace("{date}", &date)
+        .trim()
+        .to_string()
+}
+
 /// 构建页眉页脚配置
 fn build_overlay_configs(
+    input_path: &Path,
     args: &LongSliceArgs,
     margin_mm: f64,
 ) -> (
@@ -473,12 +566,12 @@ fn build_overlay_configs(
 
     let header_config = if args.header_enabled {
         args.header_title.as_ref().and_then(|t| {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
+            let expanded = expand_overlay_placeholders(t, input_path, args);
+            if expanded.is_empty() {
                 None
             } else {
                 Some(OverlayTextConfig {
-                    text: trimmed.to_string(),
+                    text: expanded,
                     region: "header".into(),
                     font_family: "sans".into(),
                     font_size: 8.5,
@@ -509,6 +602,29 @@ fn build_overlay_configs(
         });
     }
 
+    let footer_note = if args.footer_enabled {
+        args.footer_text
+            .as_deref()
+            .map(|t| expand_overlay_placeholders(t, input_path, args))
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+
+    if let Some(ref note) = footer_note {
+        extra_overlays.push(OverlayTextConfig {
+            text: note.clone(),
+            region: "footer".into(),
+            font_family: "sans".into(),
+            font_size: 8.5,
+            margin_mm: margin_text_mm,
+            margin_x_mm: Some(margin_x_mm),
+            align: "left".into(),
+            color: "#555555".into(),
+            ..Default::default()
+        });
+    }
+
     let footer_config = if args.footer_enabled {
         let style = match args.footer_page_number_style.as_str() {
             "page_of_total" => "第 {page} 页 / 共 {total} 页",
@@ -516,13 +632,19 @@ fn build_overlay_configs(
             "dash" => "- {page} -",
             template => template,
         };
+        let has_footer_note = footer_note.is_some();
         Some(OverlayTextConfig {
             text: style.into(),
             region: "footer".into(),
             font_family: "sans".into(),
             font_size: 8.5,
             margin_mm: margin_text_mm,
-            align: "center".into(),
+            margin_x_mm: has_footer_note.then_some(margin_x_mm),
+            align: if has_footer_note {
+                "right".into()
+            } else {
+                "center".into()
+            },
             color: "#555555".into(),
             number_style: args.footer_digit_style.clone(),
             ..Default::default()
@@ -534,7 +656,341 @@ fn build_overlay_configs(
     (header_config, footer_config, extra_overlays)
 }
 
-/// 为一组切片构建纯图片基础 PDF
+fn quality_preset_spec(preset: &str) -> Option<(f64, u8)> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "compact" => Some((150.0, 78)),
+        "balanced" => Some((200.0, 86)),
+        "lossless" => None,
+        _ => Some((300.0, 92)), // "print"
+    }
+}
+
+fn flatten_to_rgb_white(img: &DynamicImage) -> image::RgbImage {
+    match img {
+        DynamicImage::ImageRgb8(rgb) => rgb.clone(),
+        DynamicImage::ImageLuma8(gray) => DynamicImage::ImageLuma8(gray.clone()).to_rgb8(),
+        other => {
+            let rgba = other.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let mut out = image::RgbImage::new(w, h);
+            for (src, dst) in rgba.pixels().zip(out.pixels_mut()) {
+                let a = src[3] as u16;
+                if a == 255 {
+                    *dst = image::Rgb([src[0], src[1], src[2]]);
+                } else if a == 0 {
+                    *dst = image::Rgb([255, 255, 255]);
+                } else {
+                    let inv = 255 - a;
+                    let r = ((src[0] as u16 * a + 255 * inv + 127) / 255) as u8;
+                    let g = ((src[1] as u16 * a + 255 * inv + 127) / 255) as u8;
+                    let b = ((src[2] as u16 * a + 255 * inv + 127) / 255) as u8;
+                    *dst = image::Rgb([r, g, b]);
+                }
+            }
+            out
+        }
+    }
+}
+
+fn compute_content_x_mm(paper_w_mm: f64, margin_mm: f64, content_w_mm: f64, alignment: &str) -> f64 {
+    match alignment {
+        "left" => margin_mm,
+        "right" => paper_w_mm - margin_mm - content_w_mm,
+        _ => (paper_w_mm - content_w_mm) / 2.0,
+    }
+}
+
+fn try_render_base_slices_vector_pdf(
+    input_path: &Path,
+    sources: &[SourceSlicePlan],
+    paper_w_mm: f64,
+    paper_h_mm: f64,
+    content_w_mm: f64,
+    args: &LongSliceArgs,
+) -> Result<Vec<u8>> {
+    let mut doc = lopdf::Document::load(input_path).context("加载来源 PDF 失败")?;
+    if doc.is_encrypted() {
+        bail!("加密 PDF 回退为栅格化切片");
+    }
+
+    let page_sizes = super::page_info::get_page_infos(&input_path.to_string_lossy())?;
+    if page_sizes.len() != sources.len() {
+        bail!("PDF 页数与切片规划不一致");
+    }
+    for size in &page_sizes {
+        if size.rotate.rem_euclid(360) != 0
+            || size.raw_width_pt <= 0.0
+            || size.raw_height_pt <= 0.0
+            || (size.user_unit() - 1.0).abs() > 1e-4
+        {
+            bail!("来源页面含旋转或自定义缩放因子，回退为栅格化切片");
+        }
+    }
+
+    let catalog_id = doc.trailer.get(b"Root")?.as_reference()?;
+    let root_pages_id = doc
+        .get_object(catalog_id)?
+        .as_dict()?
+        .get(b"Pages")?
+        .as_reference()?;
+    let old_pages = doc.get_pages();
+
+    let margin_mm = args.margin_mm.max(0.0);
+    let header_reserve_mm = if args.header_enabled { 8.0 } else { 0.0 };
+    let paper_w_pt = paper_w_mm * 72.0 / 25.4;
+    let paper_h_pt = paper_h_mm * 72.0 / 25.4;
+    let content_w_pt = content_w_mm * 72.0 / 25.4;
+    let content_x_mm = compute_content_x_mm(paper_w_mm, margin_mm, content_w_mm, args.alignment.as_str());
+    let content_x_pt = content_x_mm * 72.0 / 25.4;
+    let content_top_pt = (paper_h_mm - margin_mm - header_reserve_mm) * 72.0 / 25.4;
+
+    let mut new_page_ids = Vec::new();
+    let mut removed_page_ids = Vec::new();
+
+    for planned in sources {
+        crate::operations::check_current_cancelled()?;
+        let orig_pid = *old_pages
+            .get(&(planned.source_page_index as u32))
+            .context("来源页面不存在")?;
+        removed_page_ids.push(orig_pid);
+
+        let content_bytes = doc.get_page_content(orig_pid);
+        let orig_dict = doc.get_object(orig_pid)?.as_dict()?;
+        let res_obj = if let Ok(raw_res) = orig_dict.get(b"Resources") {
+            raw_res.clone()
+        } else if let Ok((Some(dict), _)) = doc.get_page_resources(orig_pid) {
+            lopdf::Object::Dictionary(dict.clone())
+        } else {
+            lopdf::Object::Dictionary(lopdf::Dictionary::new())
+        };
+
+        let size = &page_sizes[planned.source_page_index - 1];
+        let w_pt = size.raw_width_pt as f64;
+        let h_pt = size.raw_height_pt as f64;
+        let box_x0 = size.box_x0 as f64;
+        let box_y0 = size.box_y0 as f64;
+
+        let mut form_stream = lopdf::Stream::new(
+            lopdf::dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "FormType" => 1,
+                "BBox" => vec![
+                    (box_x0 as f32).into(),
+                    (box_y0 as f32).into(),
+                    ((box_x0 + w_pt) as f32).into(),
+                    ((box_y0 + h_pt) as f32).into(),
+                ],
+                "Resources" => res_obj,
+            },
+            content_bytes,
+        );
+        let _ = form_stream.compress();
+        let form_id = doc.add_object(lopdf::Object::Stream(form_stream));
+        let xobj_name = format!("SrcP{}", planned.source_page_index);
+        let scale = content_w_pt / w_pt;
+
+        for slice in &planned.slices {
+            let total_px = planned.height.max(1) as f64;
+            let top_frac = (slice.y_start_px as f64 / total_px).clamp(0.0, 1.0);
+            let bottom_frac = (slice.y_end_px as f64 / total_px).clamp(0.0, 1.0);
+            let src_y_top = box_y0 + (1.0 - top_frac) * h_pt;
+            let src_y_bottom = box_y0 + (1.0 - bottom_frac) * h_pt;
+            let slice_h_pt = ((src_y_top - src_y_bottom) * scale).max(0.5);
+            let content_y_bottom_pt = content_top_pt - slice_h_pt;
+            let tx = content_x_pt - box_x0 * scale;
+            let ty = content_y_bottom_pt - src_y_bottom * scale;
+
+            let page_ops = format!(
+                "q\n{content_x_pt:.4} {content_y_bottom_pt:.4} {content_w_pt:.4} {slice_h_pt:.4} re W n\n{scale:.6} 0 0 {scale:.6} {tx:.4} {ty:.4} cm\n/{xobj_name} Do\nQ\n"
+            );
+            let mut content_stream = lopdf::Stream::new(lopdf::dictionary! {}, page_ops.into_bytes());
+            let _ = content_stream.compress();
+            let content_id = doc.add_object(lopdf::Object::Stream(content_stream));
+
+            let mut xobjects = lopdf::Dictionary::new();
+            xobjects.set(xobj_name.as_bytes(), form_id);
+            let page_id = doc.add_object(lopdf::dictionary! {
+                "Type" => "Page",
+                "Parent" => root_pages_id,
+                "MediaBox" => vec![
+                    0.0.into(),
+                    0.0.into(),
+                    (paper_w_pt as f32).into(),
+                    (paper_h_pt as f32).into(),
+                ],
+                "Resources" => lopdf::dictionary! {
+                    "XObject" => xobjects,
+                },
+                "Contents" => content_id,
+            });
+            new_page_ids.push(lopdf::Object::Reference(page_id));
+        }
+    }
+
+    let page_count = new_page_ids.len() as i64;
+    {
+        let pages_dict = doc.get_object_mut(root_pages_id)?.as_dict_mut()?;
+        pages_dict.set("Kids", new_page_ids);
+        pages_dict.set("Count", page_count);
+    }
+    if let Ok(cat) = doc.get_object_mut(catalog_id).and_then(|o| o.as_dict_mut()) {
+        let _ = cat.remove(b"Outlines");
+    }
+    for old_pid in removed_page_ids {
+        doc.objects.remove(&old_pid);
+    }
+
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+fn render_base_slices_jpeg_pdf(
+    input_path: &Path,
+    sources: &[SourceSlicePlan],
+    paper_w_mm: f64,
+    paper_h_mm: f64,
+    content_w_mm: f64,
+    args: &LongSliceArgs,
+    source_dpi: u32,
+    max_dpi: f64,
+    jpeg_quality: u8,
+) -> Result<Vec<u8>> {
+    let margin_mm = args.margin_mm.max(0.0);
+    let header_reserve_mm = if args.header_enabled { 8.0 } else { 0.0 };
+    let pdf_sizes = if is_pdf_path(input_path) && source_dpi == LONG_SLICE_EXPORT_SOURCE_DPI {
+        Some(super::page_info::get_page_infos(&input_path.to_string_lossy())?)
+    } else {
+        None
+    };
+
+    let mut doc = lopdf::Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let mut page_ids = Vec::new();
+    let paper_w_pt = (paper_w_mm * 72.0 / 25.4) as f32;
+    let paper_h_pt = (paper_h_mm * 72.0 / 25.4) as f32;
+    let content_x_mm = compute_content_x_mm(paper_w_mm, margin_mm, content_w_mm, args.alignment.as_str());
+    let content_x_pt = content_x_mm * 72.0 / 25.4;
+    let content_w_pt = content_w_mm * 72.0 / 25.4;
+
+    for planned in sources {
+        crate::operations::check_current_cancelled()?;
+        let render_dpi = if let Some(sizes) = &pdf_sizes {
+            let size = sizes.get(planned.source_page_index - 1).context("来源页面不存在")?;
+            let target_dpi = max_dpi.clamp(72.0, 300.0);
+            let dpi = (target_dpi * (content_w_mm * 72.0 / 25.4) / size.width_pt as f64)
+                .ceil()
+                .max(72.0);
+            let pixels = size.width_pt as f64 * size.height_pt as f64 * (dpi / 72.0).powi(2);
+            if dpi > 1200.0 || pixels > 100_000_000.0 {
+                bail!("来源页面过长或尺寸过小，无法在保证打印清晰度的同时安全渲染；请先拆分源文件");
+            }
+            dpi as u32
+        } else {
+            source_dpi
+        };
+        let source = load_source_page_as_image(input_path, planned.source_page_index, render_dpi)?;
+        let img_w = source.width();
+        let y_scale = source.height() as f64 / planned.height as f64;
+        let effective_dpi = img_w as f64 / (content_w_mm / 25.4);
+        let downsample_scale = if max_dpi > 0.0 && effective_dpi > max_dpi {
+            Some(max_dpi / effective_dpi)
+        } else {
+            None
+        };
+
+        for slice in &planned.slices {
+            crate::operations::check_current_cancelled()?;
+            let start = ((slice.y_start_px as f64 * y_scale).round() as u32)
+                .min(source.height().saturating_sub(1));
+            let end =
+                ((slice.y_end_px as f64 * y_scale).round() as u32).clamp(start + 1, source.height());
+            let cropped = source.crop_imm(0, start, img_w, end - start);
+            let mut rgb = flatten_to_rgb_white(&cropped);
+            if let Some(scale) = downsample_scale {
+                let target_w = ((rgb.width() as f64 * scale).round() as u32).max(1);
+                let target_h = ((rgb.height() as f64 * scale).round() as u32).max(1);
+                if target_w < rgb.width() || target_h < rgb.height() {
+                    rgb = image::imageops::resize(
+                        &rgb,
+                        target_w,
+                        target_h,
+                        image::imageops::FilterType::Lanczos3,
+                    );
+                }
+            }
+
+            let (out_w, out_h) = rgb.dimensions();
+            let mut jpeg_bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg_bytes, jpeg_quality)
+                .encode(
+                    rgb.as_raw(),
+                    out_w,
+                    out_h,
+                    image::ExtendedColorType::Rgb8,
+                )
+                .context("JPEG 编码切片图像失败")?;
+
+            let img_stream = lopdf::Stream::new(
+                lopdf::dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => out_w as i64,
+                    "Height" => out_h as i64,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "DCTDecode",
+                },
+                jpeg_bytes,
+            );
+            let img_id = doc.add_object(lopdf::Object::Stream(img_stream));
+
+            let content_y_bottom_mm =
+                paper_h_mm - margin_mm - header_reserve_mm - slice.height_mm;
+            let content_y_bottom_pt = content_y_bottom_mm * 72.0 / 25.4;
+            let content_h_pt = slice.height_mm * 72.0 / 25.4;
+            let ops = format!(
+                "q\n{content_w_pt:.4} 0 0 {content_h_pt:.4} {content_x_pt:.4} {content_y_bottom_pt:.4} cm\n/Im1 Do\nQ\n"
+            );
+            let mut content_stream = lopdf::Stream::new(lopdf::dictionary! {}, ops.into_bytes());
+            let _ = content_stream.compress();
+            let content_id = doc.add_object(lopdf::Object::Stream(content_stream));
+
+            let page_id = doc.add_object(lopdf::dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.0.into(), 0.0.into(), paper_w_pt.into(), paper_h_pt.into()],
+                "Resources" => lopdf::dictionary! {
+                    "XObject" => lopdf::dictionary! { "Im1" => img_id },
+                },
+                "Contents" => content_id,
+            });
+            page_ids.push(lopdf::Object::Reference(page_id));
+        }
+    }
+
+    let page_count = page_ids.len() as i64;
+    doc.objects.insert(
+        pages_id,
+        lopdf::Object::Dictionary(lopdf::dictionary! {
+            "Type" => "Pages",
+            "Kids" => page_ids,
+            "Count" => page_count,
+        }),
+    );
+    let catalog_id = doc.add_object(lopdf::dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let mut out = Vec::new();
+    doc.save_to(&mut out)?;
+    Ok(out)
+}
+
+/// 为一组切片构建基础 PDF，返回 `(bytes, used_vector_mode)`
 fn render_base_slices_pdf(
     input_path: &Path,
     sources: &[SourceSlicePlan],
@@ -543,13 +999,52 @@ fn render_base_slices_pdf(
     content_w_mm: f64,
     args: &LongSliceArgs,
     source_dpi: u32,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, bool)> {
+    if is_pdf_path(input_path)
+        && source_dpi == LONG_SLICE_EXPORT_SOURCE_DPI
+        && !args.pdf_mode.eq_ignore_ascii_case("raster")
+    {
+        match try_render_base_slices_vector_pdf(
+            input_path,
+            sources,
+            paper_w_mm,
+            paper_h_mm,
+            content_w_mm,
+            args,
+        ) {
+            Ok(bytes) => return Ok((bytes, true)),
+            Err(err) => {
+                log::warn!(
+                    "矢量 PDF 切片回退到图像渲染 ({}): {err}",
+                    input_path.display()
+                );
+            }
+        }
+    }
+
+    if let Some((max_dpi, jpeg_quality)) = quality_preset_spec(&args.quality_preset) {
+        let bytes = render_base_slices_jpeg_pdf(
+            input_path,
+            sources,
+            paper_w_mm,
+            paper_h_mm,
+            content_w_mm,
+            args,
+            source_dpi,
+            max_dpi,
+            jpeg_quality,
+        )?;
+        return Ok((bytes, false));
+    }
+
     let margin_mm = args.margin_mm.max(0.0);
     let header_reserve_mm = if args.header_enabled { 8.0 } else { 0.0 };
     let mut doc = PdfDocument::new("Docsy Long Document Slice");
     let pdf_sizes = if is_pdf_path(input_path) && source_dpi == LONG_SLICE_EXPORT_SOURCE_DPI {
         Some(super::page_info::get_page_infos(&input_path.to_string_lossy())?)
-    } else { None };
+    } else {
+        None
+    };
 
     for planned in sources {
         crate::operations::check_current_cancelled()?;
@@ -557,13 +1052,17 @@ fn render_base_slices_pdf(
             let size = sizes.get(planned.source_page_index - 1).context("来源页面不存在")?;
             // Choose resolution for the final printed width, not the source
             // PDF's arbitrary physical page size.
-            let dpi = (300.0 * (content_w_mm * 72.0 / 25.4) / size.width_pt as f64).ceil().max(72.0);
+            let dpi = (300.0 * (content_w_mm * 72.0 / 25.4) / size.width_pt as f64)
+                .ceil()
+                .max(72.0);
             let pixels = size.width_pt as f64 * size.height_pt as f64 * (dpi / 72.0).powi(2);
             if dpi > 1200.0 || pixels > 100_000_000.0 {
                 bail!("来源页面过长或尺寸过小，无法在保证打印清晰度的同时安全渲染；请先拆分源文件");
             }
             dpi as u32
-        } else { source_dpi };
+        } else {
+            source_dpi
+        };
         let source = load_source_page_as_image(input_path, planned.source_page_index, render_dpi)?;
         let img_w = source.width();
         // PDF export can render at higher resolution than the shared plan.
@@ -571,17 +1070,16 @@ fn render_base_slices_pdf(
         // output always use the same cuts and overlap.
         let y_scale = source.height() as f64 / planned.height as f64;
         for slice in &planned.slices {
-            let start = ((slice.y_start_px as f64 * y_scale).round() as u32).min(source.height().saturating_sub(1));
-            let end = ((slice.y_end_px as f64 * y_scale).round() as u32).clamp(start + 1, source.height());
+            let start = ((slice.y_start_px as f64 * y_scale).round() as u32)
+                .min(source.height().saturating_sub(1));
+            let end =
+                ((slice.y_end_px as f64 * y_scale).round() as u32).clamp(start + 1, source.height());
             let cropped = source.crop_imm(0, start, img_w, end - start);
-            let raw = RawImage::from_dynamic_image(cropped).map_err(|e| anyhow::anyhow!(e))?;
+            let flattened = DynamicImage::ImageRgb8(flatten_to_rgb_white(&cropped));
+            let raw = RawImage::from_dynamic_image(flattened).map_err(|e| anyhow::anyhow!(e))?;
             let image_id = doc.add_image(&raw);
 
-            let content_x_mm = match args.alignment.as_str() {
-                "left" => margin_mm,
-                "right" => paper_w_mm - margin_mm - content_w_mm,
-                _ => (paper_w_mm - content_w_mm) / 2.0,
-            };
+            let content_x_mm = compute_content_x_mm(paper_w_mm, margin_mm, content_w_mm, args.alignment.as_str());
 
             let content_y_bottom_mm =
                 paper_h_mm - margin_mm - header_reserve_mm - slice.height_mm;
@@ -620,7 +1118,7 @@ fn render_base_slices_pdf(
         format: Some(printpdf::ImageCompression::Flate),
         ..Default::default()
     });
-    Ok(doc.save(&options, &mut Vec::new()))
+    Ok((doc.save(&options, &mut Vec::new()), false))
 }
 
 fn deref_dict<'a>(doc: &'a lopdf::Document, obj: &'a lopdf::Object) -> Option<&'a lopdf::Dictionary> {
@@ -732,6 +1230,7 @@ fn apply_overlay_in_memory(base_pdf_bytes: &[u8], overlay_bytes: &[u8]) -> Resul
 
 /// 将页眉页脚覆盖层合并到基础 PDF 上（纯 Rust 内核优先，不依赖外部 qpdf 进程）
 fn apply_overlay_if_needed(
+    input_path: &Path,
     base_pdf_bytes: &[u8],
     page_count: usize,
     paper_w_mm: f64,
@@ -740,7 +1239,7 @@ fn apply_overlay_if_needed(
     page_start: u32,
     total_pages: u32,
 ) -> Result<Vec<u8>> {
-    let (header, footer, extra) = build_overlay_configs(args, args.margin_mm);
+    let (header, footer, extra) = build_overlay_configs(input_path, args, args.margin_mm);
     if header.is_none() && footer.is_none() && extra.is_empty() {
         return Ok(base_pdf_bytes.to_vec());
     }
@@ -886,7 +1385,7 @@ fn render_full_preview_page(
         height: planned.height,
         slices: vec![slice.clone()],
     };
-    let base_bytes = render_base_slices_pdf(
+    let (base_bytes, _) = render_base_slices_pdf(
         input_path,
         &[single_source],
         paper_w_mm,
@@ -896,6 +1395,7 @@ fn render_full_preview_page(
         LONG_SLICE_PREVIEW_SOURCE_DPI,
     )?;
     let final_bytes = apply_overlay_if_needed(
+        input_path,
         &base_bytes,
         1,
         paper_w_mm,
@@ -940,7 +1440,7 @@ pub fn preview_long_slice(
     let source_page_index = planned.source_page_index;
     let source_width = planned.width;
     let source_height = planned.height;
-    let (header, footer, extra) = build_overlay_configs(args, args.margin_mm);
+    let (header, footer, extra) = build_overlay_configs(path, args, args.margin_mm);
     let overlay_requested = header.is_some() || footer.is_some() || !extra.is_empty();
     let mut preview_data_url = None;
 
@@ -1023,7 +1523,7 @@ pub fn process_long_slice(args: &LongSliceArgs) -> Result<LongSliceResult> {
     });
 
     let target_stem = format!("{}_A4", safe_file_stem(base_name));
-    let base_bytes = render_base_slices_pdf(
+    let (base_bytes, used_vector_mode) = render_base_slices_pdf(
         input_path,
         &plan.sources,
         plan.paper_w_mm,
@@ -1033,6 +1533,7 @@ pub fn process_long_slice(args: &LongSliceArgs) -> Result<LongSliceResult> {
         LONG_SLICE_EXPORT_SOURCE_DPI,
     )?;
     let final_bytes = apply_overlay_if_needed(
+        input_path,
         &base_bytes,
         total_pages,
         plan.paper_w_mm,
@@ -1058,7 +1559,128 @@ pub fn process_long_slice(args: &LongSliceArgs) -> Result<LongSliceResult> {
         source_width,
         source_height,
         source_page_count,
+        used_vector_mode,
     })
+}
+
+fn decode_pdf_text_object(obj: &lopdf::Object) -> Option<String> {
+    let bytes = match obj {
+        lopdf::Object::String(b, _) => b.as_slice(),
+        _ => return None,
+    };
+    let text = if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let trimmed = text.trim().trim_end_matches('\0').trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn apply_capture_json_metadata(meta: &mut LongSliceFileMetadata, json: &serde_json::Value) {
+    if meta.title.is_none() {
+        meta.title = json
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if meta.url.is_none() {
+        meta.url = json
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if meta.captured_at.is_none() {
+        meta.captured_at = json
+            .get("capturedAt")
+            .or_else(|| json.get("captured_at"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+    if meta.headings_count == 0 {
+        meta.headings_count = json
+            .get("headingsCount")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .or_else(|| json.get("headings").and_then(|v| v.as_array()).map(Vec::len))
+            .unwrap_or(0);
+    }
+}
+
+/// 读取长图或网页采集 PDF 附带的元数据（优先读取同级 `.docsy-capture.json` 与 PDF `/Info` `/DocsyMeta`）
+pub fn inspect_long_slice_metadata(input_path: &Path) -> Result<LongSliceFileMetadata> {
+    if !input_path.exists() {
+        bail!("输入文件不存在: {}", input_path.display());
+    }
+    let is_pdf = is_pdf_path(input_path);
+    let mut meta = LongSliceFileMetadata {
+        is_pdf,
+        ..Default::default()
+    };
+
+    let sidecar_exact = PathBuf::from(format!("{}.docsy-capture.json", input_path.to_string_lossy()));
+    let sidecar_stem = input_path.with_extension("docsy-capture.json");
+    for candidate in [sidecar_exact, sidecar_stem] {
+        if candidate.is_file() {
+            if let Ok(raw) = fs::read_to_string(&candidate) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    apply_capture_json_metadata(&mut meta, &val);
+                }
+            }
+        }
+    }
+
+    if is_pdf {
+        if let Ok(doc) = lopdf::Document::load(input_path) {
+            if let Ok(info_obj) = doc.trailer.get(b"Info") {
+                if let Some(info_dict) = deref_dict(&doc, info_obj) {
+                    if let Ok(docsy_obj) = info_dict.get(b"DocsyMeta") {
+                        if let Some(b64) = decode_pdf_text_object(docsy_obj) {
+                            if let Ok(decoded) =
+                                base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+                            {
+                                if let Ok(val) =
+                                    serde_json::from_slice::<serde_json::Value>(&decoded)
+                                {
+                                    apply_capture_json_metadata(&mut meta, &val);
+                                }
+                            }
+                        }
+                    }
+                    if meta.title.is_none() {
+                        if let Ok(title_obj) = info_dict.get(b"Title") {
+                            meta.title = decode_pdf_text_object(title_obj);
+                        }
+                    }
+                    if meta.url.is_none() {
+                        if let Ok(subj_obj) = info_dict.get(b"Subject") {
+                            if let Some(subj) = decode_pdf_text_object(subj_obj) {
+                                if subj.starts_with("http://") || subj.starts_with("https://") {
+                                    meta.url = Some(subj);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(meta)
 }
 
 #[cfg(test)]
@@ -1125,23 +1747,12 @@ mod tests {
             None,
             &LongSliceArgs {
                 input_path: "mock.png".into(),
-                output_dir: None,
-                output_filename: None,
-                orientation: "portrait".into(),
-                margin_mm: 5.0,
                 content_width_mode: "phone".into(),
-                custom_width_percent: 55.0,
-                alignment: "center".into(),
                 smart_cut: false,
-                overlap_mm: 0.0,
-                header_enabled: false,
-                header_title: None,
                 header_date: false,
                 header_date_prefix: false,
-                custom_date: None,
                 footer_enabled: false,
-                footer_page_number_style: "page_of_total".into(),
-            footer_digit_style: "arabic".into(),
+                ..Default::default()
             },
             1,
             1,
@@ -1179,21 +1790,14 @@ mod tests {
             input_path: img_path.to_string_lossy().to_string(),
             output_dir: Some(dir.to_string_lossy().to_string()),
             output_filename: Some("test_sliced".to_string()),
-            orientation: "portrait".into(),
-            margin_mm: 5.0,
-            content_width_mode: "fit".into(),
             custom_width_percent: 100.0,
-            alignment: "center".into(),
-            smart_cut: true,
             overlap_mm: 2.0,
             header_enabled: true,
             header_title: Some("https://example.com/long-page".into()),
             header_date: true,
             header_date_prefix: true,
             custom_date: Some("2026-11-02".into()),
-            footer_enabled: true,
-            footer_page_number_style: "page_of_total".into(),
-            footer_digit_style: "arabic".into(),
+            ..Default::default()
         };
 
         let result = process_long_slice(&args).expect("处理长图切片失败");
@@ -1253,21 +1857,11 @@ mod tests {
             input_path: input.to_string_lossy().to_string(),
             output_dir: Some(dir.to_string_lossy().to_string()),
             output_filename: Some("two_pages_sliced".to_string()),
-            orientation: "portrait".into(),
-            margin_mm: 5.0,
-            content_width_mode: "fit".into(),
-            custom_width_percent: 100.0,
-            alignment: "center".into(),
             smart_cut: false,
-            overlap_mm: 0.0,
-            header_enabled: false,
-            header_title: None,
             header_date: false,
             header_date_prefix: false,
-            custom_date: None,
             footer_enabled: false,
-            footer_page_number_style: "page_of_total".into(),
-            footer_digit_style: "arabic".into(),
+            ..Default::default()
         };
 
         let result = process_long_slice(&args).expect("多页 PDF 切片失败");
@@ -1295,25 +1889,16 @@ mod tests {
     fn footer_formats_use_shared_number_pipeline() {
         let args = LongSliceArgs {
             input_path: "unused.png".into(),
-            output_dir: None,
-            output_filename: None,
-            orientation: "portrait".into(),
-            margin_mm: 5.0,
-            content_width_mode: "fit".into(),
             custom_width_percent: 100.0,
-            alignment: "center".into(),
             smart_cut: false,
-            overlap_mm: 0.0,
-            header_enabled: false,
-            header_title: None,
             header_date: false,
             header_date_prefix: false,
-            custom_date: None,
             footer_enabled: true,
             footer_page_number_style: "第{page}页（共{total}页）".into(),
             footer_digit_style: "chinese".into(),
+            ..Default::default()
         };
-        let (_, footer, _) = build_overlay_configs(&args, args.margin_mm);
+        let (_, footer, _) = build_overlay_configs(Path::new(&args.input_path), &args, args.margin_mm);
         let footer = footer.unwrap();
         assert_eq!(
             crate::pdf::overlay_font::expand_config_placeholders(&footer, 2, 5),
@@ -1322,11 +1907,188 @@ mod tests {
         let mut roman = args.clone();
         roman.footer_page_number_style = "Page {page} of {total}".into();
         roman.footer_digit_style = "roman-upper".into();
-        let (_, footer, _) = build_overlay_configs(&roman, roman.margin_mm);
+        let (_, footer, _) = build_overlay_configs(Path::new(&roman.input_path), &roman, roman.margin_mm);
         assert_eq!(
             crate::pdf::overlay_font::expand_config_placeholders(&footer.unwrap(), 2, 5),
             "Page II of V"
         );
+    }
+
+    #[test]
+    fn overlay_placeholders_expand_filename_title_url_and_date() {
+        let args = LongSliceArgs {
+            input_path: "/evidence/案涉网页截图.pdf".into(),
+            header_enabled: true,
+            header_title: Some("{filename} | {title}".into()),
+            footer_enabled: true,
+            footer_text: Some("来源：{url} ({date})".into()),
+            custom_date: Some("2026-12-08".into()),
+            metadata_title: Some("裁判文书详情页".into()),
+            metadata_url: Some("https://example.com/doc/123".into()),
+            ..Default::default()
+        };
+        let (header, footer, extra) = build_overlay_configs(Path::new(&args.input_path), &args, args.margin_mm);
+        assert_eq!(header.unwrap().text, "案涉网页截图 | 裁判文书详情页");
+        let footer = footer.unwrap();
+        assert_eq!(footer.align, "right");
+        assert!(extra.iter().any(|o| o.region == "footer" && o.align == "left" && o.text == "来源：https://example.com/doc/123 (2026-12-08)"));
+    }
+
+    #[test]
+    fn balanced_quality_preset_downsamples_large_screenshot_to_jpeg() {
+        let dir = temp_named_path("docsy_balanced_jpeg", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let input = dir.join("wide_retina.png");
+        let img = image::RgbaImage::from_fn(2800, 1200, |x, y| {
+            image::Rgba([(x % 255) as u8, (y % 255) as u8, 180, 128])
+        });
+        img.save(&input).unwrap();
+        let args: LongSliceArgs = serde_json::from_value(serde_json::json!({
+            "inputPath": input,
+            "outputDir": dir,
+            "qualityPreset": "balanced",
+            "smartCut": false,
+            "headerEnabled": false,
+            "footerEnabled": false
+        }))
+        .unwrap();
+        let res = process_long_slice(&args).unwrap();
+        assert!(!res.used_vector_mode);
+        let doc = lopdf::Document::load(&res.output_path).unwrap();
+        let widths_and_filters: Vec<(i64, Vec<u8>)> = doc
+            .objects
+            .values()
+            .filter_map(|obj| {
+                let s = obj.as_stream().ok()?;
+                if s.dict.get(b"Subtype").ok()?.as_name().ok()? != b"Image" {
+                    return None;
+                }
+                let w = s.dict.get(b"Width").ok()?.as_i64().ok()?;
+                let filter = s.dict.get(b"Filter").ok()?.as_name().ok()?.to_vec();
+                Some((w, filter))
+            })
+            .collect();
+        assert_eq!(widths_and_filters.len(), 1);
+        assert!(widths_and_filters[0].0 < 2000, "{widths_and_filters:?}");
+        assert_eq!(widths_and_filters[0].1, b"DCTDecode");
+    }
+
+    #[test]
+    fn vector_pdf_slicing_keeps_form_xobjects_without_raster_images() {
+        let dir = temp_named_path("docsy_vector_slice", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let input = dir.join("tall_web.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let content_id = doc.add_object(lopdf::Stream::new(
+            lopdf::dictionary! {},
+            b"BT /F1 18 Tf 40 2100 Td (Docsy Vector Heading) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 2200.into()],
+            "Resources" => lopdf::dictionary! {
+                "Font" => lopdf::dictionary! { "F1" => font_id },
+            },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![lopdf::Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        doc.save(&input).unwrap();
+
+        let args = LongSliceArgs {
+            input_path: input.to_string_lossy().into(),
+            output_dir: Some(dir.to_string_lossy().into()),
+            pdf_mode: "vector".into(),
+            smart_cut: false,
+            header_enabled: false,
+            footer_enabled: false,
+            ..Default::default()
+        };
+        let res = process_long_slice(&args).unwrap();
+        assert!(res.used_vector_mode);
+        assert!(res.total_pages >= 2);
+
+        let out_doc = lopdf::Document::load(&res.output_path).unwrap();
+        assert_eq!(out_doc.get_pages().len(), res.total_pages);
+        let form_count = out_doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Form"))
+            .count();
+        let raster_count = out_doc
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .filter(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image"))
+            .count();
+        assert!(form_count >= 1);
+        assert_eq!(raster_count, 0);
+    }
+
+    #[test]
+    fn inspect_long_slice_metadata_reads_pdf_docsy_meta_and_sidecar() {
+        let dir = temp_named_path("docsy_meta_read", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let pdf_path = dir.join("captured.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![lopdf::Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        let payload = serde_json::json!({
+            "title": "证据保全网页",
+            "url": "https://example.org/evidence/99",
+            "capturedAt": "2026-12-08T11:30:00Z",
+            "headingsCount": 4
+        });
+        let encoded = base64::engine::general_purpose::STANDARD.encode(payload.to_string().as_bytes());
+        let info_id = doc.add_object(lopdf::dictionary! {
+            "Title" => lopdf::Object::string_literal("Fallback Title"),
+            "Subject" => lopdf::Object::string_literal("https://fallback.example"),
+            "DocsyMeta" => lopdf::Object::string_literal(encoded),
+        });
+        doc.trailer.set("Root", cat_id);
+        doc.trailer.set("Info", info_id);
+        doc.save(&pdf_path).unwrap();
+
+        let meta = inspect_long_slice_metadata(&pdf_path).unwrap();
+        assert!(meta.is_pdf);
+        assert_eq!(meta.title.as_deref(), Some("证据保全网页"));
+        assert_eq!(meta.url.as_deref(), Some("https://example.org/evidence/99"));
+        assert_eq!(meta.captured_at.as_deref(), Some("2026-12-08T11:30:00Z"));
+        assert_eq!(meta.headings_count, 4);
     }
 
     #[test]

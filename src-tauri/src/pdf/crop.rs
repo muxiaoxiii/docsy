@@ -15,6 +15,12 @@ pub struct CropArgs {
     top: f32,
     right: f32,
     bottom: f32,
+    /// 可选目标 PPI（如 200 / 150 / 100 / 72），开启后会在裁剪基础上对高分位图降采样以显著减小体积。
+    #[serde(default)]
+    target_ppi: Option<u32>,
+    /// 可选 JPEG 压缩质量（30 ~ 98），未指定时根据 `target_ppi` 自动匹配。
+    #[serde(default)]
+    jpeg_quality: Option<u8>,
 }
 
 fn raw_bounds(size: &super::page_info::PageSize, a: &CropArgs) -> Result<[f32; 4]> {
@@ -54,6 +60,11 @@ fn raw_bounds(size: &super::page_info::PageSize, a: &CropArgs) -> Result<[f32; 4
 }
 
 pub fn crop_pdf_pages(args: &CropArgs) -> Result<String> {
+    if let Some(ppi) = args.target_ppi {
+        if !(50..=600).contains(&ppi) {
+            bail!("目标 PPI 必须在 50 ~ 600 之间");
+        }
+    }
     let input = Path::new(&args.input_path);
     let sizes = super::page_info::get_page_infos(&args.input_path)?;
     if args.pages.is_empty()
@@ -96,13 +107,41 @@ pub fn crop_pdf_pages(args: &CropArgs) -> Result<String> {
         )
     );
     let temp = super::temp_named_path("docsy_crop", "pdf");
-    let result = (|| -> Result<String> {
-        doc.save(&temp).context("保存裁剪 PDF 失败")?;
-        let path = crate::util::fs::copy_unique_with_stem(&temp, parent, &stem, "pdf")?;
-        Ok(path.to_string_lossy().to_string())
-    })();
-    let _ = std::fs::remove_file(temp);
-    result
+    let _temp_guard = crate::util::fs::TempPathGuard::new(temp.clone());
+    doc.save(&temp).context("保存裁剪 PDF 失败")?;
+
+    if let Some(ppi) = args.target_ppi {
+        let compressed_temp = super::temp_named_path("docsy_crop_ppi", "pdf");
+        let _comp_guard = crate::util::fs::TempPathGuard::new(compressed_temp.clone());
+        let quality = args
+            .jpeg_quality
+            .unwrap_or_else(|| {
+                if ppi <= 100 {
+                    72
+                } else if ppi <= 160 {
+                    80
+                } else if ppi <= 220 {
+                    85
+                } else {
+                    90
+                }
+            })
+            .clamp(30, 98);
+        crate::pdf::compress::compress_pdf_with_progress(
+            &temp,
+            &compressed_temp,
+            &crate::pdf::compress::CompressOptions {
+                target_dpi: ppi,
+                jpeg_quality: quality,
+            },
+            &mut |_| {},
+        )?;
+        let path = crate::util::fs::copy_unique_with_stem(&compressed_temp, parent, &stem, "pdf")?;
+        return Ok(path.to_string_lossy().to_string());
+    }
+
+    let path = crate::util::fs::copy_unique_with_stem(&temp, parent, &stem, "pdf")?;
+    Ok(path.to_string_lossy().to_string())
 }
 
 #[cfg(test)]
@@ -136,6 +175,8 @@ mod tests {
             top: 0.1,
             right: 0.75,
             bottom: 0.6,
+            target_ppi: None,
+            jpeg_quality: None,
         };
         let output = crop_pdf_pages(&args).unwrap();
         assert_eq!(std::fs::read(&input).unwrap(), original);
@@ -157,6 +198,74 @@ mod tests {
     }
 
     #[test]
+    fn crop_with_target_ppi_downsamples_high_dpi_images_and_keeps_crop_box() {
+        let dir = crate::util::fs::temp_named_path("docsy_crop_ppi_test", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let input = dir.join("high_dpi.pdf");
+
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        // 600x600 RGB raw image drawn into 72x72 pt box (600 effective DPI)
+        let img_bytes: Vec<u8> = (0..(600 * 600 * 3)).map(|i| (i % 251) as u8).collect();
+        let img_stream = lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 600,
+                "Height" => 600,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            img_bytes,
+        );
+        let img_id = doc.add_object(img_stream);
+        let content_stream = lopdf::Stream::new(
+            dictionary! {},
+            b"q 72 0 0 72 0 0 cm /Im0 Do Q\n".to_vec(),
+        );
+        let content_id = doc.add_object(content_stream);
+        let resources_id = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => img_id }
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }.into(),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        doc.save(&input).unwrap();
+
+        let in_size = std::fs::metadata(&input).unwrap().len();
+        let args = CropArgs {
+            input_path: input.to_string_lossy().into(),
+            output_dir: Some(dir.display().to_string()),
+            pages: vec![1],
+            left: 0.1,
+            top: 0.1,
+            right: 0.9,
+            bottom: 0.9,
+            target_ppi: Some(72),
+            jpeg_quality: Some(75),
+        };
+        let output = crop_pdf_pages(&args).unwrap();
+        let out_size = std::fs::metadata(&output).unwrap().len();
+        assert!(out_size < in_size, "expected compressed output {out_size} < {in_size}");
+
+        let out_doc = Document::load(&output).unwrap();
+        let out_page = *out_doc.get_pages().get(&1).unwrap();
+        let dict = out_doc.get_object(out_page).unwrap().as_dict().unwrap();
+        assert!(dict.get(b"CropBox").is_ok());
+    }
+
+    #[test]
     #[ignore = "manual crop comparison using a real PDF"]
     fn manual_crop_real_pdf() {
         let args = CropArgs {
@@ -167,6 +276,8 @@ mod tests {
             top: 0.1,
             right: 0.9,
             bottom: 0.9,
+            target_ppi: None,
+            jpeg_quality: None,
         };
         println!("{}", crop_pdf_pages(&args).unwrap());
     }

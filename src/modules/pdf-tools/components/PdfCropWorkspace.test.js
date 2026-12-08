@@ -102,4 +102,29 @@ describe('PdfCropWorkspace', () => {
     exposed.setMarginPct('right', 95)
     expect(exposed.box.value[2] - exposed.box.value[0]).toBeGreaterThanOrEqual(0.05)
   })
+
+  it('开启目标 PPI 降采后会将 targetPpi 传入 crop_pdf_pages', async () => {
+    getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 2 })
+    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: '/docs/sample_cropped.pdf' })
+
+    const exposed = {}
+    PdfCropWorkspace.setup({}, { expose: (api) => Object.assign(exposed, api) })
+    await exposed.loadFile('/docs/sample.pdf')
+    exposed.box.value = [0.05, 0.05, 0.95, 0.95]
+    exposed.targetPpi.value = 150
+    await exposed.exportPdf()
+
+    expect(tauriCallSafe).toHaveBeenCalledWith('crop_pdf_pages', {
+      args: {
+        inputPath: '/docs/sample.pdf',
+        outputDir: '/docs',
+        pages: [1],
+        left: 0.05,
+        top: 0.05,
+        right: 0.95,
+        bottom: 0.95,
+        targetPpi: 150,
+      },
+    })
+  })
 })

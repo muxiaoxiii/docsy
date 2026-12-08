@@ -28,12 +28,17 @@ jobs:
             rust-target: aarch64-apple-darwin
             artifacts: |
               src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/Docsy_*.app.tar.gz
+              dist-release/docsy-cli_*
+              dist-release/docsy-web-capture_*.zip
           - platform: macos-x64
             os: macos-15-intel
             command: npm run tauri:build:mac
             rust-target: x86_64-apple-darwin
             artifacts: |
               src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/Docsy_*.app.tar.gz
+              dist-release/docsy-cli_*
           - platform: windows-x64
             os: windows-latest
             command: npm run tauri:build:windows
@@ -41,6 +46,7 @@ jobs:
             artifacts: |
               src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
               src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
+              dist-release/docsy-cli_*
           - platform: windows-x86
             os: windows-latest
             command: npm run tauri:build:windows:x86
@@ -48,6 +54,7 @@ jobs:
             artifacts: |
               src-tauri/target/i686-pc-windows-msvc/release/bundle/nsis/*.exe
               src-tauri/target/i686-pc-windows-msvc/release/bundle/nsis/*.exe.sig
+              dist-release/docsy-cli_*
 
     steps:
       - uses: actions/checkout@v4
@@ -178,6 +185,7 @@ jobs:
         shell: bash
         run: |
           npm run lint
+          python -m unittest discover -s scripts -p 'test_*.py'
           python -m unittest discover -s site/scripts -p 'test_*.py'
           node scripts/check-release-version.mjs
 
@@ -218,6 +226,20 @@ jobs:
           test -n "$DMG_PATH"
           hdiutil verify "$DMG_PATH"
 
+      - name: Package macOS updater archive (.app.tar.gz)
+        if: runner.os == 'macOS' && inputs.checks_only != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCH_TOKEN="x64"
+          if [ "${{ matrix.platform }}" = "macos-aarch64" ]; then
+            ARCH_TOKEN="aarch64"
+          fi
+          APP_DIR="src-tauri/target/release/bundle/macos"
+          OUT_TAR="$APP_DIR/Docsy_${ARCH_TOKEN}.app.tar.gz"
+          test -d "$APP_DIR/Docsy.app"
+          COPYFILE_DISABLE=1 tar -czf "$OUT_TAR" -C "$APP_DIR" Docsy.app
+
       - name: Verify Windows application manifest
         if: runner.os == 'Windows' && inputs.checks_only != true
         shell: pwsh
@@ -231,6 +253,28 @@ jobs:
           [xml]$xml = Get-Content $manifest -Raw
           $controls = $xml.GetElementsByTagName('assemblyIdentity') | Where-Object { $_.name -eq 'Microsoft.Windows.Common-Controls' -and $_.version -eq '6.0.0.0' }
           if (-not $controls) { throw 'Common Controls v6 manifest is missing' }
+
+      - name: Build and package docsy-cli & extensions
+        if: inputs.checks_only != true
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${{ runner.os }}" == "Windows" ]] && [ -n "${{ matrix.rust-target }}" ]; then
+            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target "${{ matrix.rust-target }}" --bin docsy-cli
+            CLI_BIN="src-tauri/target/${{ matrix.rust-target }}/release/docsy-cli.exe"
+          else
+            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin docsy-cli
+            CLI_BIN="src-tauri/target/release/docsy-cli"
+          fi
+          if [ "${{ matrix.platform }}" != "macos-aarch64" ]; then
+            EXTRA_ARGS+=(--skip-web-ext)
+          fi
+          node scripts/package-extensions.mjs \
+            --cli-bin "$CLI_BIN" \
+            --platform "${{ matrix.platform }}" \
+            --out-dir dist-release \
+            "${EXTRA_ARGS[@]}"
 
       - name: Upload package
         if: inputs.checks_only != true
@@ -269,9 +313,15 @@ jobs:
           notes = Path('CHANGELOG.md').read_text().split(f'## [{version}]', 1)[1].split('\n## [', 1)[0]
           Path('release-notes.md').write_text(f'# Docsy {version}\n' + notes.split('\n', 1)[1])
           PY
-          python3 scripts/release-manifest.py --published --out release-assets/BUILD-MANIFEST.json release-assets/*.dmg release-assets/*.exe
+          python3 scripts/release-manifest.py --published --out release-assets/BUILD-MANIFEST.json release-assets/*.dmg release-assets/*.app.tar.gz release-assets/*.exe
+          python3 scripts/generate-latest-json.py \
+            --version "${GITHUB_REF_NAME#v}" \
+            --tag "${GITHUB_REF_NAME}" \
+            --notes-file release-notes.md \
+            --out release-assets/latest.json \
+            release-assets/*.dmg release-assets/*.app.tar.gz release-assets/*.exe
           cd release-assets
-          sha256sum *.dmg *.exe > SHA256SUMS.txt
+          sha256sum *.dmg *.app.tar.gz *.exe docsy-cli_* docsy-web-capture_*.zip > SHA256SUMS.txt
 
       - name: Create release and upload packages
         uses: softprops/action-gh-release@v2
@@ -279,8 +329,12 @@ jobs:
           body_path: release-notes.md
           files: |
             release-assets/*.dmg
+            release-assets/*.app.tar.gz
             release-assets/*.exe
             release-assets/*.sig
+            release-assets/docsy-cli_*
+            release-assets/docsy-web-capture_*.zip
+            release-assets/latest.json
             release-assets/SHA256SUMS.txt
             release-assets/BUILD-MANIFEST.json
 

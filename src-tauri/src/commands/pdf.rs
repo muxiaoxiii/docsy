@@ -439,12 +439,22 @@ pub async fn process_long_slice(
     .await
 }
 
+#[tauri::command]
+pub async fn inspect_long_slice_metadata(
+    input_path: String,
+) -> Result<crate::pdf::long_slice::LongSliceFileMetadata, String> {
+    run_blocking(move || {
+        crate::pdf::long_slice::inspect_long_slice_metadata(std::path::Path::new(&input_path))
+    })
+    .await
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvidenceCatalogRow {
-    number: String,
-    name: String,
-    page_range: String,
+    pub(crate) number: String,
+    pub(crate) name: String,
+    pub(crate) page_range: String,
 }
 
 #[tauri::command]
@@ -468,7 +478,7 @@ pub async fn export_merged_evidence_catalog(merged_path: String, rows: Vec<Evide
     run_blocking(move || write_merged_evidence_catalog(&merged_path, &rows)).await
 }
 
-fn write_merged_evidence_catalog(merged_path: &str, rows: &[EvidenceCatalogRow]) -> anyhow::Result<String> {
+pub(crate) fn write_merged_evidence_catalog(merged_path: &str, rows: &[EvidenceCatalogRow]) -> anyhow::Result<String> {
     let merged = std::path::Path::new(merged_path);
     if !merged.is_file() { anyhow::bail!("合并 PDF 不存在"); }
     let dir = merged.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -488,7 +498,7 @@ fn write_merged_evidence_catalog(merged_path: &str, rows: &[EvidenceCatalogRow])
     }
 }
 
-fn write_evidence_catalog(output_path: &str, rows: &[EvidenceCatalogRow]) -> anyhow::Result<()> {
+pub(crate) fn write_evidence_catalog(output_path: &str, rows: &[EvidenceCatalogRow]) -> anyhow::Result<()> {
     let path = std::path::Path::new(output_path);
     if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("docx")) { anyhow::bail!("请选择 .docx 文件"); }
     if rows.is_empty() { anyhow::bail!("证据列表为空"); }

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Docsy 网页长图 / PDF 采集器</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <img src="icons/icon-32.png" alt="Docsy" class="brand-icon" />
+          <div>
+            <div class="brand-title">Docsy 网页采集</div>
+            <div class="brand-sub">纯本地矢量 PDF · 无 VIP 限制</div>
+          </div>
+        </div>
+        <button id="bridgeBadge" class="bridge-badge offline" title="点击刷新 Docsy 客户端连接状态">
+          <span class="dot"></span>
+          <span id="bridgeLabel">检测中…</span>
+        </button>
+      </header>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab-btn active" data-tab="single" role="tab">采集导出</button>
+        <button class="tab-btn" data-tab="batch" role="tab">批量标签页</button>
+        <button class="tab-btn" data-tab="help" role="tab">使用说明</button>
+      </nav>
+
+      <!-- Tab 1: Single Capture -->
+      <section class="tab-panel active" id="panel-single">
+        <div class="card page-card">
+          <div class="page-info">
+            <div class="page-title" id="pageTitle">正在读取当前标签页…</div>
+            <div class="page-url" id="pageUrl">—</div>
+          </div>
+          <div class="annotator-row">
+            <span class="zone-chip" id="zoneSummary">正文标注: 0 · 外围降质: 0 · 隐藏: 0</span>
+            <button id="btnAnnotator" class="btn btn-outline btn-sm" title="快捷键 Alt+Shift+A">
+              标注页面区域
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-label">排版输出模式</div>
+          <div class="segmented" id="modeSegment">
+            <button type="button" class="seg-btn active" data-mode="single">
+              <span class="seg-main">连续矢量长页</span>
+              <span class="seg-sub">保留网页排版 · 推荐进 Docsy 切片</span>
+            </button>
+            <button type="button" class="seg-btn" data-mode="paginated">
+              <span class="seg-main">标准分页 PDF</span>
+              <span class="seg-sub">A4 / Letter / A3 / B5 直接分页</span>
+            </button>
+          </div>
+
+          <div id="paginatedOptions" class="grid-4 hidden">
+            <label class="field">
+              <span>纸张</span>
+              <select id="paperSize">
+                <option value="A4">A4</option>
+                <option value="Letter">Letter</option>
+                <option value="A3">A3</option>
+                <option value="B5">B5</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>方向</span>
+              <select id="landscape">
+                <option value="false">纵向</option>
+                <option value="true">横向</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>边距(mm)</span>
+              <input id="marginMm" type="number" min="0" max="40" step="1" value="8" />
+            </label>
+            <label class="field">
+              <span>缩放(%)</span>
+              <input id="scalePaginated" type="number" min="50" max="150" step="5" value="100" />
+            </label>
+          </div>
+
+          <div id="singleScaleRow" class="inline-row">
+            <label class="inline-label" for="scaleSingle">渲染缩放比例 (%)</label>
+            <input id="scaleSingle" class="scale-input" type="number" min="50" max="150" step="5" value="100" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-label">双 PPI 图像与清晰度策略</div>
+          <select id="dualPpiPreset" class="full-select">
+            <option value="balanced">推荐：正文图片 100% 原图保真 + 外围图片低 PPI 压缩 (~84 PPI)</option>
+            <option value="aggressive">极速省流：正文图片 100% 原图保真 + 外围极低压缩 (~48 PPI)</option>
+            <option value="placeholder">纯文字优先：正文原图保真 + 外围图片轻量占位框</option>
+            <option value="off">全部原图：所有图片均不降采样</option>
+          </select>
+          <p class="hint-text">
+            文字、边框与矢量图标由 Chromium 原生矢量导出；仅外围配图（及手动标黄区域）会降采样，正文图片始终原图保留。
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="section-label">页面清洗与采集选项</div>
+          <div class="toggle-grid">
+            <label class="chk"><input type="checkbox" id="mainOnly" /> 仅提取正文区域</label>
+            <label class="chk"><input type="checkbox" id="cleanPage" /> 清理广告/评论/侧栏</label>
+            <label class="chk"><input type="checkbox" id="loadLazyImages" /> 快速加载懒加载图片</label>
+            <label class="chk"><input type="checkbox" id="removeFixed" /> 移除悬浮/吸顶遮挡</label>
+            <label class="chk"><input type="checkbox" id="antiSplit" /> 防止代码图片跨页截断</label>
+            <label class="chk"><input type="checkbox" id="preserveScreenStyle" /> 保持桌面屏幕排版</label>
+            <label class="chk"><input type="checkbox" id="printBackground" /> 保留网页背景与底色</label>
+            <label class="chk"><input type="checkbox" id="generateDocumentOutline" /> 提取标题书签与目录</label>
+          </div>
+        </div>
+
+        <details class="card details-card">
+          <summary>高级选项：Docsy 去向、页眉页脚、水印与自定义 CSS</summary>
+          <div class="details-body">
+            <div class="grid-2">
+              <label class="field">
+                <span>发送到 Docsy 模块</span>
+                <select id="docsyAction">
+                  <option value="long-slice">长图高精度矢量切片</option>
+                  <option value="merge">PDF 合并与文档队列</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>斜向文字水印（可选）</span>
+                <input id="watermarkText" type="text" placeholder="例如：仅供内部核查" />
+              </label>
+            </div>
+            <label class="chk"><input type="checkbox" id="headerFooter" /> 启用浏览器页眉页脚（长页送入 Docsy 切片时建议关闭，改在 Docsy 内配置）</label>
+            <div class="grid-2" id="hfCustomRow">
+              <label class="field">
+                <span>页眉左侧文本</span>
+                <input id="headerLeft" type="text" placeholder="留空则使用网页标题" />
+              </label>
+              <label class="field">
+                <span>页脚左侧文本</span>
+                <input id="footerLeft" type="text" placeholder="留空则使用网页链接" />
+              </label>
+            </div>
+            <label class="field">
+              <span>自定义 CSS 规则</span>
+              <textarea id="customCss" rows="2" placeholder="例如：body { font-size: 15px !important; }"></textarea>
+            </label>
+            <label class="chk"><input type="checkbox" id="fallbackDownload" /> Docsy 未启动时自动改为浏览器本地下载 PDF</label>
+          </div>
+        </details>
+
+        <div id="statusBanner" class="status-banner hidden"></div>
+
+        <div class="action-bar">
+          <button id="btnCaptureDocsy" class="btn btn-primary flex-1">
+            采集并发送到 Docsy
+          </button>
+          <button id="btnCaptureDownload" class="btn btn-secondary">
+            直接保存 PDF
+          </button>
+        </div>
+      </section>
+
+      <!-- Tab 2: Batch Tabs -->
+      <section class="tab-panel" id="panel-batch">
+        <div class="card">
+          <div class="batch-toolbar">
+            <div class="batch-actions-left">
+              <button id="btnBatchSelectAll" class="btn btn-outline btn-xs">全选</button>
+              <button id="btnBatchSelectNone" class="btn btn-outline btn-xs">清空</button>
+              <button id="btnBatchSameHost" class="btn btn-outline btn-xs">仅选当前域名</button>
+            </div>
+            <span id="batchCountLabel" class="hint-inline">已选 0 个</span>
+          </div>
+          <div id="batchTabList" class="tab-list">
+            <div class="empty-hint">正在加载当前窗口标签页…</div>
+          </div>
+        </div>
+        <div id="batchStatusBanner" class="status-banner hidden"></div>
+        <div class="action-bar">
+          <button id="btnBatchToDocsy" class="btn btn-primary flex-1">批量发送到 Docsy</button>
+          <button id="btnBatchDownload" class="btn btn-secondary">批量下载 PDF</button>
+        </div>
+      </section>
+
+      <!-- Tab 3: Help -->
+      <section class="tab-panel" id="panel-help">
+        <div class="card help-card">
+          <h3>为什么配合 Docsy 使用？</h3>
+          <ul>
+            <li><strong>无 VIP 限制：</strong>本地利用 Chromium 原生打印通道导出矢量 PDF，不经过任何外部服务器。</li>
+            <li><strong>文字矢量 + 双 PPI 体积控制：</strong>文字、代码、表格始终保持矢量清晰；正文配图 100% 原图保真，外围广告/推荐缩略图自动低 PPI 压缩，大幅减小体积。</li>
+            <li><strong>一键入库与元数据自动识别：</strong>发送到 Docsy 后会自动识别网页标题、链接与采集时间，并支持 <code>{title}</code> / <code>{url}</code> / <code>{date}</code> 一键写入页眉页脚与 <strong>PDF 矢量无损切片</strong>。</li>
+          </ul>
+          <h3>快捷键与标注笔刷</h3>
+          <ul>
+            <li><code>Alt + Shift + P</code>：一键采集当前标签页并发送到 Docsy</li>
+            <li><code>Alt + Shift + A</code>：打开 / 关闭页面双 PPI 区域标注栏</li>
+            <li>标注模式下键盘按 <code>1</code> 正文保真(绿)、<code>2</code> 外围降质(黄)、<code>3</code> 隐藏(红)、<code>4</code> 清除、<code>Ctrl/Cmd+Z</code> 撤销、<code>Enter</code> 立即采集、<code>Esc</code> 退出。</li>
+          </ul>
+        </div>
+      </section>
+    </div>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

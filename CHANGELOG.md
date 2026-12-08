@@ -2,6 +2,15 @@
 
 本文件记录 Docsy 每个版本的核心变更。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [1.3.0] - 2026-12-08
+
+### 新增与升级
+
+- **双源自动更新与内置支持包私有源**：内置原生 SHA-256 校验更新引擎，支持 GitHub Release（`muxiaoxiii/docsy`）与镜像站测试通道（`https://dl.muxiaoxi.top/docsy`）切换、启动自动检测徽标、进度反馈及 macOS `.app.tar.gz` / Windows NSIS 安全更新流程；外部托管支持包（`qpdf`/`Poppler`/`FFmpeg`）新增优先内置私有支持目录（`docsy/supports`）下载与自动回退，设置页新增 **「配套扩展与 CLI 自动安装」**，支持直接从私有源或 GitHub 一键下载并自动解压 `docsy-cli` 与网页采集扩展；官网下载区同步提供私有加速源（仅显示名称与版本）与 GitHub 官方源双入口。
+- **Chrome / Vivaldi 网页矢量长图扩展与双 PPI 引擎**：新增纯本地 Manifest V3 扩展 `extensions/docsy-web-capture/`（零登录、零 VIP 弹窗），支持连续矢量长页与标准分页 PDF（A4/Letter/A3/B5）、正文提取与去杂、快速懒加载、移除吸顶遮挡、防跨页截断、水印、自定义 CSS、多标签顺序批量采集与 `/DocsyMeta` 嵌入；内置自动识别 + 交互式悬浮框选 **双 PPI 控制**，正文图片 100% 原图保真、外围非正文图片按需降采样或占位。
+- **Docsy 本地接收桥、长图批量配置与裁剪 PPI 降采**：桌面端新增 `127.0.0.1:17654..17659` 本地接收桥直接承接扩展回传并携带标题、网址与时间元数据；长图切片模块新增「PDF 矢量保真切片」（Form XObject 保留可选文字与体积控制）、`balanced`/`print`/`compact`/`lossless` 清晰度预设、`{filename}/{title}/{url}/{date}` 变量占位符、独立单文件页眉页脚覆写，以及支持页眉/日期/前缀/页脚/页码全字段与多列粘贴的批量设置弹窗；「裁剪 PDF 页面」新增 `200`/`150`/`100`/`72` 与自定义 `targetPpi` 图像降采压缩控制。
+- **全功能 `docsy-cli` 命令行与 AI Agent 扩展包**：新增零 GUI 依赖的 `docsy-cli` 可执行文件及独立扩展包 `extensions/docsy-cli/`（含 `SKILL.md`、`README.md` 与 `install.sh` / `install.ps1`），通过 `--json` 与 `capabilities --json` 契约完整覆盖 PDF、裁剪 PPI 压缩、长图切片、证据管理与目录、Markdown/Word 互转、`.docsytpl` 模板批量填充、视频抽帧筛选及 A4 图片排版，并集成至自动化发布构建流程。
+
 ## [1.2.0] - 2026-12-06
 
 ### 新增与升级

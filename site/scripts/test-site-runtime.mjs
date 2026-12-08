@@ -6,7 +6,23 @@ import { readFileSync } from 'node:fs'
 const source = readFileSync(new URL('../public/js/main.js', import.meta.url), 'utf8')
 async function loadPage(failedFeed, freshRelease) {
   const nodes = new Map()
-  for (const id of ['dl-version-static', 'dl-mac-name', 'dl-win-name', 'dl-mac-link', 'dl-mac-intel', 'dl-win-link', 'changelog-list']) {
+  for (const id of [
+    'dl-version-static',
+    'dl-mac-name',
+    'dl-win-name',
+    'dl-mac-link',
+    'dl-mac-intel',
+    'dl-win-link',
+    'dl-mac-mirror',
+    'dl-mac-intel-mirror',
+    'dl-win-mirror',
+    'dl-win-x86-mirror',
+    'dl-ext-cli-mirror',
+    'dl-ext-web-mirror',
+    'dl-ext-cli-link',
+    'dl-ext-web-link',
+    'changelog-list',
+  ]) {
     nodes.set(id, { textContent: '', innerHTML: '', children: [], attrs: {}, setAttribute(key, value) { this.attrs[key] = value }, appendChild(child) { this.children.push(child) } })
   }
   const fresh = freshRelease || { version: '9.0.0', assets: [{ platform: 'windows', name: 'windows-only.exe', size: 100, github_url: 'https://example.com/windows-only.exe' }] }
@@ -47,4 +63,20 @@ test('Apple Silicon and Intel Mac downloads remain separate', async () => {
   assert.equal(nodes.get('dl-mac-name').textContent, 'arm.dmg')
   assert.equal(nodes.get('dl-mac-link').attrs.href, 'https://example.com/arm.dmg')
   assert.equal(nodes.get('dl-mac-intel').attrs.href, 'https://example.com/intel.dmg')
+})
+test('private download buttons display only name and version without exposing URLs', async () => {
+  const nodes = await loadPage(null, { version: '1.3.0', tag: 'v1.3.0', assets: [
+    { platform: 'macos', name: 'Docsy_1.3.0_aarch64.dmg', size: 100, github_url: 'https://github.com/muxiaoxiii/docsy/releases/download/v1.3.0/Docsy_1.3.0_aarch64.dmg' },
+    { platform: 'windows', name: 'Docsy_1.3.0_x64-setup.exe', size: 100, github_url: 'https://github.com/muxiaoxiii/docsy/releases/download/v1.3.0/Docsy_1.3.0_x64-setup.exe' },
+    { platform: 'cli-macos', name: 'docsy-cli_1.3.0_macos-aarch64.tar.gz', size: 100, github_url: 'https://github.com/muxiaoxiii/docsy/releases/download/v1.3.0/docsy-cli_1.3.0_macos-aarch64.tar.gz' },
+    { platform: 'web-capture', name: 'docsy-web-capture_1.3.0.zip', size: 100, github_url: 'https://github.com/muxiaoxiii/docsy/releases/download/v1.3.0/docsy-web-capture_1.3.0.zip' },
+  ] })
+  for (const id of ['dl-mac-mirror', 'dl-mac-intel-mirror', 'dl-win-mirror', 'dl-win-x86-mirror', 'dl-ext-cli-mirror', 'dl-ext-web-mirror']) {
+    const node = nodes.get(id)
+    assert.ok(node.textContent.includes('1.3.0'), `${id} should display version`)
+    assert.ok(!/https?:\/\/|dl\.muxiaoxi\.top|rel\.muxiaoxi\.top/i.test(node.textContent), `${id} must not expose URL text`)
+    assert.equal(node.attrs.href, undefined)
+  }
+  assert.ok(nodes.get('dl-ext-cli-link').attrs.href.includes('docsy-cli_1.3.0_macos-aarch64.tar.gz'))
+  assert.ok(nodes.get('dl-ext-web-link').attrs.href.includes('docsy-web-capture_1.3.0.zip'))
 })

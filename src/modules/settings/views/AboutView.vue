@@ -52,9 +52,10 @@
           ><template v-if="updateInfo.publishedAt"> · {{ formatPublishedDate(updateInfo.publishedAt) }}</template>
         </span>
         <span v-else>当前已是最新版本（线上最新：v{{ updateInfo.latestVersion }}）</span>
-        <el-button v-if="updateInfo.hasUpdate" type="primary" size="small" @click="openReleaseDownload">
-          前往下载
-        </el-button>
+        <div v-if="updateInfo.hasUpdate" class="about-update-actions">
+          <el-button type="primary" size="small" @click="openUpdateSettings"> 前往设置一键更新 </el-button>
+          <el-button size="small" @click="openReleaseDownload"> 前往下载 </el-button>
+        </div>
       </div>
 
       <div class="about-qr">
@@ -90,10 +91,13 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { getCurrentInstance, ref } from 'vue'
+import { getActivePinia } from 'pinia'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { DOCSY_SITE_URL } from '../../../core/siteConfig.js'
+import { useUpdaterStore } from '../../../stores/updater.js'
 import thirdPartyNoticesRaw from '../../../../THIRD-PARTY-NOTICES.md?raw'
 
 const version = import.meta.env.PACKAGE_VERSION || '开发版'
@@ -101,6 +105,7 @@ const thirdPartyNotices = thirdPartyNoticesRaw
 const checkingUpdate = ref(false)
 const updateInfo = ref(null)
 const noticesVisible = ref(false)
+const router = getCurrentInstance() ? useRouter() : null
 
 function openGitHub() {
   openExternalUrl('https://github.com/muxiaoxiii/docsy')
@@ -116,6 +121,10 @@ function openChangelog() {
 
 function openReleaseDownload() {
   openExternalUrl(updateInfo.value?.releaseUrl || DOCSY_SITE_URL)
+}
+
+function openUpdateSettings() {
+  router?.push({ name: 'settings', query: { section: 'update' } })
 }
 
 function formatPublishedDate(value) {
@@ -134,6 +143,9 @@ async function checkUpdate() {
       return
     }
     updateInfo.value = res.data
+    if (getActivePinia()) {
+      useUpdaterStore().applyExternalStatus(res.data)
+    }
     if (res.data?.hasUpdate) {
       ElMessage.success(`发现新版本 v${res.data.latestVersion}`)
     } else {
@@ -153,6 +165,7 @@ defineExpose({
   checkUpdate,
   openChangelog,
   openReleaseDownload,
+  openUpdateSettings,
   openGitHub,
   openSite,
 })
@@ -302,6 +315,12 @@ defineExpose({
   border-color: color-mix(in srgb, var(--docsy-primary) 42%, var(--docsy-border-subtle));
   background: var(--docsy-primary-soft);
   color: var(--docsy-text-strong);
+}
+
+.about-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .about-notices-row {

@@ -1,4 +1,6 @@
 mod app_log;
+mod capture_bridge;
+pub mod cli;
 mod commands;
 mod doc2docx;
 mod docx_template;
@@ -12,6 +14,7 @@ mod pdf;
 mod services;
 mod sort_utils;
 mod template_history;
+mod updater;
 mod util;
 
 use std::collections::HashMap;
@@ -301,6 +304,7 @@ pub fn run() {
         .setup(move |app| {
             let _ = APP_HANDLE.set(app.handle().clone());
             operation_manager_for_setup.set_app_handle(app.handle().clone());
+            capture_bridge::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(commands::build_handler())

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { createFileTransfer, transferTargets } from '../core/fileTransfers.js'
+import { createFileTransfer, FILE_TRANSFER_TARGETS, transferTargets } from '../core/fileTransfers.js'
 
 const TRANSFER_KEY = 'docsy.workspace.media-transfer'
 const FRAME_DRAFT_KEY = 'docsy.workspace.frame-selection-draft'
@@ -29,8 +29,21 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       ? savedTransfer
       : null,
   )
-  function sendFiles(paths, target, source = '') {
-    const transfer = createFileTransfer(paths, target, source)
+  function sendFiles(paths, target, source = '', metadataByPath = null) {
+    let transfer = createFileTransfer(paths, target, source, metadataByPath)
+    const existing = fileTransfer.value
+    if (existing && existing.target === target && !FILE_TRANSFER_TARGETS.find((t) => t.id === target)?.single) {
+      const mergedPaths = [...new Set([...(existing.paths || []), ...transfer.paths])]
+      const mergedMeta =
+        existing.metadataByPath || transfer.metadataByPath
+          ? { ...(existing.metadataByPath || {}), ...(transfer.metadataByPath || {}) }
+          : null
+      transfer = {
+        ...transfer,
+        paths: mergedPaths,
+        metadataByPath: mergedMeta,
+      }
+    }
     fileTransfer.value = transfer
     try {
       window.sessionStorage.setItem(FILE_TRANSFER_KEY, JSON.stringify(transfer))

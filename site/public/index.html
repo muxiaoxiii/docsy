@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta name="docsy-source-version" content="1.2.0">
+  <meta name="docsy-source-version" content="1.3.0">
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Docsy · 本地文档转换与证据整理</title>
@@ -19,7 +19,7 @@
   <meta property="og:image" content="https://docsy.muxiaoxi.top/assets/screenshots/shot-convert.png?v=1.2.0" />
   <meta property="og:image:alt" content="Docsy Markdown 转换工作区" />
   <link rel="icon" type="image/png" href="assets/favicon.png" />
-  <link rel="stylesheet" href="css/style.css?v=1.2.0-site" />
+  <link rel="stylesheet" href="css/style.css?v=1.3.0-site" />
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
@@ -49,10 +49,10 @@
     <section class="hero" id="top">
       <div class="hero-inner">
         <div class="hero-copy">
-          <p class="hero-badge">免费开源 · 纯本地运行 · v1.2.0 全新打磨</p>
+          <p class="hero-badge">免费开源 · 纯本地运行 · v1.3.0 全新打磨</p>
           <h1>文档转换与<span class="hero-accent">证据整理</span></h1>
           <p class="hero-sub">
-            专为法律人、行政与文字工作者打造：Markdown 一键转仿宋法律 Word，PDF、Word 与图片轻松整理为带目录的证据册，全部处理在本机完成。
+            专为法律人、行政与文字工作者打造：Markdown 一键转仿宋法律 Word，PDF、Word 与图片轻松整理为带目录的证据册，支持网页矢量长图扩展与全功能 CLI，全部处理在本机完成。
           </p>
           <div class="hero-cta">
             <a class="btn btn-primary" id="cta-macos" href="https://github.com/muxiaoxiii/docsy/releases" data-platform="macos">
@@ -66,8 +66,8 @@
           </div>
           <div class="hero-highlights">
             <span>6 套仿宋 / 刊物 Word 模板</span>
-            <span>法院标准 Word 证据目录</span>
-            <span>可视选页与精确裁切</span>
+            <span>双 PPI 网页矢量长图扩展</span>
+            <span>全功能 CLI 与 AI 技能包</span>
             <span>离线可用 · 不上传文件</span>
           </div>
         </div>
@@ -261,7 +261,7 @@
     <section class="download" id="download">
       <div class="section-head reveal">
         <h2>下载 Docsy</h2>
-        <p>当前稳定版 <strong id="dl-version-static">v1.1.7</strong> · 免费使用，无需注册。</p>
+        <p>当前稳定版 <strong id="dl-version-static">v1.1.7</strong> · 提供私有加速源与 GitHub 官方源双通道下载。</p>
       </div>
 
       <div class="dl-grid">
@@ -287,11 +287,22 @@
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z" /><path d="M4.012 16.737a2 2 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" /></svg>
             </button>
           </div>
-          <a class="btn btn-primary btn-block" id="dl-mac-link" href="https://github.com/muxiaoxiii/docsy/releases">
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>
-            下载 DMG
-          </a>
-          <a class="dl-alt" id="dl-mac-intel" href="https://github.com/muxiaoxiii/docsy/releases/latest">下载 Intel 芯片版</a>
+          <div class="dl-source-actions">
+            <button type="button" class="btn btn-primary btn-block dl-private-btn" id="dl-mac-mirror" data-asset-key="macos">
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>
+              私有加速源 · v1.1.7
+            </button>
+            <a class="btn btn-secondary btn-block" id="dl-mac-link" href="https://github.com/muxiaoxiii/docsy/releases">
+              GitHub 官方源下载
+            </a>
+          </div>
+          <div class="dl-alt-row">
+            <button type="button" class="dl-alt-btn dl-private-btn" id="dl-mac-intel-mirror" data-asset-key="macos-intel">
+              私有源 · Intel 版 v1.1.7
+            </button>
+            <span class="dl-alt-sep">·</span>
+            <a class="dl-alt" id="dl-mac-intel" href="https://github.com/muxiaoxiii/docsy/releases/latest">GitHub · Intel 芯片版</a>
+          </div>
         </article>
 
         <article class="dl-card reveal" data-platform-card="windows">
@@ -316,15 +327,58 @@
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667z" /><path d="M4.012 16.737a2 2 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1" /></svg>
             </button>
           </div>
-          <a class="btn btn-primary btn-block" id="dl-win-link" href="https://github.com/muxiaoxiii/docsy/releases">
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>
-            下载安装包
-          </a>
-          <a class="dl-alt" id="dl-win-x86" href="https://github.com/muxiaoxiii/docsy/releases/tag/v1.1.7">下载 Windows 32 位版</a>
+          <div class="dl-source-actions">
+            <button type="button" class="btn btn-primary btn-block dl-private-btn" id="dl-win-mirror" data-asset-key="windows">
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2" /><path d="M7 11l5 5l5 -5" /><path d="M12 4l0 12" /></svg>
+              私有加速源 · v1.1.7
+            </button>
+            <a class="btn btn-secondary btn-block" id="dl-win-link" href="https://github.com/muxiaoxiii/docsy/releases">
+              GitHub 官方源下载
+            </a>
+          </div>
+          <div class="dl-alt-row">
+            <button type="button" class="dl-alt-btn dl-private-btn" id="dl-win-x86-mirror" data-asset-key="windows-x86">
+              私有源 · 32位版 v1.1.7
+            </button>
+            <span class="dl-alt-sep">·</span>
+            <a class="dl-alt" id="dl-win-x86" href="https://github.com/muxiaoxiii/docsy/releases/tag/v1.1.7">GitHub · Windows 32 位版</a>
+          </div>
         </article>
       </div>
+
+      <div class="dl-ext-grid reveal" id="dl-extensions">
+        <article class="dl-ext-card">
+          <div class="dl-ext-info">
+            <h3>Docsy CLI &amp; AI 扩展包</h3>
+            <p>无界面命令行与 <code>SKILL.md</code>，便于 Claude Code / Codex / 脚本直接驱动全部能力。</p>
+          </div>
+          <div class="dl-ext-actions">
+            <button type="button" class="btn btn-primary dl-private-btn" id="dl-ext-cli-mirror" data-asset-key="cli">
+              私有加速源 · v1.3.0
+            </button>
+            <a class="btn btn-secondary" id="dl-ext-cli-link" href="https://github.com/muxiaoxiii/docsy/releases">
+              GitHub 官方源
+            </a>
+          </div>
+        </article>
+        <article class="dl-ext-card">
+          <div class="dl-ext-info">
+            <h3>Chrome / Vivaldi 网页采集扩展</h3>
+            <p>免 VIP 导出连续矢量长页 PDF，支持双 PPI 正文原图保真与区域标注，直传 Docsy。</p>
+          </div>
+          <div class="dl-ext-actions">
+            <button type="button" class="btn btn-primary dl-private-btn" id="dl-ext-web-mirror" data-asset-key="web-capture">
+              私有加速源 · v1.3.0
+            </button>
+            <a class="btn btn-secondary" id="dl-ext-web-link" href="https://github.com/muxiaoxiii/docsy/releases">
+              GitHub 官方源
+            </a>
+          </div>
+        </article>
+      </div>
+
       <a class="release-page-link" id="dl-release-page" href="https://github.com/muxiaoxiii/docsy/releases/tag/v1.1.7">发布说明与校验文件</a>
-      <p class="download-note">Word 转 PDF 需本机办公软件；PDF 预览与视频抽帧所需组件可在设置中安装。macOS 请按 Apple 芯片或 Intel 芯片选择对应安装包。</p>
+      <p class="download-note">私有加速源仅显示名称与版本号，点击即可直接触发下载；外部支持组件与扩展亦可直接在 Docsy「设置」内一键下载解压。</p>
 
     </section>
 
@@ -367,6 +421,6 @@
     </div>
   </footer>
 
-  <script src="js/main.js?v=1.2.0-site"></script>
+  <script src="js/main.js?v=1.3.0-site"></script>
 </body>
 </html>
