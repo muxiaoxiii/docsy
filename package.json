@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "tauri:build:mac": "tauri build",
+    "tauri:build:mac": "tauri build --bundles app,dmg",
     "tauri:build:windows": "tauri build --target x86_64-pc-windows-msvc --bundles nsis",
     "tauri:build:windows:x86": "tauri build --target i686-pc-windows-msvc --bundles nsis",
     "lint": "eslint src vite.config.js",
