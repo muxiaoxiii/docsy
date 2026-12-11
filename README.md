@@ -3,7 +3,7 @@
 > 一个专为法律人、行政党、文字工作者打造的本地文档处理效率工具 ✨  
 > 文档处理在本地电脑完成，**不上传文档文件**；所需组件安装完成后可离线使用。组件下载与版本检查需要联网。🔒
 
-[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
+[![Version](https://img.shields.io/badge/version-1.3.1-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/muxiaoxiii/docsy/releases)
 
@@ -17,7 +17,7 @@
 
 还有一只超可爱的桌宠 **Doclet** 🐾，在遇到大批文件处理或外部工具调用时，它会在界面一角安静地陪你等待～
 
-当前源码版本为 **v1.3.0**：新增双源自动更新模块（GitHub + 镜像测试通道）、Chrome / Vivaldi 纯本地矢量长图扩展（含双 PPI 图像保真与区域标注）与本地接收桥、长图 PDF 矢量保真切片及全功能 `docsy-cli` + AI Agent 扩展包。安装包与扩展包见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
+当前源码版本为 **v1.3.1**。修复 PDF 拆分与提取的输出膨胀，改进无损瘦身。Chrome / Vivaldi 扩展默认在浏览器内保存 PDF，精确裁边、智能切片和合并可按需交给 Docsy。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
 
 ![Docsy 主页界面](site/public/assets/screenshots/home.png)
 

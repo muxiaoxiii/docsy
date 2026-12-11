@@ -303,6 +303,34 @@ impl Stream {
         Self { dict, raw: pdfcraft_filters::encode_flate(data).into() }
     }
 
+    /// Losslessly compress plain or Flate streams, reusing any existing predictor bytes.
+    pub fn recompress_flate(&self, max: usize) -> Option<Self> {
+        if self.raw.len() > max || self.dict.contains(b"F") {
+            return None;
+        }
+        let mut dict = self.dict.clone();
+        let raw = match dict.get(b"Filter") {
+            None if !dict.contains(b"DecodeParms") => {
+                let compressed = pdfcraft_filters::encode_flate(&self.raw);
+                if compressed.len() + 24 >= self.raw.len() {
+                    return None;
+                }
+                dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+                compressed
+            }
+            Some(Object::Name(name)) if matches!(name.as_slice(), b"FlateDecode" | b"Fl") => {
+                let data = pdfcraft_filters::decode(&[(Filter::Flate, Params::default())], &self.raw, max).ok()?;
+                pdfcraft_filters::encode_flate(&data)
+            }
+            _ => return None,
+        };
+        if raw.len() >= self.raw.len() {
+            return None;
+        }
+        dict.remove(b"Length");
+        Some(Self::from_raw(dict, raw))
+    }
+
     /// The filter chain declared in the dictionary.
     pub fn filters(&self) -> Vec<(Filter, Params)> {
         let names: Vec<&[u8]> = match self.dict.get(b"Filter") {

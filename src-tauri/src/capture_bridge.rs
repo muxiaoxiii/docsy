@@ -482,7 +482,7 @@ mod tests {
             "url": "https://example.org/post/42",
             "capturedAt": "2026-12-08T12:00:00Z",
             "filename": "涉案网页详情.pdf",
-            "action": "long-slice",
+            "action": "crop",
             "headingsCount": 3
         });
         let meta_b64 = base64::engine::general_purpose::STANDARD.encode(meta_json.to_string());
@@ -505,5 +505,6 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].url.as_deref(), Some("https://example.org/post/42"));
         assert_eq!(events[0].headings_count, 3);
+        assert_eq!(events[0].action, "crop");
     }
 }

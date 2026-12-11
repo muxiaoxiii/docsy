@@ -409,6 +409,7 @@ pub fn extract_pages_with_target(
     let sibling_guard = crate::util::fs::TempPathGuard::new(sibling_temp);
 
     let mut command = crate::external::hidden_command(&bin);
+    add_optimization_args(&mut command);
     command.arg("--empty").arg("--pages");
 
     let mut ranges = Vec::new();
@@ -586,13 +587,30 @@ pub(crate) fn validate_recovery_backup(input: &Path) -> Result<()> {
 }
 
 fn rebuild_pages_native(input_path: &Path, output_path: &Path) -> Result<()> {
+    use pdfcraft_cos::{ObjRef, Object};
+
     crate::operations::check_current_cancelled()?;
     let bytes = std::fs::read(input_path)?;
-    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes))
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes))
         .map_err(|e| anyhow::anyhow!("pdfcraft 解析失败: {e}"))?;
     if doc.security().is_some() {
         anyhow::bail!("受保护的 PDF 交由 qpdf 处理");
     }
+    pdfcraft_organize::prune_unused_xobjects(&mut doc)?;
+    let references: Vec<_> = pdfcraft_cos::reachable_objects(&doc)?
+        .into_iter()
+        .map(|number| ObjRef::new(number, doc.generation(number)))
+        .collect();
+    for reference in &references {
+        crate::operations::check_current_cancelled()?;
+        let object = doc.get(*reference);
+        if let Object::Stream(stream) = object.as_ref() {
+            if let Some(compressed) = stream.recompress_flate(64 * 1024 * 1024) {
+                doc.set_existing(*reference, Object::Stream(compressed))?;
+            }
+        }
+    }
+    pdfcraft_organize::dedupe_resources(&mut doc, &references, false);
     crate::operations::check_current_cancelled()?;
     let out_bytes = pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default())
         .map_err(|e| anyhow::anyhow!("pdfcraft 无损重写失败: {e}"))?;

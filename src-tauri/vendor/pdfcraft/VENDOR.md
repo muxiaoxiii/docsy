@@ -27,7 +27,8 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - Updated `register_fields` to preserve source document `/AcroForm << ... /NeedAppearances true >>` flag during page import and document combining, preventing silent baking of stale form appearances.
 
 3. **Resource Protection During Unused XObject Pruning (`crates/organize/src/prune.rs`)**:
-   - Added `protect_indirect_resources` to protect `Pattern`, `ExtGState`, `Shading`, and `Annots` from premature pruning, and handled empty/absent `/Contents`.
+   - Protects `Pattern`, `ExtGState`, `Shading`, and annotation appearances without following annotations back to the page tree.
+   - Handles empty or absent `/Contents` and follows up to 48 nested form XObjects before falling back to retaining the resources.
 
 4. **CCITT Encoder Line Width Conversion (`crates/filters/src/ccitt.rs`)**:
    - Cast line width to `u32` for `encoder.encode_line`.
@@ -36,5 +37,9 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - Replaced upstream workspace inheritance with explicit crate versions and path dependencies.
    - Kept the minimal Docsy README and prior NOTICE attributions; excluded unrelated applications, assets and other vendored crates.
    - Added `crates/organize/examples/docsy_probe.rs` for local backend verification.
+
+6. **Page Extraction and Lossless Optimization**:
+   - Page import remaps references to selected pages and drops references to the source page and structure trees (`crates/organize/src/import/copy.rs`).
+   - Lossless optimization uses the exported XObject pruner, recompresses Flate streams while retaining predictors, and rewrites trailer references when deduplicating resources (`crates/cos/src/object.rs`, `crates/organize/src/dedupe.rs`).
 
 *(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic).*

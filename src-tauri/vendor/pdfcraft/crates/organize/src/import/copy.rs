@@ -74,10 +74,21 @@ impl<'a> Copier<'a> {
         if let Some(d) = self.map.get(&r) {
             return Ok(*d);
         }
+        if let Some(page) = self.pages.get(&r) {
+            return Ok(*page);
+        }
         // Reserve the number first so cycles (field ↔ widget) terminate.
         let new = dst.add(Object::Null);
         self.map.insert(r, new);
         let obj = self.src.get(r);
+        if !self.pages.is_empty()
+            && matches!(
+                obj.as_dict().and_then(|dict| dict.name(b"Type")),
+                Some(b"Page" | b"Pages" | b"Catalog" | b"StructTreeRoot" | b"StructElem" | b"MCR" | b"OBJR")
+            )
+        {
+            return Ok(new);
+        }
         if obj.as_dict().is_some_and(|d| d.name(b"Type") == Some(b"OCG")) {
             self.ocgs.push((r, new));
         }
@@ -130,6 +141,9 @@ impl<'a> Copier<'a> {
         let lists_fields = matches!(d.name(b"S"), Some(b"SubmitForm" | b"ResetForm" | b"Hide"));
         let mut out = Dict::new();
         for (k, v) in d.iter() {
+            if !self.pages.is_empty() && matches!(k.as_slice(), b"StructParent" | b"StructParents" | b"StructTreeRoot") {
+                continue;
+            }
             if is_annot && SKIP_ON_ANNOT.contains(&k.as_slice()) {
                 continue;
             }
@@ -274,7 +288,7 @@ impl<'a> Copier<'a> {
                         // Other actions (URI, Launch, JavaScript…) carry no page references. The
                         // copier lends its map out and takes it back with the new copies in it,
                         // so actions sharing an object share its one copy.
-                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new()) };
+                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), self.pages.clone()) };
                         let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
                         self.map = c.map;
                         d.set(b"A".to_vec(), copied?);

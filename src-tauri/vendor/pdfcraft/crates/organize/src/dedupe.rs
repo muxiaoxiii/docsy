@@ -30,7 +30,11 @@ const COLOR_SPACE_FAMILIES: &[&[u8]] = &[b"ICCBased", b"Indexed", b"Separation",
 
 fn is_resource(o: &Object) -> bool {
     match o {
-        Object::Stream(s) => !matches!(s.dict.get(b"Type"), Some(Object::Name(n)) if n == b"XRef" || n == b"ObjStm"),
+        Object::Stream(s) => {
+            !s.dict.contains(b"StructParent")
+                && !s.dict.contains(b"StructParents")
+                && !matches!(s.dict.get(b"Type"), Some(Object::Name(n)) if n == b"XRef" || n == b"ObjStm")
+        }
         Object::Dict(d) => {
             matches!(d.get(b"Type"), Some(Object::Name(n)) if RESOURCE_TYPES.contains(&n.as_slice()))
                 || d.contains(b"ShadingType")
@@ -55,6 +59,7 @@ fn is_identity_dict(doc: &Document, d: &pdfcraft_cos::Dict) -> bool {
         return true;
     }
     d.contains(b"Rect") || d.contains(b"Popup") || d.contains(b"IRT") || d.contains(b"FT") || d.contains(b"Parent")
+        || d.contains(b"StructParent") || d.contains(b"StructParents")
 }
 
 /// Whether a category member has the expected resource shape and is not an identity-bearing
@@ -293,8 +298,12 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
         let o = doc.get(*r);
         if contains_ref(&o, &map) {
             let new = rewrite(&o, &map);
-            doc.set(*r, new);
+            let _ = doc.set_existing(*r, new);
         }
+    }
+    let trailer = Object::Dict(doc.trailer().clone());
+    if contains_ref(&trailer, &map) && let Object::Dict(rewritten) = rewrite(&trailer, &map) {
+        *doc.trailer_mut() = rewritten;
     }
     for r in map.keys() {
         doc.free(*r);

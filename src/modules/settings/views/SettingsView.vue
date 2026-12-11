@@ -37,7 +37,7 @@
         <div class="update-stat-cell">
           <span class="update-stat-label">更新途径</span>
           <strong class="update-stat-value">
-            {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源 (dl.muxiaoxi.top)' }}
+            {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源' }}
           </strong>
         </div>
         <div class="update-stat-cell">
@@ -247,8 +247,7 @@
       <p class="section-desc">
         Windows 支持自动下载安装工具包到 Docsy 托管目录；macOS 推荐使用 Homebrew
         安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。在线安装优先走 Docsy
-        内置私有源（docsy/supports），不可用时自动回退 GitHub
-        加速通道；如果某个工具出现问题，可以清除托管版本后重新安装。
+        内置发布源，不可用时自动回退 GitHub 加速通道；如果某个工具出现问题，可以清除托管版本后重新安装。
       </p>
       <div v-if="managedToolsDir" class="managed-dir">{{ managedToolsDir }}</div>
       <div v-if="hasMissingTools" class="quick-setup-banner">

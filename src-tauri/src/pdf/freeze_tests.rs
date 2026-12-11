@@ -89,6 +89,35 @@ fn optimize_preserves_bookmarks_info_and_real_anti_copy_recovery() {
 }
 
 #[test]
+fn optimize_recompresses_reachable_streams_and_deduplicates_without_removing_tags() {
+    let (_guard, dir, source) = fixture(2, true);
+    let mut doc = Document::load(&source).unwrap();
+    let pages = doc.get_pages();
+    let data = b"0 0 10 10 re f\n".repeat(6_000);
+    for page in pages.values() {
+        let contents = doc.add_object(Stream::new(dictionary! {}, data.clone()));
+        doc.get_dictionary_mut(*page).unwrap().set("Contents", contents);
+    }
+    let structure = doc.add_object(dictionary! {"Type"=>"StructElem", "S"=>"P", "Pg"=>pages[&1]});
+    let tree = doc.add_object(dictionary! {"Type"=>"StructTreeRoot", "K"=>structure});
+    let catalog = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(catalog).unwrap().set("StructTreeRoot", tree);
+    doc.save(&source).unwrap();
+
+    let optimized = qpdf::optimize_lossless_to_dir(source.to_str().unwrap(), Some(&dir)).unwrap();
+    assert!(optimized.changed && optimized.output_size < 4_096);
+    let output = Document::load(optimized.output_path).unwrap();
+    let pages = output.get_pages();
+    let first = output.get_dictionary(pages[&1]).unwrap().get(b"Contents").unwrap();
+    let second = output.get_dictionary(pages[&2]).unwrap().get(b"Contents").unwrap();
+    assert_eq!(first, second);
+    let stream = output.get_object(first.as_reference().unwrap()).unwrap().as_stream().unwrap();
+    assert!(stream.decompressed_content().unwrap() == data);
+    assert!(output.catalog().unwrap().has(b"Outlines"));
+    assert!(output.catalog().unwrap().has(b"StructTreeRoot"));
+}
+
+#[test]
 fn actual_threshold_chunks_preserve_info_and_clean_success_failure_and_cancel() {
     let (_guard, dir, source) = fixture(301, false);
     assert!(!chunked::should_chunk(&source, 299));

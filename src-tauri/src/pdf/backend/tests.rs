@@ -287,6 +287,58 @@ fn test_pdfcraft_extract_pages_1based_reverse() {
 }
 
 #[test]
+fn extract_discards_unselected_page_graph_and_unused_images_on_annotated_pages() {
+    let (_guard, dir) = test_temp_dir("docsy_extract_resource_gc");
+    let input = dir.join("source.pdf");
+    create_test_pdf(&input, 2, 595.0, 842.0);
+    let mut document = Document::load(&input).unwrap();
+    let pages = document.get_pages();
+    let kept = pages[&1];
+    let removed = pages[&2];
+    let image = document.add_object(Stream::new(
+        dictionary! {"Type"=>"XObject", "Subtype"=>"Image", "Width"=>256, "Height"=>256,
+            "ColorSpace"=>"DeviceGray", "BitsPerComponent"=>8},
+        vec![127; 65_536],
+    ));
+    let unused = document.add_object(Stream::new(dictionary! {}, vec![42; 65_536]));
+    document.get_dictionary_mut(removed).unwrap().set("Contents", unused);
+    let resources = document.get_dictionary(kept).unwrap().get(b"Resources").unwrap().as_reference().unwrap();
+    document.get_dictionary_mut(resources).unwrap().set("XObject", dictionary! {"Unused"=>image});
+    let structure = document.add_object(dictionary! {"Type"=>"StructElem", "S"=>"P", "Pg"=>removed});
+    let tree = document.add_object(dictionary! {"Type"=>"StructTreeRoot", "K"=>structure});
+    let catalog = document.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    document.get_dictionary_mut(catalog).unwrap().set("StructTreeRoot", tree);
+    let appearance = document.add_object(Stream::new(
+        dictionary! {"Type"=>"XObject", "Subtype"=>"Form", "BBox"=>vec![0.into(), 0.into(), 10.into(), 10.into()]},
+        b"0 0 10 10 re f".to_vec(),
+    ));
+    let annot = document.add_object(dictionary! {"Type"=>"Annot", "Subtype"=>"Stamp", "P"=>kept,
+        "Rect"=>vec![0.into(), 0.into(), 10.into(), 10.into()], "AP"=>dictionary! {"N"=>appearance},
+        "DocsyTestRef"=>structure});
+    document.get_dictionary_mut(kept).unwrap().set("Annots", vec![Object::Reference(annot)]);
+    document.save(&input).unwrap();
+
+    let result = PdfCraftBackend::new().extract(&ExtractRequest {
+        input_path: input,
+        pages: vec![1],
+        output_dir: Some(dir),
+        output_path: None,
+        preferred_backend: Some(BackendType::PdfCraft),
+    }).unwrap();
+    let output = Document::load(result.output_path).unwrap();
+    assert!(result.output_size < 4_096);
+    assert_eq!(output.get_pages().len(), 1);
+    assert!(output.extract_text(&[1]).unwrap().contains("Page 1"));
+    assert!(!output.catalog().unwrap().has(b"StructTreeRoot"));
+    assert!(!output.objects.values().filter_map(|obj| obj.as_dict().ok()).any(|dict| {
+        dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"StructElem")
+    }));
+    assert!(output.objects.values().filter_map(|obj| obj.as_stream().ok()).any(|stream| {
+        stream.content == b"0 0 10 10 re f"
+    }));
+}
+
+#[test]
 fn test_pdfcraft_extract_invalid_pages() {
     let (_guard, dir) = test_temp_dir("docsy_test_invalid_extract");
     let input_pdf = dir.join("input.pdf");

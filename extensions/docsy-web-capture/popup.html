@@ -16,10 +16,6 @@
             <div class="brand-sub">纯本地矢量 PDF · 无 VIP 限制</div>
           </div>
         </div>
-        <button id="bridgeBadge" class="bridge-badge offline" title="点击刷新 Docsy 客户端连接状态">
-          <span class="dot"></span>
-          <span id="bridgeLabel">检测中…</span>
-        </button>
       </header>
 
       <nav class="tabs" role="tablist">
@@ -48,7 +44,7 @@
           <div class="segmented" id="modeSegment">
             <button type="button" class="seg-btn active" data-mode="single">
               <span class="seg-main">连续矢量长页</span>
-              <span class="seg-sub">保留网页排版 · 推荐进 Docsy 切片</span>
+              <span class="seg-sub">保留网页排版 · 保存为连续长页</span>
             </button>
             <button type="button" class="seg-btn" data-mode="paginated">
               <span class="seg-main">标准分页 PDF</span>
@@ -117,22 +113,13 @@
         </div>
 
         <details class="card details-card">
-          <summary>高级选项：Docsy 去向、页眉页脚、水印与自定义 CSS</summary>
+          <summary>页眉页脚、水印与自定义 CSS</summary>
           <div class="details-body">
-            <div class="grid-2">
-              <label class="field">
-                <span>发送到 Docsy 模块</span>
-                <select id="docsyAction">
-                  <option value="long-slice">长图高精度矢量切片</option>
-                  <option value="merge">PDF 合并与文档队列</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>斜向文字水印（可选）</span>
-                <input id="watermarkText" type="text" placeholder="例如：仅供内部核查" />
-              </label>
-            </div>
-            <label class="chk"><input type="checkbox" id="headerFooter" /> 启用浏览器页眉页脚（长页送入 Docsy 切片时建议关闭，改在 Docsy 内配置）</label>
+            <label class="field">
+              <span>斜向文字水印（可选）</span>
+              <input id="watermarkText" type="text" placeholder="例如：仅供内部核查" />
+            </label>
+            <label class="chk"><input type="checkbox" id="headerFooter" /> 显示页眉页脚</label>
             <div class="grid-2" id="hfCustomRow">
               <label class="field">
                 <span>页眉左侧文本</span>
@@ -147,20 +134,37 @@
               <span>自定义 CSS 规则</span>
               <textarea id="customCss" rows="2" placeholder="例如：body { font-size: 15px !important; }"></textarea>
             </label>
-            <label class="chk"><input type="checkbox" id="fallbackDownload" /> Docsy 未启动时自动改为浏览器本地下载 PDF</label>
           </div>
         </details>
 
         <div id="statusBanner" class="status-banner hidden"></div>
 
         <div class="action-bar">
-          <button id="btnCaptureDocsy" class="btn btn-primary flex-1">
-            采集并发送到 Docsy
-          </button>
-          <button id="btnCaptureDownload" class="btn btn-secondary">
-            直接保存 PDF
+          <button id="btnCaptureDownload" class="btn btn-primary flex-1">
+            保存 PDF
           </button>
         </div>
+        <details class="card details-card">
+          <summary>交给 Docsy 进一步处理</summary>
+          <div class="details-body">
+            <label class="field">
+              <span>处理方式</span>
+              <select id="docsyAction">
+                <option value="long-slice">长页智能切片</option>
+                <option value="crop">精确裁剪 PDF 边缘</option>
+                <option value="merge">加入 PDF 合并队列</option>
+              </select>
+            </label>
+            <label class="chk"><input type="checkbox" id="fallbackDownload" /> Docsy 未连接时保存 PDF 到本地</label>
+            <div class="inline-row">
+              <button id="btnCaptureDocsy" class="btn btn-secondary">采集并发送</button>
+              <button id="bridgeBadge" class="bridge-badge" title="点击检查 Docsy 连接">
+                <span class="dot"></span>
+                <span id="bridgeLabel">检查连接</span>
+              </button>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- Tab 2: Batch Tabs -->
@@ -180,23 +184,23 @@
         </div>
         <div id="batchStatusBanner" class="status-banner hidden"></div>
         <div class="action-bar">
-          <button id="btnBatchToDocsy" class="btn btn-primary flex-1">批量发送到 Docsy</button>
-          <button id="btnBatchDownload" class="btn btn-secondary">批量下载 PDF</button>
+          <button id="btnBatchDownload" class="btn btn-primary flex-1">批量保存 PDF</button>
+          <button id="btnBatchToDocsy" class="btn btn-secondary">批量交给 Docsy</button>
         </div>
       </section>
 
       <!-- Tab 3: Help -->
       <section class="tab-panel" id="panel-help">
         <div class="card help-card">
-          <h3>为什么配合 Docsy 使用？</h3>
+          <h3>在浏览器内完成导出</h3>
           <ul>
             <li><strong>无 VIP 限制：</strong>本地利用 Chromium 原生打印通道导出矢量 PDF，不经过任何外部服务器。</li>
             <li><strong>文字矢量 + 双 PPI 体积控制：</strong>文字、代码、表格始终保持矢量清晰；正文配图 100% 原图保真，外围广告/推荐缩略图自动低 PPI 压缩，大幅减小体积。</li>
-            <li><strong>一键入库与元数据自动识别：</strong>发送到 Docsy 后会自动识别网页标题、链接与采集时间，并支持 <code>{title}</code> / <code>{url}</code> / <code>{date}</code> 一键写入页眉页脚与 <strong>PDF 矢量无损切片</strong>。</li>
+            <li><strong>按需交接：</strong>正文筛选、隐藏区块和标准分页可以直接保存。需要精确裁边、长页智能切片或合并时，再把 PDF 交给 Docsy。</li>
           </ul>
           <h3>快捷键与标注笔刷</h3>
           <ul>
-            <li><code>Alt + Shift + P</code>：一键采集当前标签页并发送到 Docsy</li>
+            <li><code>Alt + Shift + P</code>：采集当前标签页并保存 PDF</li>
             <li><code>Alt + Shift + A</code>：打开 / 关闭页面双 PPI 区域标注栏</li>
             <li>标注模式下键盘按 <code>1</code> 正文保真(绿)、<code>2</code> 外围降质(黄)、<code>3</code> 隐藏(红)、<code>4</code> 清除、<code>Ctrl/Cmd+Z</code> 撤销、<code>Enter</code> 立即采集、<code>Esc</code> 退出。</li>
           </ul>

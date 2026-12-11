@@ -1,6 +1,6 @@
 {
   "name": "docsy-cli",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Docsy standalone CLI and AI Agent skill pack exposing all PDF, Evidence, Markdown/Word, Template, Video, and Image Layout capabilities.",
   "binary": {
     "darwin": "docsy-cli",

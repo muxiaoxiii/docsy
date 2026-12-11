@@ -3245,17 +3245,17 @@ fn extract_keeps_images_forms_drawn_around_damage_draw_through_shared_resources(
     assert_eq!(xobject_names(&part, 1), [b"ImB".to_vec()]);
 }
 
-/// Forms are read 8 deep (`prune.rs`'s `MAX_FORM_DEPTH`). A damaged form that deep still has
+/// A damaged form at `MAX_FORM_DEPTH` still has
 /// every form it names read as drawn: here `/Nested`, which draws through resources another page
-/// shares. Read 9 deep, it leaves the file unpruned, so what it draws from them stays.
+/// shares. Past that limit, it leaves the file unpruned.
 #[test]
 fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
     use pdfcraft_cos::ObjRef;
     let whole = |content: &[u8]| pdfcraft_cos::Stream::from_raw(Dict::new(), content.to_vec());
     let mut src = doc_shared_form_resources(whole(b"/C Do"), damaged_flate(b"0 g\n", b"/Nested Do"), whole(b"/ImA Do"));
-    // Seven forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 8 deep.
+    // Put `/Fm` at the depth limit.
     let mut next = ObjRef::new(7, 0);
-    for _ in 1..8 {
+    for _ in 1..crate::prune::MAX_FORM_DEPTH {
         let mut form = whole(b"/C Do");
         form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
         form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
@@ -3275,7 +3275,7 @@ fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
 
 /// Past the depth limit a form isn't read, nor what the forms it draws draw: one of those may draw
 /// through resources another page shares, and keep images there that page doesn't draw, so nothing
-/// is pruned. Here `/Fm` is 9 deep, whole or damaged partway, and `/Nested`, which it draws, draws
+/// is pruned. Here `/Fm` sits just past the limit, whole or damaged partway, and `/Nested` draws
 /// `/ImA` through the resources the second page draws `/ImB` through.
 #[test]
 fn nothing_is_pruned_past_the_depth_limit() {
@@ -3283,9 +3283,8 @@ fn nothing_is_pruned_past_the_depth_limit() {
     let whole = |content: &[u8]| pdfcraft_cos::Stream::from_raw(Dict::new(), content.to_vec());
     for (what, fm) in [("whole", whole(b"/Nested Do")), ("damaged", damaged_flate(b"0 g\n", b"/Nested Do"))] {
         let mut src = doc_shared_form_resources(whole(b"/C Do"), fm, whole(b"/ImA Do"));
-        // Eight forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 9 deep.
         let mut next = ObjRef::new(7, 0);
-        for _ in 0..8 {
+        for _ in 0..crate::prune::MAX_FORM_DEPTH {
             let mut form = whole(b"/C Do");
             form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
             form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
@@ -3304,7 +3303,7 @@ fn nothing_is_pruned_past_the_depth_limit() {
     }
 }
 
-/// Down to the depth limit pruning goes on: under a page whole or damaged partway, a form 8 deep,
+/// Down to the depth limit pruning goes on: under a page whole or damaged partway, a form at the limit,
 /// whole or damaged, is read, and the image nothing draws, `/ImA`, still goes from the resources
 /// the second page draws `/ImB` through.
 #[test]
@@ -3318,13 +3317,12 @@ fn pruning_goes_on_down_to_the_depth_limit() {
     ];
     for (what, page, fm) in cases {
         let mut src = doc_shared_form_resources(page, fm, whole(b""));
-        // `/Fm` names an image, not `/Nested`: nothing is read 9 deep.
+        // No form is read past `/Fm`.
         let image: Dict = [(b"Img".to_vec(), Object::Ref(ObjRef::new(9, 0)))].into_iter().collect();
         let resources = Object::Dict([(b"XObject".to_vec(), Object::Dict(image))].into_iter().collect());
         src.update_dict(ObjRef::new(7, 0), |f| f.set(b"Resources".to_vec(), resources)).unwrap();
-        // Seven forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 8 deep.
         let mut next = ObjRef::new(7, 0);
-        for _ in 1..8 {
+        for _ in 1..crate::prune::MAX_FORM_DEPTH {
             let mut form = whole(b"/C Do");
             form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
             form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));

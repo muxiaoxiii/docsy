@@ -79,7 +79,7 @@ test('computePrintToPdfParams computes single-page continuous dimensions and cla
 })
 
 test('computePrintToPdfParams handles paginated presets, landscape swap, and header/footer margins', () => {
-  const { printParams } = computePrintToPdfParams({
+  const { printParams, meta } = computePrintToPdfParams({
     mode: 'paginated',
     paperSize: 'A4',
     landscape: true,
@@ -87,13 +87,20 @@ test('computePrintToPdfParams handles paginated presets, landscape swap, and hea
     headerFooter: true,
     title: '<Test> & Title',
     url: 'https://example.com/?a=1&b=2',
+    footerLeft: '<span class="pageNumber">user text</span>',
   })
   assert.equal(printParams.landscape, true)
-  assert.equal(printParams.paperWidth, 11.69)
-  assert.equal(printParams.paperHeight, 8.27)
+  assert.equal(printParams.paperWidth, 8.27)
+  assert.equal(printParams.paperHeight, 11.69)
+  assert.equal(meta.paperWidthIn, 11.69)
+  assert.equal(meta.paperHeightIn, 8.27)
   assert.ok(printParams.marginTop >= 0.48)
   assert.ok(printParams.marginBottom >= 0.48)
   assert.ok(printParams.headerTemplate.includes('&lt;Test&gt; &amp; Title'))
+  assert.ok(printParams.footerTemplate.includes('<span class="pageNumber"></span>'))
+  assert.ok(printParams.footerTemplate.includes('<span class="totalPages"></span>'))
+  assert.ok(printParams.footerTemplate.includes('&lt;span class=&quot;pageNumber&quot;&gt;user text&lt;/span&gt;'))
+  assert.ok(!computePrintToPdfParams({ headerFooter: true }).printParams.footerTemplate.includes('pageNumber'))
 })
 
 test('computeLowPpiTarget respects presets, skips tiny icons, and never upscales', () => {
@@ -186,4 +193,70 @@ test('manifest, icons, and classic content script syntax are valid', () => {
   // capture-engine.js must parse cleanly as a classic non-module script (no import/export)
   const contentScript = fs.readFileSync(path.join(EXT_DIR, 'content/capture-engine.js'), 'utf8')
   assert.doesNotThrow(() => new vm.Script(contentScript, { filename: 'capture-engine.js' }))
+})
+
+test('capture entry points save locally and only explicit handoff contacts Docsy', { timeout: 2000 }, async (context) => {
+  const handlers = {}
+  const downloads = []
+  const requests = []
+  const tab = { id: 7, title: 'Article', url: 'https://example.test/article' }
+  const noListener = { addListener() {}, removeListener() {} }
+  const optionalBridge = context.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url, init })
+    return new Response(JSON.stringify({ ok: true, filename: 'Article.pdf' }))
+  })
+  const setRealTimeout = globalThis.setTimeout
+  context.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) =>
+    delay === 45000 ? undefined : setRealTimeout(callback, delay, ...args),
+  )
+  globalThis.chrome = {
+    runtime: {
+      onInstalled: noListener,
+      onMessage: { addListener: (handler) => { handlers.message = handler } },
+      getURL: (name) => name,
+      getContexts: async () => [{}],
+      sendMessage: async () => ({ ok: true, url: 'blob:Article' }),
+    },
+    storage: { local: { get: async () => ({}) } },
+    commands: { onCommand: { addListener: (handler) => { handlers.command = handler } } },
+    contextMenus: { onClicked: { addListener: (handler) => { handlers.contextMenu = handler } } },
+    scripting: { executeScript: async () => {} },
+    tabs: {
+      query: async () => [tab],
+      get: async () => tab,
+      sendMessage: async () => ({ ok: true, ...tab }),
+    },
+    debugger: {
+      attach: (_target, _version, callback) => callback(),
+      detach: (_target, callback) => callback(),
+      sendCommand: (_target, method, _params, callback) => {
+        callback(method === 'Page.printToPDF' ? { data: uint8ArrayToBase64(buildMinimalValidPdf()) } : {})
+      },
+    },
+    downloads: {
+      onChanged: noListener,
+      download: (details, callback) => callback(downloads.push(details)),
+    },
+  }
+  context.after(() => { delete globalThis.chrome })
+  await import('../background.js')
+  const send = (message) => new Promise((resolve) => handlers.message(message, { tab }, resolve))
+
+  const local = await send({ type: 'DOCSY_CAPTURE_TAB', tabId: tab.id })
+  assert.equal(local.deliveredVia, 'download')
+  const batch = await send({ type: 'DOCSY_BATCH_CAPTURE', tabIds: [tab.id] })
+  assert.equal(batch.results[0].deliveredVia, 'download')
+  await handlers.command('capture-to-docsy')
+  await handlers.contextMenu({ menuItemId: 'docsy-capture-page' }, tab)
+  await send({ type: 'DOCSY_ANNOTATOR_TRIGGER_CAPTURE' })
+  await new Promise(setImmediate)
+  assert.equal(downloads.length, 5)
+  assert.equal(optionalBridge.mock.callCount(), 0)
+
+  const crop = await send({ type: 'DOCSY_CAPTURE_TAB', delivery: 'docsy', options: { docsyAction: 'crop' } })
+  assert.equal(crop.deliveredVia, 'docsy')
+  assert.equal(optionalBridge.mock.callCount(), 2)
+  const metadata = requests[1].init.headers['X-Docsy-Meta']
+  assert.equal(JSON.parse(Buffer.from(metadata, 'base64').toString('utf8')).action, 'crop')
+  assert.equal(downloads.length, 5)
 })

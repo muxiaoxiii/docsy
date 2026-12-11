@@ -119,10 +119,10 @@ async function refreshBridgeStatus(force = false) {
     const res = await chrome.runtime.sendMessage({ type: 'DOCSY_HEALTH_CHECK', force })
     if (res?.online) {
       badge.className = 'bridge-badge online'
-      label.textContent = `Docsy 已连接 (:${res.port})`
+      label.textContent = 'Docsy 已连接'
     } else {
       badge.className = 'bridge-badge offline'
-      label.textContent = 'Docsy 未启动（将下载 PDF）'
+      label.textContent = 'Docsy 未连接'
     }
   } catch {
     badge.className = 'bridge-badge offline'
@@ -183,11 +183,11 @@ async function runSingleCapture(delivery) {
     const ppi = res.dualPpiStats
       ? ` · 正文原图保护 ${res.dualPpiStats.mainProtectedCount} 张，外围降采 ${res.dualPpiStats.lowPpiConvertedCount} 张`
       : ''
-    const clip = res.layoutMeta?.clippedWarning ? '（页面超长已自适应缩放至 196 英寸上限）' : ''
+    const clip = res.layoutMeta?.clippedWarning ? ' · 超过单页尺寸上限，请核对完整性或改用标准分页' : ''
     if (res.deliveredVia === 'docsy') {
       setStatus('statusBanner', `已发送到 Docsy (${kb} KB)${ppi}${clip}`, 'info')
     } else if (res.deliveredVia === 'download-fallback') {
-      setStatus('statusBanner', `Docsy 未运行，已自动保存本地文件：${res.filename} (${kb} KB)${ppi}`, 'warn')
+      setStatus('statusBanner', `Docsy 未连接，已保存本地文件：${res.filename} (${kb} KB)${ppi}${clip}`, 'warn')
     } else {
       setStatus('statusBanner', `已保存本地文件：${res.filename} (${kb} KB)${ppi}${clip}`, 'info')
     }
@@ -262,6 +262,10 @@ async function runBatchCapture(delivery) {
       options,
       delivery,
     })
+    if (!res?.ok) {
+      setStatus('batchStatusBanner', res?.error || '批量采集失败', 'error')
+      return
+    }
     const results = res?.results || []
     const okCount = results.filter((r) => r.ok).length
     const failCount = results.length - okCount
@@ -397,7 +401,7 @@ async function init() {
   } catch {
     applyOptionsToForm({})
   }
-  await Promise.all([refreshBridgeStatus(false), refreshActiveTabState()])
+  await refreshActiveTabState()
 }
 
 void init()

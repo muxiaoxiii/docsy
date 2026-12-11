@@ -6,6 +6,7 @@
   const ANNOTATOR_STYLE_ID = '__docsy_annotator_preview_css__'
   const CAPTURE_STYLE_ID = '__docsy_capture_style__'
   const WATERMARK_ID = '__docsy_watermark_overlay__'
+  const CAPTURE_ROOT_ATTR = 'data-docsy-print-root'
 
   const DUAL_PPI_PRESETS = {
     off: { id: 'off', targetPpi: 0, maxDim: 0, quality: 1, minNaturalPx: 0, placeholder: false },
@@ -426,7 +427,7 @@
           <button class="docsy-btn" id="docsy-undo-btn">撤销</button>
           <button class="docsy-btn" id="docsy-reset-btn">清空</button>
           <span class="docsy-stats" id="docsy-zone-stats"></span>
-          <button class="docsy-btn docsy-primary" id="docsy-go-btn">完成并采集 PDF</button>
+          <button class="docsy-btn docsy-primary" id="docsy-go-btn">完成并保存 PDF</button>
           <button class="docsy-btn" id="docsy-close-btn">退出 (Esc)</button>
         </div>
       `
@@ -473,10 +474,10 @@
 
   // ── Pre-Capture Helpers ──
 
-  async function promoteAndLoadLazyImages(enableScrollSweep) {
+  async function promoteAndLoadLazyImages() {
     const imgs = Array.from(document.querySelectorAll('img'))
     for (const img of imgs) {
-      if (isExtensionUiElement(img)) continue
+      if (isExtensionUiElement(img) || !isVisibleElement(img)) continue
       const lazySrc =
         img.getAttribute('data-src') ||
         img.getAttribute('data-original') ||
@@ -484,7 +485,10 @@
         img.getAttribute('data-actualsrc') ||
         img.getAttribute('data-url') ||
         img.getAttribute('data-echo')
-      if (lazySrc && !/^data:/i.test(lazySrc) && img.getAttribute('src') !== lazySrc) {
+      const missingSource =
+        (!img.currentSrc && !img.getAttribute('src') && !img.getAttribute('srcset')) ||
+        (img.complete && img.naturalWidth <= 1 && img.naturalHeight <= 1)
+      if (missingSource && lazySrc && !/^data:/i.test(lazySrc) && img.getAttribute('src') !== lazySrc) {
         const prevSrc = img.getAttribute('src')
         const prevLoading = img.getAttribute('loading')
         pushRestorer(() => {
@@ -500,8 +504,6 @@
         pushRestorer(() => img.setAttribute('loading', 'lazy'))
       }
     }
-
-    if (!enableScrollSweep) return
 
     const origX = window.scrollX
     const origY = window.scrollY
@@ -521,12 +523,12 @@
         count++
         await new Promise((r) => setTimeout(r, 40))
       }
-      window.scrollTo(0, origY)
+      window.scrollTo(origX, origY)
       await new Promise((r) => setTimeout(r, 60))
     }
 
     const pending = Array.from(document.querySelectorAll('img')).filter(
-      (img) => !isExtensionUiElement(img) && img.getAttribute('src') && !img.complete,
+      (img) => !isExtensionUiElement(img) && img.getAttribute('src') && !img.complete && isVisibleElement(img),
     )
     if (pending.length) {
       await Promise.race([
@@ -698,9 +700,10 @@
     }
   }
 
-  function swapImageDataUrl(img, dataUrl, renderedW, renderedH) {
+  function swapImageDataUrl(img, dataUrl) {
     const prevSrc = img.getAttribute('src')
     const prevSrcset = img.getAttribute('srcset')
+    const { width, height } = window.getComputedStyle(img)
     const pictureSources = []
     if (img.parentElement?.tagName === 'PICTURE') {
       img.parentElement.querySelectorAll('source').forEach((s) => {
@@ -708,7 +711,7 @@
         s.setAttribute('srcset', dataUrl)
       })
     }
-    saveInlineStyles(img, ['width', 'height', 'object-fit'])
+    saveInlineStyles(img, ['width', 'height'])
     pushRestorer(() => {
       if (prevSrc === null) img.removeAttribute('src')
       else img.setAttribute('src', prevSrc)
@@ -719,10 +722,9 @@
         else s.setAttribute('srcset', val)
       }
     })
-    if (renderedW > 0 && renderedH > 0) {
-      img.style.setProperty('width', `${Math.round(renderedW)}px`, 'important')
-      img.style.setProperty('height', `${Math.round(renderedH)}px`, 'important')
-      img.style.setProperty('object-fit', 'cover', 'important')
+    if (width.endsWith('px') && height.endsWith('px')) {
+      img.style.setProperty('width', width, 'important')
+      img.style.setProperty('height', height, 'important')
     }
     img.removeAttribute('srcset')
     img.setAttribute('src', dataUrl)
@@ -736,7 +738,7 @@
     const manualMainRoots = getManualZoneRoots('main')
     const allMain = [...manualMainRoots, ...mainRoots]
     const imgs = Array.from(document.querySelectorAll('img')).filter((img) => {
-      if (isExtensionUiElement(img) || !isVisibleElement(img)) return false
+      if (isExtensionUiElement(img) || !img.complete || img.naturalWidth <= 0 || !isVisibleElement(img)) return false
       const src = img.currentSrc || img.getAttribute('src') || ''
       return Boolean(src) && !/^data:image\/svg\+xml/i.test(src)
     })
@@ -785,7 +787,7 @@
         continue
       }
 
-      tasks.push({ img, rect, plan, url: img.currentSrc || img.getAttribute('src') })
+      tasks.push({ img, plan, url: img.currentSrc || img.getAttribute('src') })
     }
 
     const deadline = Date.now() + 5500
@@ -822,7 +824,17 @@
           }
         }
         if (dataUrl) {
-          swapImageDataUrl(task.img, dataUrl, task.rect.width, task.rect.height)
+          const replacement = new Image()
+          replacement.src = dataUrl
+          try {
+            await replacement.decode()
+          } catch {
+            dataUrl = null
+          }
+        }
+        if (dataUrl) {
+          swapImageDataUrl(task.img, dataUrl)
+          await task.img.decode().catch(() => {})
           lowPpiConvertedCount++
         } else {
           skippedCount++
@@ -834,7 +846,7 @@
     return { mainProtectedCount, lowPpiConvertedCount, skippedCount }
   }
 
-  function injectCaptureCssAndWatermark(options, isSingleMode) {
+  function injectCaptureCssAndWatermark(options, mainRoots) {
     document.getElementById(CAPTURE_STYLE_ID)?.remove()
     const style = document.createElement('style')
     style.id = CAPTURE_STYLE_ID
@@ -849,11 +861,13 @@
       `#${ANNOTATOR_HOST_ID} { display: none !important; }`,
     ]
 
-    if (isSingleMode) {
-      cssParts.push(`@page { margin: 0 !important; } html, body { overflow: visible !important; }`)
+    if (options.mode !== 'paginated') {
+      if (!options.headerFooter) cssParts.push(`@page { margin: 0 !important; }`)
+      cssParts.push(`html, body { overflow: visible !important; }`)
+      cssParts.push(`*, *::before, *::after { break-before: auto !important; break-after: auto !important; }`)
     }
 
-    if (options.antiSplit) {
+    if (options.antiSplit && options.mode === 'paginated') {
       cssParts.push(`
         img, svg, figure, pre, blockquote, table, .code-block, .highlight {
           break-inside: avoid !important;
@@ -868,6 +882,27 @@
 
     if (options.customCss && String(options.customCss).trim()) {
       cssParts.push(String(options.customCss))
+    }
+
+    if ((options.mainOnly || options.cleanPage) && mainRoots.length > 0) {
+      for (const root of mainRoots) {
+        const previous = root.getAttribute(CAPTURE_ROOT_ATTR)
+        root.setAttribute(CAPTURE_ROOT_ATTR, '')
+        pushRestorer(() => {
+          if (previous === null) root.removeAttribute(CAPTURE_ROOT_ATTR)
+          else root.setAttribute(CAPTURE_ROOT_ATTR, previous)
+        })
+      }
+      const outside = `:is(html, body, body *):not([${CAPTURE_ROOT_ATTR}], [${CAPTURE_ROOT_ATTR}] *, #${WATERMARK_ID})`
+      cssParts.push(`${outside}, ${outside}::before, ${outside}::after { background-image: none !important; }`)
+      if (options.mainOnly) {
+        cssParts.push(`${outside}::before, ${outside}::after { display: none !important; }`)
+      }
+      for (const element of document.querySelectorAll(outside)) {
+        if (element.style?.getPropertyPriority('background-image') !== 'important') continue
+        saveInlineStyles(element, ['background-image'])
+        element.style.setProperty('background-image', 'none', 'important')
+      }
     }
 
     style.textContent = cssParts.join('\n')
@@ -942,7 +977,7 @@
     captureSession.active = true
 
     try {
-      await promoteAndLoadLazyImages(options.loadLazyImages !== false)
+      if (options.loadLazyImages !== false) await promoteAndLoadLazyImages()
       const detected = detectMainContent()
       applyMainIsolationAndClean(detected.roots, options)
 
@@ -950,11 +985,20 @@
         applyRemoveFixedOverlays(detected.roots)
       }
 
+      injectCaptureCssAndWatermark(options, detected.roots)
       const dualPpiStats = await processDualPpiImages(options.dualPpiPreset || 'balanced', detected.roots)
 
-      injectCaptureCssAndWatermark(options, options.mode !== 'paginated')
-
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      if (document.visibilityState === 'visible') {
+        await new Promise((resolve) => {
+          const timeout = setTimeout(resolve, 150)
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              clearTimeout(timeout)
+              resolve()
+            })
+          })
+        })
+      }
 
       const bounds = measureContentBounds(detected.roots, Boolean(options.mainOnly))
       const headings = extractHeadings(detected.roots)

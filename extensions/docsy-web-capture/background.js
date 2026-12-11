@@ -258,7 +258,7 @@ async function sendToDocsyBridge(port, pdfBytes, meta, docsyAction = 'long-slice
     url: meta.url || '',
     capturedAt: meta.capturedAt || new Date().toISOString(),
     filename,
-    action: docsyAction === 'merge' ? 'merge' : 'long-slice',
+    action: ['crop', 'merge'].includes(docsyAction) ? docsyAction : 'long-slice',
     headingsCount: Array.isArray(meta.headings) ? meta.headings.length : 0,
   }
   const resp = await fetch(`http://127.0.0.1:${port}/api/capture`, {
@@ -283,7 +283,7 @@ async function sendToDocsyBridge(port, pdfBytes, meta, docsyAction = 'long-slice
   return { ...parsed, filename }
 }
 
-async function captureTab(tabId, rawOptions = {}, delivery = 'docsy') {
+async function captureTab(tabId, rawOptions = {}, delivery = 'download') {
   const options = { ...DEFAULT_CAPTURE_OPTIONS, ...rawOptions }
   const tab = await chrome.tabs.get(tabId)
   if (!tab || isRestrictedUrl(tab.url)) {
@@ -292,17 +292,26 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'docsy') {
 
   await ensureCaptureEngineInjected(tabId)
 
-  const prep = await chrome.tabs.sendMessage(tabId, {
-    type: 'DOCSY_PREPARE_CAPTURE',
-    options,
-  })
-  if (!prep?.ok) {
-    throw new Error(prep?.error || '页面预处理失败')
-  }
-
   const target = { tabId }
   let attached = false
+  let preparationStarted = false
   try {
+    await attachDebugger(target)
+    attached = true
+
+    await sendDebuggerCommand(target, 'Emulation.setEmulatedMedia', {
+      media: options.preserveScreenStyle !== false ? 'screen' : 'print',
+    })
+
+    preparationStarted = true
+    const prep = await chrome.tabs.sendMessage(tabId, {
+      type: 'DOCSY_PREPARE_CAPTURE',
+      options,
+    })
+    if (!prep?.ok) {
+      throw new Error(prep?.error || '页面预处理失败')
+    }
+
     const nowText = new Date().toLocaleDateString('zh-CN')
     const { printParams, meta: layoutMeta } = computePrintToPdfParams({
       ...options,
@@ -311,13 +320,6 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'docsy') {
       title: prep.title || tab.title || '',
       url: prep.url || tab.url || '',
       dateText: nowText,
-    })
-
-    await attachDebugger(target)
-    attached = true
-
-    await sendDebuggerCommand(target, 'Emulation.setEmulatedMedia', {
-      media: options.preserveScreenStyle !== false ? 'screen' : 'print',
     })
 
     let pdfResult
@@ -387,6 +389,9 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'docsy') {
       layoutMeta,
     }
   } finally {
+    if (preparationStarted) {
+      await chrome.tabs.sendMessage(tabId, { type: 'DOCSY_RESTORE_CAPTURE' }).catch(() => {})
+    }
     if (attached) {
       try {
         await sendDebuggerCommand(target, 'Emulation.setEmulatedMedia', { media: '' })
@@ -395,7 +400,6 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'docsy') {
       }
       await detachDebugger(target)
     }
-    await chrome.tabs.sendMessage(tabId, { type: 'DOCSY_RESTORE_CAPTURE' }).catch(() => {})
   }
 }
 
@@ -413,7 +417,10 @@ async function toggleAnnotatorOnTab(tabId, force = null) {
   return chrome.tabs.sendMessage(tabId, { type: 'DOCSY_TOGGLE_ANNOTATOR', force })
 }
 
-async function handleBatchCapture(tabIds, options, delivery = 'docsy') {
+async function handleBatchCapture(tabIds, options, delivery = 'download') {
+  if (delivery === 'docsy' && options.docsyAction === 'crop' && tabIds.length > 1) {
+    throw new Error('精确裁剪一次接收一份 PDF。请只选一个标签页，或将交接方式改为长页切片或合并。')
+  }
   const results = []
   for (let i = 0; i < tabIds.length; i++) {
     const tabId = tabIds[i]
@@ -443,7 +450,7 @@ function setupContextMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'docsy-capture-page',
-      title: '使用 Docsy 采集当前网页（矢量长图）',
+      title: '采集当前网页并保存 PDF',
       contexts: ['page', 'selection', 'image'],
     })
     chrome.contextMenus.create({
@@ -465,7 +472,7 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
       await toggleAnnotatorOnTab(tab.id)
     } else if (info.menuItemId === 'docsy-capture-page') {
       const opts = await loadSavedOptions()
-      await captureTab(tab.id, opts, 'docsy')
+      await captureTab(tab.id, opts)
     }
   } catch (err) {
     console.warn('[Docsy Capture] context menu action failed:', err)
@@ -480,7 +487,7 @@ chrome.commands?.onCommand.addListener(async (command) => {
       await toggleAnnotatorOnTab(tab.id)
     } else if (command === 'capture-to-docsy') {
       const opts = await loadSavedOptions()
-      await captureTab(tab.id, opts, 'docsy')
+      await captureTab(tab.id, opts)
     }
   } catch (err) {
     console.warn('[Docsy Capture] command failed:', err)
@@ -540,7 +547,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     ;(async () => {
       const tabId = msg.tabId || (await getActiveTab())?.id
       if (!tabId) throw new Error('未找到活动标签页')
-      return captureTab(tabId, msg.options || {}, msg.delivery || 'docsy')
+      return captureTab(tabId, msg.options || {}, msg.delivery)
     })()
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }))
@@ -551,14 +558,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tabId = sender?.tab?.id
     if (!tabId) return false
     loadSavedOptions()
-      .then((opts) => captureTab(tabId, opts, 'docsy'))
+      .then((opts) => captureTab(tabId, opts))
       .catch((err) => console.warn('[Docsy Capture] annotator trigger failed:', err))
     sendResponse({ ok: true })
     return false
   }
 
   if (msg.type === 'DOCSY_BATCH_CAPTURE') {
-    handleBatchCapture(msg.tabIds || [], msg.options || {}, msg.delivery || 'docsy')
+    handleBatchCapture(msg.tabIds || [], msg.options || {}, msg.delivery)
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }))
     return true

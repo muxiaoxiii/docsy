@@ -393,8 +393,8 @@ onMounted(() => {
   listen('docsy:web-capture-received', (event) => {
     const payload = event?.payload
     if (!payload?.path) return
-    const target = payload.action === 'merge' ? 'pdf-merge' : 'long-slice'
-    const tab = target === 'pdf-merge' ? 'merge' : 'long-slice'
+    const tab = ['crop', 'merge'].includes(payload.action) ? payload.action : 'long-slice'
+    const target = tab === 'long-slice' ? tab : `pdf-${tab}`
     workspaceStore.sendFiles([payload.path], target, '浏览器网页采集', { [payload.path]: payload })
     void router.push({ name: 'pdf-tools', params: { tab } })
     ElNotification({

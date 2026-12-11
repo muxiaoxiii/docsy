@@ -12,8 +12,8 @@ use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::OrganizeError;
 
-/// Form XObjects nested deeper than this are a broken file, not a reason to hang.
-const MAX_FORM_DEPTH: u8 = 8;
+/// Bound the traversal while allowing the nesting produced by repeated PDF imports.
+pub(super) const MAX_FORM_DEPTH: u8 = 48;
 /// Count every resource object and direct child; a graph beyond this is left unpruned.
 const MAX_GLYPH_RESOURCE_WORK: usize = 10_000;
 
@@ -128,6 +128,41 @@ impl Pruner<'_> {
             let Some(r) = referenced.pop() else { break };
             let object = self.doc.get(r);
             self.protect_glyph_tree(&object, &mut referenced);
+        }
+    }
+
+    fn protect_annotation_appearances(&mut self, annots: &Object, resources: &Dict, owner: Owner) {
+        let annots = self.doc.resolve(annots);
+        for annot in annots.as_array().into_iter().flatten() {
+            let annot = self.doc.resolve(annot);
+            if let Some(appearance) = annot.as_dict().and_then(|dict| dict.get(b"AP")) {
+                self.protect_glyph_object(appearance);
+                if let Some(appearances) = self.doc.resolve(appearance).as_dict() {
+                    for (_, entry) in appearances.iter() {
+                        let entry = self.doc.resolve(entry);
+                        match entry.as_ref() {
+                            Object::Stream(stream) => self.read_unscoped_appearance(stream, resources, owner),
+                            Object::Dict(states) => {
+                                for (_, state) in states.iter() {
+                                    if let Object::Stream(stream) = self.doc.resolve(state).as_ref() {
+                                        self.read_unscoped_appearance(stream, resources, owner);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn read_unscoped_appearance(&mut self, stream: &pdfcraft_cos::Stream, resources: &Dict, owner: Owner) {
+        if !stream.dict.contains(b"Resources") {
+            match DecodeBudget::page().decode_with_damage(self.doc, stream, pdfcraft_cos::MAX_PAGE_DECODED) {
+                Ok((data, false)) => self.content(&data, resources, owner, 0),
+                _ => self.unread(resources, owner, 0),
+            }
         }
     }
 
@@ -272,7 +307,7 @@ impl Pruner<'_> {
         }
         #[cfg(test)]
         crate::work(1);
-        match DecodeBudget::new(usize::MAX, 0).decode_with_damage(self.doc, s, usize::MAX) {
+        match DecodeBudget::page().decode_with_damage(self.doc, s, pdfcraft_cos::MAX_PAGE_DECODED) {
             Ok((data, false)) => self.content(&data, &inner, inner_owner, depth + 1),
             Ok((_, true)) | Err(_) => self.unread(&inner, inner_owner, depth + 1),
         }
@@ -358,7 +393,7 @@ fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<
 }
 
 /// Drop the page-resource entries the document's pages never draw. Returns how many were removed.
-pub(crate) fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError> {
+pub fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError> {
     let pages = crate::walk(doc)?;
     let mut pruner = Pruner {
         doc,
@@ -377,7 +412,7 @@ pub(crate) fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, Organiz
         let Some((res_dict, owner)) = resolve_resources(pruner.doc, res, *page) else { continue };
         let Some(pd) = pruner.doc.get(*page).as_dict().cloned() else { continue };
         if let Some(annots) = pd.get(b"Annots") {
-            pruner.protect_glyph_object(annots);
+            pruner.protect_annotation_appearances(annots, &res_dict, owner);
         }
         match pd.get(b"Contents").cloned() {
             None => pruner.content(&[], &res_dict, owner, 0),

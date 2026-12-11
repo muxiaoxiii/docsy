@@ -159,13 +159,14 @@ export function computeLowPpiTarget(renderedWidth, renderedHeight, naturalWidth,
   }
 }
 
-function buildPrintHeaderFooterTemplate({ textLeft = '', textRight = '', fallbackCenter = '' }) {
+function buildPrintHeaderFooterTemplate({ textLeft = '', textRight = '', pageNumbers = false }) {
   const left = escapeHtml(textLeft)
-  const right = escapeHtml(textRight)
-  const center = escapeHtml(fallbackCenter)
+  const right = pageNumbers
+    ? '第 <span class="pageNumber"></span> 页 / 共 <span class="totalPages"></span> 页'
+    : escapeHtml(textRight)
   return `<div style="width:100%;font-size:8px;line-height:1.2;color:#57606a;padding:0 10mm;box-sizing:border-box;display:flex;justify-content:space-between;align-items:center;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;">
     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48%;">${left}</span>
-    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48%;text-align:right;">${right || center}</span>
+    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:48%;text-align:right;">${right}</span>
   </div>`
 }
 
@@ -185,10 +186,8 @@ export function computePrintToPdfParams(options = {}) {
   })
   const footerTemplate = buildPrintHeaderFooterTemplate({
     textLeft: options.footerLeft || options.url || '',
-    textRight:
-      options.mode === 'single'
-        ? 'Docsy 网页矢量采集'
-        : '第 <span class="pageNumber"></span> 页 / 共 <span class="totalPages"></span> 页',
+    textRight: 'Docsy 网页矢量采集',
+    pageNumbers: mode === 'paginated',
   })
 
   if (mode === 'single') {
@@ -268,8 +267,8 @@ export function computePrintToPdfParams(options = {}) {
       footerTemplate,
       printBackground,
       scale: requestedScale,
-      paperWidth,
-      paperHeight,
+      paperWidth: basePaper.width,
+      paperHeight: basePaper.height,
       marginTop,
       marginBottom,
       marginLeft,
