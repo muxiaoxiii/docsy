@@ -66,11 +66,33 @@ jobs:
           done
           npm ci
 
-      - name: Install external tools on macOS
-        if: runner.os == 'macOS'
+      - name: Install external tools on Apple Silicon
+        if: matrix.platform == 'macos-aarch64'
         env:
           HOMEBREW_NO_REQUIRE_TAP_TRUST: 1
         run: brew install qpdf poppler ffmpeg
+
+      - name: Install prebuilt external tools on Intel macOS
+        if: matrix.platform == 'macos-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          micromamba="$RUNNER_TEMP/micromamba"
+          tools="$RUNNER_TEMP/docsy-pdf-tools"
+          curl --fail --silent --show-error --location --retry 3 --max-time 90 \
+            --output "$micromamba" \
+            https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
+          printf '%s  %s\n' 8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172 "$micromamba" | shasum -a 256 -c -
+          chmod +x "$micromamba"
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/micromamba-root"
+          "$micromamba" --no-rc create --yes --platform osx-64 --override-channels \
+            --channel conda-forge --prefix "$tools" qpdf=12.4.3 poppler=26.12.0 ffmpeg=9.1.0
+          "$tools/bin/qpdf" --version
+          "$tools/bin/pdftotext" -v
+          "$tools/bin/pdftoppm" -v
+          "$tools/bin/ffmpeg" -version
+          "$tools/bin/ffprobe" -version
+          printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
 
       - name: Install external tools on Windows
         if: runner.os == 'Windows'
