@@ -91,19 +91,19 @@
 </template>
 
 <script setup>
-import { getCurrentInstance, ref } from 'vue'
-import { getActivePinia } from 'pinia'
+import { computed, getCurrentInstance, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openExternalUrl, userFacingError } from '../../../core/tauriBridge.js'
 import { DOCSY_SITE_URL } from '../../../core/siteConfig.js'
 import { useUpdaterStore } from '../../../stores/updater.js'
 import thirdPartyNoticesRaw from '../../../../THIRD-PARTY-NOTICES.md?raw'
 
 const version = import.meta.env.PACKAGE_VERSION || '开发版'
 const thirdPartyNotices = thirdPartyNoticesRaw
-const checkingUpdate = ref(false)
-const updateInfo = ref(null)
+const updater = useUpdaterStore()
+const checkingUpdate = computed(() => updater.checking || updater.installing || updater.saving)
+const updateInfo = computed(() => updater.status)
 const noticesVisible = ref(false)
 const router = getCurrentInstance() ? useRouter() : null
 
@@ -135,25 +135,12 @@ function formatPublishedDate(value) {
 
 async function checkUpdate() {
   if (checkingUpdate.value) return
-  checkingUpdate.value = true
-  try {
-    const res = await tauriCallSafe('check_app_update')
-    if (!res.ok) {
-      ElMessage.error(userFacingError(res.error, '检查更新失败，请稍后重试或直接访问官网'))
-      return
-    }
-    updateInfo.value = res.data
-    if (getActivePinia()) {
-      useUpdaterStore().applyExternalStatus(res.data)
-    }
-    if (res.data?.hasUpdate) {
-      ElMessage.success(`发现新版本 v${res.data.latestVersion}`)
-    } else {
-      ElMessage.success(`当前已是最新版本 (v${version})`)
-    }
-  } finally {
-    checkingUpdate.value = false
+  const res = await updater.checkForUpdate()
+  if (!res.ok) {
+    ElMessage.error(userFacingError(res.error, '检查更新失败，请稍后重试或直接访问官网'))
+    return
   }
+  ElMessage.success(res.data.hasUpdate ? `发现新版本 v${res.data.latestVersion}` : `当前已是最新版本 (v${version})`)
 }
 
 defineExpose({

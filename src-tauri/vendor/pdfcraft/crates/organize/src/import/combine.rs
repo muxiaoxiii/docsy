@@ -36,7 +36,7 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects)?;
     // The pages share their source's resource dictionary, so the part would otherwise carry every
     // XObject the source lists — images and all (#204). Keep only what these pages draw.
-    crate::prune::prune_unused_xobjects(&mut out)?;
+    crate::prune::prune_extracted_resources(&mut out)?;
     Ok(out)
 }
 

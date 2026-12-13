@@ -2,7 +2,11 @@
   <div
     ref="workbenchRef"
     class="hf-workbench"
-    :class="{ 'is-evidence-dragging': evidenceDragging, 'is-list-reordering': listReordering }"
+    :class="{
+      'has-document': showPreviewPanel,
+      'is-evidence-dragging': evidenceDragging,
+      'is-list-reordering': listReordering,
+    }"
   >
     <div v-if="evidenceDragging" class="evidence-drop-overlay">
       <div class="evidence-drop-message">
@@ -13,7 +17,7 @@
       <div class="section-head">
         <div>
           <h3>{{ workflowTitle }}</h3>
-          <p class="hint">{{ workflowHint }}</p>
+          <p v-if="!showPreviewPanel" class="hint">{{ workflowHint }}</p>
         </div>
         <div class="section-actions">
           <ClearFileListButton
@@ -81,6 +85,17 @@
         </div>
       </section>
 
+      <nav v-if="showProcessingControls" class="evidence-steps" aria-label="证据处理步骤">
+        <button
+          v-for="(label, i) in ['文件顺序', '页面与页码', '输出设置']"
+          :key="label"
+          type="button"
+          :aria-pressed="stage === i"
+          @click="stage = i"
+        >
+          <span>{{ i + 1 }}</span>{{ label }}
+        </button>
+      </nav>
       <div v-if="showSessionSummary" class="session-summary">
         <div class="summary-item">
           <span>证据文件</span>
@@ -142,7 +157,7 @@
         </div>
       </div>
 
-      <div v-if="showExistingHeaderFooterControls" class="rule-block existing-hf-block">
+      <div v-show="stage === 1" v-if="showExistingHeaderFooterControls" class="rule-block existing-hf-block">
         <div class="block-title-row">
           <div class="block-title">原页眉页脚</div>
           <div class="block-actions">
@@ -251,7 +266,7 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls" class="rule-block">
+      <div v-if="showProcessingControls" v-show="stage === 1" class="rule-block">
         <div class="block-title">页面处理</div>
         <div class="rule-grid compact-options">
           <div class="rule-item">
@@ -306,7 +321,7 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls" class="rule-block">
+      <div v-if="showProcessingControls" v-show="stage === 1" ref="insertRulesRef" class="rule-block">
         <div class="block-title-row">
           <div class="block-title">插入新页眉、页脚、页码</div>
           <el-switch v-model="insertHeaderFooterEnabled" active-text="启用" inactive-text="关闭" />
@@ -420,8 +435,9 @@
         </el-alert>
       </div>
 
-      <div v-if="showProcessingControls" class="rule-block">
+      <div v-show="stage === 2" v-if="showProcessingControls" class="rule-block">
         <div class="block-title">输出</div>
+        <p v-if="outputMode !== 'files_only'" class="hint">合并时会压平签章外观，合并件不保留原签名的验证功能。请保留原件。</p>
         <div class="rule-grid compact-options">
           <div class="rule-item">
             <label>输出模式</label>
@@ -460,7 +476,7 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
+      <div v-show="stage === 2" v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
         <div class="block-title">PDF 书签</div>
         <div class="rule-grid bookmark-rule-grid">
           <div class="rule-item rule-item--control-only">
@@ -479,7 +495,7 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
+      <div v-show="stage === 2" v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
         <div class="preset-bar">
           <div class="preset-label">
             <strong>处理预设</strong>
@@ -517,7 +533,7 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls" class="toolbar">
+      <div v-show="stage === 2" v-if="showProcessingControls" class="toolbar">
         <el-button :disabled="evidenceListBusy || !overlayFiles.length" @click="selectOverlayOutputDir"
           >更改输出文件夹</el-button
         >
@@ -565,8 +581,10 @@
         :title="`页眉有 ${filenameExtractionErrors.length} 项待修正，请打开逐文件编辑或原规则查看`"
         :description="filenameExtractionErrors.slice(0, 3).join('；')"
       />
-      <div v-if="showProcessingControls && overlayOutputDir" class="path-text">{{ overlayOutputDir }}</div>
-      <div v-if="showProcessingControls && overlayFiles.length" class="output-plan">
+      <div v-show="stage === 2" v-if="showProcessingControls && overlayOutputDir" class="path-text">
+        {{ overlayOutputDir }}
+      </div>
+      <div v-show="stage === 2" v-if="showProcessingControls && overlayFiles.length" class="output-plan">
         <span>单文件输出：{{ plannedOutputDir }}</span>
         <span v-if="outputMode !== 'files_only'">合并输出：{{ plannedMergeOutputPath }}</span>
         <span v-if="outputMode === 'merge_only'">合并完成后会清理中间单文件副本</span>
@@ -685,14 +703,7 @@
                 </el-button>
               </div>
             </div>
-            <div class="existing-summary-grid split-summary-grid">
-              <div class="summary-pill">
-                <span>文档页数</span><strong>{{ mergedImportPlan.totalPages }}</strong>
-              </div>
-              <div class="summary-pill">
-                <span>证据页段</span
-                ><strong>{{ mergedImportPlan.pagesAnalyzed ? mergedImportPlan.items.length : '—' }}</strong>
-              </div>
+            <div v-if="mergedImportPlan.pagesAnalyzed" class="existing-summary-grid split-summary-grid">
               <button
                 type="button"
                 class="summary-pill is-actionable"
@@ -809,6 +820,7 @@
                 </div>
               </div>
               <el-table
+                class="range-table"
                 :data="mergedImportPlan.items"
                 :row-key="splitRangeRowKey"
                 size="small"
@@ -833,7 +845,7 @@
                     </button>
                   </template>
                 </el-table-column>
-                <el-table-column label="文件名" prop="name" sortable="custom" min-width="140">
+                <el-table-column label="文件名" prop="name" sortable="custom" min-width="110">
                   <template #default="{ row, $index }">
                     <div class="merged-name-cell" @click.stop="selectMergedImportRange(row, null)">
                       <el-input
@@ -846,12 +858,13 @@
                         >{{
                           row.pageStart == null || row.pageEnd == null ? '待设置页码' : mergedImportSourceText(row)
                         }}
-                        · {{ splitOutputNamePreview(row, $index) }}.pdf</span
+                        · {{ mergedImportRangePageCount(row) || '—' }} 页 ·
+                        {{ splitOutputNamePreview(row, $index) }}.pdf</span
                       >
                     </div>
                   </template>
                 </el-table-column>
-                <el-table-column label="PDF 起止页" prop="pageStart" sortable="custom" width="182">
+                <el-table-column label="PDF 起止页" prop="pageStart" sortable="custom" width="176">
                   <template #default="{ row, $index }">
                     <div class="merged-page-range" @click.stop>
                       <SplitRangeBoundaryInput
@@ -870,18 +883,18 @@
                         @commit="(value) => onMergedRangeEndChanged(row, value)"
                       />
                     </div>
+                    <div class="range-jumps">
+                      <button type="button" @click.stop="selectMergedImportRange(row, 'start')">看首页</button>
+                      <button type="button" @click.stop="selectMergedImportRange(row, 'end')">看末页</button>
+                    </div>
                   </template>
                 </el-table-column>
-                <el-table-column label="页数" prop="pageCount" sortable="custom" width="68">
+                <el-table-column v-if="widePanel" label="页数" prop="pageCount" sortable="custom" width="68">
                   <template #default="{ row }">{{ mergedImportRangePageCount(row) || '-' }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="154" fixed="right" align="center">
+                <el-table-column label="操作" width="68" fixed="right" align="center">
                   <template #default="{ row, $index }">
                     <div class="merged-range-actions" @click.stop>
-                      <el-button-group>
-                        <el-button size="small" @click="selectMergedImportRange(row, 'start')">首页</el-button>
-                        <el-button size="small" @click="selectMergedImportRange(row, 'end')">末页</el-button>
-                      </el-button-group>
                       <el-dropdown
                         trigger="click"
                         @command="(command) => handleMergedRangeCommand(command, row, $index)"
@@ -1049,7 +1062,14 @@
         </template>
       </el-alert>
 
+      <div v-if="showProcessingControls && stage === 0" class="queue-intro">
+        <span>选择文件预览，拖动序号调整顺序</span>
+        <el-button size="small" text :aria-pressed="showDetails" @click="showDetails = !showDetails">
+          {{ showDetails ? '精简列表' : '查看全部列' }}
+        </el-button>
+      </div>
       <el-table
+        v-show="!showProcessingControls || stage === 0"
         v-if="overlayFiles.length && !(workflowMode === 'split' && mergedImportPlans.length)"
         :data="overlayRows"
         :row-key="(row) => row.path"
@@ -1057,7 +1077,6 @@
         border
         ref="overlayTableRef"
         class="overlay-table"
-        highlight-current-row
         :row-class-name="overlayReorderRowClass"
         @row-click="handlePreviewRowClick"
         @sort-change="sortOverlayFiles"
@@ -1179,17 +1198,27 @@
           label="文件"
           prop="name"
           sortable="custom"
-          min-width="180"
+          min-width="120"
           show-overflow-tooltip
           :tooltip-props="{ placement: 'right' }"
         >
           <template #default="{ row, $index }">
-            <button class="file-link" type="button" :data-reorder-index="$index" @click.stop="openEvidenceFile(row)">
+            <button
+              class="file-link"
+              type="button"
+              :data-reorder-index="$index"
+              :title="row.path"
+              @click.stop="handlePreviewRowClick(row)"
+            >
               {{ row.name }}
             </button>
+            <div v-if="!showDetails" class="file-facts">
+              {{ row.pages || '—' }} 页 · {{ filePageRangeText(row, $index) }}
+              <span v-if="workflowMode === 'split'"> · {{ sourceRangeText(row) }}</span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="页眉 / 页脚" min-width="260">
+        <el-table-column v-if="showDetails" label="页眉 / 页脚" min-width="260">
           <template #default="{ row, $index }">
             <el-input
               v-if="editingContentRowId && editingContentRowId.startsWith(`${row.path}|`)"
@@ -1225,7 +1254,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="页数" prop="pages" sortable="custom" width="70">
+        <el-table-column v-if="showDetails" label="页数" prop="pages" sortable="custom" width="70">
           <template #default="{ row }">{{ row.pages || '-' }}</template>
         </el-table-column>
         <el-table-column label="状态" prop="statusText" sortable="custom" width="100">
@@ -1240,13 +1269,13 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="页码（页序）" prop="pageRange" sortable="custom" min-width="155">
+        <el-table-column v-if="showDetails" label="页码（页序）" prop="pageRange" sortable="custom" min-width="155">
           <template #default="{ row, $index }"
             ><span :title="'输出页码范围（合并文件中的页面顺序）'">{{ filePageRangeText(row, $index) }}</span></template
           >
         </el-table-column>
         <el-table-column
-          v-if="workflowMode === 'split'"
+          v-if="showDetails && workflowMode === 'split'"
           label="来源页段"
           prop="sourceRange"
           sortable="custom"
@@ -1254,12 +1283,17 @@
         >
           <template #default="{ row }">{{ sourceRangeText(row) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="104" fixed="right">
-          <template #default="{ $index }">
+        <el-table-column label="操作" width="110" fixed="right">
+          <template #default="{ row, $index }">
+            <el-button link size="small" title="打开原文件" aria-label="打开原文件" @click.stop="openEvidenceFile(row)"
+              >↗</el-button
+            >
             <el-button
               link
               size="small"
               :disabled="evidenceListBusy || $index === 0"
+              title="上移"
+              aria-label="上移"
               @click.stop="moveOverlayFile($index, -1)"
             >
               <el-icon><Top /></el-icon>
@@ -1268,6 +1302,8 @@
               link
               size="small"
               :disabled="evidenceListBusy || $index === overlayRows.length - 1"
+              title="下移"
+              aria-label="下移"
               @click.stop="moveOverlayFile($index, 1)"
             >
               <el-icon><Bottom /></el-icon>
@@ -1277,6 +1313,8 @@
               type="danger"
               size="small"
               :disabled="evidenceListBusy"
+              title="移除"
+              aria-label="移除"
               @click.stop="removeOverlayFile($index)"
             >
               <el-icon><Delete /></el-icon>
@@ -1285,7 +1323,11 @@
         </el-table-column>
       </el-table>
 
-      <div v-else-if="workflowMode !== 'split' && !overlayFiles.length" class="evidence-empty-block">
+      <div v-if="showProcessingControls && stage < 2" class="stage-next">
+        <el-button v-if="stage" @click="stage = 0">返回文件顺序</el-button>
+        <el-button type="primary" @click="stage++">{{ stage ? '下一步 · 输出设置' : '下一步 · 页面与页码' }}</el-button>
+      </div>
+      <div v-if="workflowMode !== 'split' && !overlayFiles.length" class="evidence-empty-block">
         <WorkspaceEmptyState
           scene="evidence"
           title="导入待编排证据文件"
@@ -1427,7 +1469,20 @@
     <section v-if="showPreviewPanel" class="preview-panel" :style="previewPanelStyle">
       <div class="preview-head">
         <div>
-          <h3>位置预览</h3>
+          <div class="preview-heading">
+            <h3>{{ truePreview ? '真实预览' : mergedImportPlan ? '原件预览' : '位置预览' }}</h3>
+            <div class="zoom-actions">
+              <button type="button" :aria-pressed="fitPage" @click="fitPage = !fitPage">
+                {{ fitPage ? '适宽' : '整页' }}
+              </button>
+              <button type="button" aria-label="缩小" :disabled="zoom <= 75" @click="adjustZoom(-25)">−</button>
+              <button type="button" title="恢复适宽" @click="adjustZoom(0)">{{ fitPage ? '自动' : zoom + '%' }}</button>
+              <button type="button" aria-label="放大" :disabled="zoom >= 250" @click="adjustZoom(25)">+</button>
+            </div>
+          </div>
+          <div class="preview-filename" :title="activePreviewFilePath">
+            {{ fileName(activePreviewFilePath) }} · {{ previewPage }} / {{ previewMaxPage }}
+          </div>
           <p class="hint">
             {{
               listReordering
@@ -1478,7 +1533,7 @@
                   :aria-pressed="showNextPagePreview"
                   @click="showNextPagePreview = !showNextPagePreview"
                 >
-                  {{ showNextPagePreview ? '隐藏下一页预览' : '显示下一页预览' }}
+                  {{ showNextPagePreview ? '隐藏下一页' : '对照下一页' }}
                 </el-button>
               </div>
             </div>
@@ -1540,9 +1595,7 @@
               :disabled="!activePreviewFilePath"
               size="small"
             />
-            <el-button size="small" :disabled="!activePreviewFilePath" @click="refreshPreview"
-              >重新渲染当前页</el-button
-            >
+            <el-button size="small" :disabled="!activePreviewFilePath" @click="refreshPreview">刷新</el-button>
             <el-button
               size="small"
               :disabled="!activePreviewFilePath || (!showNextPagePreview && previewPage >= previewMaxPage)"
@@ -1564,66 +1617,78 @@
         </div>
       </div>
 
-      <div class="preview-pages" :class="{ 'has-next-preview': showNextPagePreview }">
-        <div class="primary-preview-page">
-          <div v-if="truePreview" class="true-preview-stage">
-            <div class="true-preview-page" :style="truePreviewFrameStyle">
-              <img :src="truePreview.imageDataUrl" alt="PDF 真实预览" />
+      <div
+        class="preview-viewport"
+        ref="previewViewport"
+        :style="{ '--page-ratio': (previewData?.heightPx || 842) / (previewData?.widthPx || 595) }"
+        :class="{ 'fit-page': fitPage }"
+      >
+        <div
+          class="preview-pages"
+          :style="{ width: fitPage ? '100%' : zoom + '%' }"
+          :class="{ 'has-next-preview': showNextPagePreview }"
+        >
+          <div class="primary-preview-page">
+            <div v-if="truePreview" class="true-preview-stage">
+              <div class="true-preview-page" :style="truePreviewFrameStyle">
+                <img :src="truePreview.imageDataUrl" alt="PDF 真实预览" />
+              </div>
             </div>
+            <PdfJsPreview
+              v-else
+              :file-path="activePreviewFilePath"
+              :scale="fitPage ? 1.6 : Math.max(1.6, zoom / 80)"
+              :page="previewPage"
+              :reload-key="previewReloadKey"
+              @loaded="handlePreviewLoaded"
+              @error="handlePreviewError"
+            >
+              <template #default>
+                <div
+                  v-for="marker in deletionPreviewMarkers"
+                  :key="marker.key"
+                  class="delete-preview-marker"
+                  :class="{ 'caption-below': marker.captionBelow, 'caption-right': marker.captionRight }"
+                  :style="marker.style"
+                >
+                  <span>{{ marker.label }}</span>
+                </div>
+
+                <div
+                  v-for="overlay in convertedExistingPreviewOverlays"
+                  :key="overlay.key"
+                  class="preview-text"
+                  :class="overlay.region === 'header' ? 'preview-header-text' : 'preview-footer-text'"
+                  :style="overlay.style"
+                >
+                  {{ overlay.text }}
+                </div>
+                <div
+                  v-if="showRulePreviewOverlays && previewHeaderText"
+                  class="preview-text preview-header-text"
+                  :style="previewHeaderStyle"
+                >
+                  {{ previewHeaderText }}
+                </div>
+                <div
+                  v-if="showRulePreviewOverlays && previewFooterText"
+                  class="preview-text preview-footer-text"
+                  :style="previewFooterStyle"
+                >
+                  {{ previewFooterText }}
+                </div>
+              </template>
+            </PdfJsPreview>
           </div>
-          <PdfJsPreview
-            v-else
+          <NextPageThumbnail
+            v-if="showNextPagePreview && activePreviewFilePath"
             :file-path="activePreviewFilePath"
             :page="previewPage"
-            :reload-key="previewReloadKey"
-            @loaded="handlePreviewLoaded"
+            :max-page="previewMaxPage"
+            @select="(page) => (previewPage = page)"
             @error="handlePreviewError"
-          >
-            <template #default>
-              <div
-                v-for="marker in deletionPreviewMarkers"
-                :key="marker.key"
-                class="delete-preview-marker"
-                :class="{ 'caption-below': marker.captionBelow, 'caption-right': marker.captionRight }"
-                :style="marker.style"
-              >
-                <span>{{ marker.label }}</span>
-              </div>
-
-              <div
-                v-for="overlay in convertedExistingPreviewOverlays"
-                :key="overlay.key"
-                class="preview-text"
-                :class="overlay.region === 'header' ? 'preview-header-text' : 'preview-footer-text'"
-                :style="overlay.style"
-              >
-                {{ overlay.text }}
-              </div>
-              <div
-                v-if="showRulePreviewOverlays && previewHeaderText"
-                class="preview-text preview-header-text"
-                :style="previewHeaderStyle"
-              >
-                {{ previewHeaderText }}
-              </div>
-              <div
-                v-if="showRulePreviewOverlays && previewFooterText"
-                class="preview-text preview-footer-text"
-                :style="previewFooterStyle"
-              >
-                {{ previewFooterText }}
-              </div>
-            </template>
-          </PdfJsPreview>
+          />
         </div>
-        <NextPageThumbnail
-          v-if="showNextPagePreview && activePreviewFilePath"
-          :file-path="activePreviewFilePath"
-          :page="previewPage"
-          :max-page="previewMaxPage"
-          @select="(page) => (previewPage = page)"
-          @error="handlePreviewError"
-        />
       </div>
     </section>
     <ImagePdfImportDialog ref="imageImportDialog" />
@@ -1923,6 +1988,21 @@ const removeBlankPages = ref(false)
 const previewPanelRatio = ref(0.42)
 const showNextPagePreview = ref(false)
 const workbenchRef = ref(null)
+const stage = ref(0)
+const zoom = ref(100)
+const fitPage = ref(false)
+function adjustZoom(delta) {
+  fitPage.value = false
+  zoom.value = delta ? Math.min(250, Math.max(75, zoom.value + delta)) : 100
+}
+const previewViewport = ref(null)
+const showDetails = ref(false)
+const insertRulesRef = ref(null)
+watch(stage, async () => {
+  await nextTick()
+  hfPanelRef.value?.scrollTo?.(0, 0)
+  overlayTableRef.value?.doLayout?.()
+})
 let stopWorkbenchResize = null
 
 const existingBookmarkCount = ref(0)
@@ -3168,6 +3248,9 @@ const {
 const hasSourceSplitRanges = computed(() => overlayFiles.value.some((file) => Number(file.sourcePageStart || 0) > 0))
 
 const activePreviewFilePath = computed(() => mergedImportPlan.value?.inputPath || selectedOverlayFile.value?.path || '')
+watch([activePreviewFilePath, previewPage], () => {
+  previewViewport.value?.scrollTo?.(0, 0)
+})
 const showPreviewPanel = computed(() => Boolean(activePreviewFilePath.value))
 const previewMaxPage = computed(() => {
   if (mergedImportPlan.value) return Math.max(1, Number(mergedImportPlan.value.totalPages || 1))
@@ -3179,7 +3262,9 @@ const previewPanelStyle = computed(() => ({
 const previewHint = computed(() =>
   mergedImportPlan.value
     ? `正在编辑：${selectedMergedImportRange.value?.name || '未选择页段'} ｜ PDF 第 ${previewPage.value} 页 / ${previewMaxPage.value}`
-    : '实时位置；真实预览需手动生成',
+    : truePreview.value
+      ? '已应用当前规则'
+      : '位置示意，生成真实预览可核对处理效果',
 )
 const totalOverlayPages = computed(() => totalPages(overlayFiles.value))
 const previewSamplePage = computed(() => {
@@ -3735,7 +3820,7 @@ watch(
 )
 
 watch(selectedOverlayFile, (newFile, oldFile) => {
-  previewPage.value = 1
+  if (newFile?.path !== oldFile?.path) previewPage.value = 1
   truePreview.value = null
   selectedFooterCandidateKey.value = newFile?.footerCandidateChoices?.[0]
     ? candidateKey(newFile.footerCandidateChoices[0])
@@ -3872,6 +3957,7 @@ async function loadEvidenceFiles(paths) {
       }
     }
     if (!converted.length) return
+    stage.value = 0
     mergedImportPlan.value = null
     mergedImportPlans.value = []
     overlayFiles.value = appendUniqueDocuments(overlayFiles.value, converted)
@@ -4629,9 +4715,9 @@ function handleJumpToSettings(kind) {
   if (kind === 'header') headerInsertEnabled.value = true
   else if (kind === 'footerText') footerInsertEnabled.value = true
   else if (kind === 'pageNumber') footerEnabled.value = true
-  // Scroll to the header/footer rule fields section
+  stage.value = 1
   nextTick(() => {
-    const el = document.querySelector('.rule-grid')
+    const el = insertRulesRef.value
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
@@ -4737,12 +4823,15 @@ async function checkAndConfirmKeepInsertConflicts(files, rules) {
   return await openKeepConflictConfirmDialog(conflicts)
 }
 
-function previewExistingElement(row) {
+async function previewExistingElement(row) {
   // Previewing closes the dialog; do not let that trigger the quick-cleanup pipeline
   quickCleanupPipeline = false
   const index = overlayFiles.value.findIndex((file) => file.path === row.file.path)
-  if (index >= 0) selectedOverlayIndex.value = index
-  previewPage.value = Math.max(1, Number(row.element.pageStart || 1))
+  if (index < 0) return
+  selectedOverlayIndex.value = index
+  await nextTick()
+  if (selectedOverlayFile.value?.path !== row.file.path) return
+  previewPage.value = Math.min(previewMaxPage.value, Math.max(1, Number(row.element.pageStart || 1)))
   selectedFooterCandidateKey.value = row.element.id
   truePreview.value = null
   refreshPreview()
@@ -5046,12 +5135,7 @@ function moveOverlayFile(index, direction) {
   if (evidenceListBusy.value) return
   const target = index + direction
   if (target < 0 || target >= overlayFiles.value.length) return
-  const items = [...overlayFiles.value]
-  const [item] = items.splice(index, 1)
-  items.splice(target, 0, item)
-  overlayFiles.value = items
-  selectedOverlayIndex.value = target
-  refreshPreview()
+  reorderOverlayFiles(index, target)
 }
 
 function reorderOverlayFiles(from, to) {
@@ -5062,6 +5146,7 @@ function reorderOverlayFiles(from, to) {
   const [item] = items.splice(from, 1)
   items.splice(to, 0, item)
   overlayFiles.value = items
+  truePreview.value = null
   selectedOverlayIndex.value = selectedPath
     ? Math.max(
         0,
@@ -5105,7 +5190,10 @@ function reorderRowClass(rowIndex, from, over, placement) {
 }
 
 function overlayReorderRowClass({ rowIndex }) {
-  return reorderRowClass(rowIndex, overlayDragFrom.value, overlayDragOver.value, overlayDragPlacement.value)
+  return [
+    rowIndex === selectedOverlayIndex.value ? 'is-previewing' : '',
+    reorderRowClass(rowIndex, overlayDragFrom.value, overlayDragOver.value, overlayDragPlacement.value),
+  ].join(' ')
 }
 
 function mergedReorderRowClass({ rowIndex }) {
@@ -5147,8 +5235,13 @@ function clearEvidenceFiles() {
 
 function removeOverlayFile(index) {
   if (evidenceListBusy.value) return
+  if (index < 0 || index >= overlayFiles.value.length) return
+  const selected = selectedOverlayIndex.value
   overlayFiles.value.splice(index, 1)
-  selectedOverlayIndex.value = Math.min(selectedOverlayIndex.value, Math.max(0, overlayFiles.value.length - 1))
+  selectedOverlayIndex.value = Math.min(
+    index < selected ? selected - 1 : selected,
+    Math.max(0, overlayFiles.value.length - 1),
+  )
   refreshPreview()
 }
 
@@ -5616,6 +5709,7 @@ function handleGlobalKeydown(e) {
 }
 
 const hfPanelRef = ref(null)
+const widePanel = ref(false)
 const overlayTableRef = ref(null)
 let panelResizeObserver = null
 
@@ -5629,6 +5723,7 @@ function observePanelResize() {
   panelResizeObserver = new window.ResizeObserver(() => {
     window.cancelAnimationFrame(raf)
     raf = window.requestAnimationFrame(() => {
+      widePanel.value = panelEl.clientWidth >= 620
       overlayTableRef.value?.doLayout?.()
     })
   })
@@ -6519,7 +6614,7 @@ h3 {
 .split-summary-grid .summary-pill {
   min-width: 0;
   width: 100%;
-  min-height: 64px;
+  min-height: 40px;
   align-items: center;
   gap: 8px;
   border-color: var(--docsy-border-subtle);
@@ -7035,7 +7130,7 @@ h3 {
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 960px) {
   .hf-workbench {
     display: block;
     height: auto;
@@ -7154,5 +7249,243 @@ h3 {
 }
 .import-recovery-item > .el-button + .el-button {
   margin-left: 0;
+}
+
+/* Populated workspaces keep the document and editing controls side by side. */
+.hf-workbench.has-document {
+  padding: 12px;
+  background: var(--docsy-canvas);
+}
+.has-document .hf-panel,
+.has-document .preview-panel {
+  padding: 14px;
+  margin-inline: 3px;
+  border-radius: 12px;
+}
+.has-document .section-head,
+.has-document .preview-head {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  gap: 8px;
+}
+.has-document .hf-panel > .section-head > div:first-child {
+  flex: 1 1 125px;
+}
+.evidence-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: var(--docsy-surface-muted);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.evidence-steps button,
+.zoom-actions button,
+.range-jumps button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--docsy-primary);
+  font: 500 13px system-ui;
+  cursor: pointer;
+  border-radius: 7px;
+  padding: 7px 4px;
+}
+.evidence-steps button:hover,
+.zoom-actions button:hover,
+.range-jumps button:hover {
+  background: var(--docsy-surface-active);
+}
+.evidence-steps button[aria-pressed='true'] {
+  background: var(--docsy-primary);
+  color: white;
+}
+.evidence-steps span {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+.queue-intro,
+.preview-heading,
+.range-jumps,
+.stage-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.queue-intro,
+.file-facts,
+.preview-filename {
+  color: var(--docsy-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.queue-intro {
+  margin: 5px 0;
+}
+.stage-next {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.has-document .session-summary {
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.has-document .summary-item {
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--docsy-surface-muted);
+  border: none;
+}
+.has-document .summary-item strong {
+  font-size: 14px;
+}
+.has-document .existing-hf-block .block-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.has-document .existing-hf-block .block-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.has-document .existing-hf-block .block-actions :deep(.el-button) {
+  flex: 0 0 auto;
+}
+.overlay-table :deep(.el-table__row) {
+  cursor: pointer;
+}
+.overlay-table :deep(.el-table__row.is-previewing > td.el-table__cell) {
+  background: var(--docsy-surface-active);
+}
+.overlay-table :deep(.is-previewing > td:first-child) {
+  box-shadow: inset 3px 0 var(--docsy-primary);
+}
+.overlay-table :deep(.cell),
+.range-table :deep(.cell) {
+  padding-inline: 6px;
+}
+.overlay-table :deep(.el-button + .el-button) {
+  margin-left: 4px;
+}
+.file-link {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.range-jumps {
+  justify-content: space-around;
+  margin-top: 3px;
+}
+.range-jumps button {
+  font-size: 12px;
+  padding: 2px 7px;
+}
+.preview-head > div {
+  min-width: 0;
+  width: 100%;
+}
+.preview-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  margin-top: 4px;
+  color: var(--docsy-primary);
+}
+.zoom-actions {
+  display: flex;
+  background: var(--docsy-surface-muted);
+  border-radius: 7px;
+}
+.zoom-actions button {
+  padding: 4px 8px;
+  min-width: 28px;
+}
+.zoom-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.preview-viewport {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  background: var(--docsy-surface-muted);
+  border-radius: 8px;
+}
+.preview-pages {
+  margin-inline: auto;
+}
+.preview-pages :deep(.preview-stage),
+.preview-pages .true-preview-stage {
+  min-height: 0;
+}
+@media (min-width: 961px) {
+  .has-document .preview-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 310px;
+  }
+  .has-document .preview-head {
+    flex: 0 0 auto;
+  }
+  .has-document .preview-viewport {
+    min-height: 170px;
+  }
+}
+
+.preview-viewport.fit-page {
+  container-type: size;
+}
+.fit-page .primary-preview-page :deep(.page-preview),
+.fit-page .true-preview-page {
+  width: auto;
+  height: calc(100cqh - 28px);
+  max-width: 100%;
+  margin-inline: auto;
+  max-height: calc((100cqw - 28px) * var(--page-ratio));
+}
+.preview-viewport.fit-page .primary-preview-page {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.fit-page .primary-preview-page {
+  container-type: inline-size;
+}
+.fit-page .primary-preview-page :deep(.preview-stage) {
+  min-height: 0;
+}
+.has-document .split-source-name strong,
+.has-document .split-source-name span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.has-document .split-source-name {
+  min-width: 0;
+}
+.has-document .split-source-summary {
+  margin-top: 4px;
+}
+.has-document .split-plan-head {
+  gap: 6px;
+}
+.has-document .range-table :deep(.el-input__inner) {
+  min-width: 0;
+}
+.has-document .preview-heading {
+  flex-wrap: wrap;
+}
+.has-document .zoom-actions button[aria-pressed='true'] {
+  background: var(--docsy-surface-active);
 }
 </style>

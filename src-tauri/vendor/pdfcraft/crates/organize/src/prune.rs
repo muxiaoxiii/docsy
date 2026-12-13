@@ -1,4 +1,4 @@
-//! Keeps only the XObjects a part's pages actually draw (Split / Extract Pages, #204).
+//! Keeps only the fonts and XObjects a part's pages actually draw (Split / Extract Pages, #204).
 //!
 //! In a real book all pages share one `/Resources` dictionary, so every split part carried all
 //! ~2,900 image XObjects while its 1,500 pages drew ~300 of them, and the part saved out at the
@@ -20,11 +20,11 @@ const MAX_GLYPH_RESOURCE_WORK: usize = 10_000;
 /// The dictionary a set of drawn names belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum XKey {
-    /// An indirect `/XObject` dictionary.
-    XObject(ObjRef),
-    /// An inline `/XObject` dictionary inside an indirect resources object.
+    /// An indirect resource category dictionary.
+    Indirect(ObjRef),
+    /// An inline category dictionary inside an indirect resources object.
     Resources(ObjRef),
-    /// Everything inline on the page itself.
+    /// Inline resources on a page or a form stream.
     Page(ObjRef),
 }
 
@@ -33,13 +33,15 @@ enum XKey {
 enum Owner {
     /// An indirect resources object (a page's, or a form XObject's own).
     Resources(ObjRef),
-    /// Resources inline on the page.
+    /// Resources inline on a page or a form stream.
     Page(ObjRef),
 }
 
 struct Pruner<'a> {
     doc: &'a Document,
     used: HashMap<XKey, HashSet<Vec<u8>>>,
+    fonts: HashMap<XKey, HashSet<Vec<u8>>>,
+    trim_fonts: bool,
     /// Dictionaries whose drawn names can't be known for certain (undecodable content, Type 3
     /// glyphs drawing through them). They are left untouched: pruning must never drop an XObject
     /// something still draws.
@@ -63,7 +65,22 @@ struct Pruner<'a> {
 
 impl Pruner<'_> {
     /// Mark the `/XObject` dictionary of `resources` as one not to prune.
+    fn font_key(&self, resources: &Dict, owner: Owner) -> Option<XKey> {
+        if !self.trim_fonts { return None; }
+        let fonts = resources.get(b"Font")?;
+        Some(match fonts.as_ref() {
+            Some(r) => XKey::Indirect(r),
+            None => match owner {
+                Owner::Resources(r) => XKey::Resources(r),
+                Owner::Page(r) => XKey::Page(r),
+            },
+        })
+    }
+
     fn distrust(&mut self, resources: &Dict, owner: Owner) {
+        if let Some(key) = self.font_key(resources, owner) {
+            self.unsure.insert(key);
+        }
         if let Some((_, key)) = self.xobjects(resources, owner) {
             self.unsure.insert(key);
         }
@@ -92,7 +109,7 @@ impl Pruner<'_> {
                 Object::Ref(r) => {
                     // A glyph's forms, patterns and soft masks can share either the XObject
                     // dictionary itself or a resource owner with content we do interpret.
-                    self.unsure.insert(XKey::XObject(*r));
+                    self.unsure.insert(XKey::Indirect(*r));
                     self.unsure.insert(XKey::Resources(*r));
                     self.unsure.insert(XKey::Page(*r));
                     if self.glyph_seen.insert(*r) {
@@ -210,7 +227,7 @@ impl Pruner<'_> {
     fn xobjects(&self, resources: &Dict, owner: Owner) -> Option<(Dict, XKey)> {
         let x = resources.get(b"XObject")?;
         if let Some(r) = x.as_ref() {
-            return Some((self.doc.resolve(x).as_dict()?.clone(), XKey::XObject(r)));
+            return Some((self.doc.resolve(x).as_dict()?.clone(), XKey::Indirect(r)));
         }
         let key = match owner {
             Owner::Resources(r) => XKey::Resources(r),
@@ -234,24 +251,46 @@ impl Pruner<'_> {
     fn content(&mut self, data: &[u8], resources: &Dict, owner: Owner, depth: u8) {
         self.protect_type3_resources(resources, owner);
         self.protect_indirect_resources(resources);
-        let Some((xobjects, key)) = self.xobjects(resources, owner) else {
-            return;
-        };
+        let xobjects = self.xobjects(resources, owner);
+        let font_key = self.font_key(resources, owner);
+        if xobjects.is_none() && font_key.is_none() { return; }
         if depth > MAX_FORM_DEPTH {
             self.too_deep = true;
             return;
         }
-        self.used.entry(key).or_default();
-        if data.is_empty() {
+        let parsed = pdfcraft_content::parse(data);
+        if parsed.skipped != 0 || parsed.ambiguous_images != 0 {
+            self.unread(resources, owner, depth);
             return;
         }
-        for op in pdfcraft_content::parse(data).ops {
-            if op.op.as_slice() != b"Do" {
-                continue;
+        if let Some(key) = font_key {
+            self.fonts.entry(key).or_default();
+        }
+        if let Some((_, key)) = &xobjects {
+            self.used.entry(*key).or_default();
+        }
+        for op in parsed.ops {
+            match op.op.as_slice() {
+                b"Tf" => {
+                    if let Some(key) = font_key {
+                        if let Some(name) = op.name(0) {
+                            self.fonts.entry(key).or_default().insert(name.to_vec());
+                        } else {
+                            self.unsure.insert(key);
+                        }
+                    }
+                }
+                b"Do" => {
+                    let Some((objects, key)) = &xobjects else { continue };
+                    let Some(name) = op.name(0) else {
+                        self.unread(resources, owner, depth);
+                        return;
+                    };
+                    self.used.entry(*key).or_default().insert(name.to_vec());
+                    self.form(objects, name, resources, owner, depth);
+                }
+                _ => {}
             }
-            let Some(name) = op.name(0) else { continue };
-            self.used.entry(key).or_default().insert(name.to_vec());
-            self.form(&xobjects, name, resources, owner, depth);
         }
     }
 
@@ -262,6 +301,7 @@ impl Pruner<'_> {
     fn unread(&mut self, resources: &Dict, owner: Owner, depth: u8) {
         self.protect_type3_resources(resources, owner);
         self.protect_indirect_resources(resources);
+        self.distrust(resources, owner);
         let Some((xobjects, key)) = self.xobjects(resources, owner) else { return };
         self.unsure.insert(key);
         if depth > MAX_FORM_DEPTH {
@@ -295,7 +335,7 @@ impl Pruner<'_> {
                 },
                 None => match self.doc.resolve(res).as_dict().cloned() {
                     // The form carries its resources inline: filter them on the form itself.
-                    Some(d) => (d, Owner::Resources(r)),
+                    Some(d) => (d, Owner::Page(r)),
                     None => return,
                 },
             },
@@ -350,23 +390,23 @@ fn drop_unused(xobjects: &mut Dict, names: &HashSet<Vec<u8>>) -> usize {
 }
 
 /// Filter the dictionary `key` names to `names`.
-fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<usize, OrganizeError> {
+fn filter_at(doc: &mut Document, key: XKey, category: &[u8], names: &HashSet<Vec<u8>>) -> Result<usize, OrganizeError> {
     match key {
-        XKey::XObject(r) => {
+        XKey::Indirect(r) => {
             let mut removed = 0;
             doc.update_dict(r, |d| removed = drop_unused(d, names))?;
             Ok(removed)
         }
         XKey::Resources(r) => {
             let Some(d) = doc.get(r).as_dict().cloned() else { return Ok(0) };
-            let Some(x) = d.get(b"XObject") else { return Ok(0) };
+            let Some(x) = d.get(category) else { return Ok(0) };
             if x.as_ref().is_some() {
-                return Ok(0); // recorded as XObject(r) instead
+                return Ok(0); // recorded as Indirect(r) instead
             }
             let Some(mut xd) = doc.resolve(x).as_dict().cloned() else { return Ok(0) };
             let removed = drop_unused(&mut xd, names);
             if removed > 0 {
-                doc.update_dict(r, |d| d.set(b"XObject".to_vec(), Object::Dict(xd.clone())))?;
+                doc.update_dict(r, |d| d.set(category.to_vec(), Object::Dict(xd.clone())))?;
             }
             Ok(removed)
         }
@@ -377,14 +417,14 @@ fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<
                 return Ok(0); // recorded as Resources(r) instead
             }
             let Some(mut rd) = doc.resolve(res).as_dict().cloned() else { return Ok(0) };
-            let Some(x) = rd.get(b"XObject") else { return Ok(0) };
+            let Some(x) = rd.get(category) else { return Ok(0) };
             if x.as_ref().is_some() {
                 return Ok(0);
             }
             let Some(mut xd) = doc.resolve(x).as_dict().cloned() else { return Ok(0) };
             let removed = drop_unused(&mut xd, names);
             if removed > 0 {
-                rd.set(b"XObject".to_vec(), Object::Dict(xd));
+                rd.set(category.to_vec(), Object::Dict(xd));
                 doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(rd.clone())))?;
             }
             Ok(removed)
@@ -394,10 +434,23 @@ fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<
 
 /// Drop the page-resource entries the document's pages never draw. Returns how many were removed.
 pub fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError> {
+    prune_resources(doc, false)
+}
+
+/// Form fields can refer to fonts via default appearance strings outside page
+/// content. Preserve their font tables, including inherited defaults.
+pub fn prune_extracted_resources(doc: &mut Document) -> Result<usize, OrganizeError> {
+    let form = doc.root().is_some_and(|r| doc.get(r).as_dict().is_some_and(|d| d.contains(b"AcroForm")));
+    prune_resources(doc, !form)
+}
+
+fn prune_resources(doc: &mut Document, trim_fonts: bool) -> Result<usize, OrganizeError> {
     let pages = crate::walk(doc)?;
     let mut pruner = Pruner {
         doc,
         used: HashMap::new(),
+        fonts: HashMap::new(),
+        trim_fonts,
         unsure: HashSet::new(),
         glyph_budget_exhausted: false,
         too_deep: false,
@@ -412,6 +465,14 @@ pub fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError>
         let Some((res_dict, owner)) = resolve_resources(pruner.doc, res, *page) else { continue };
         let Some(pd) = pruner.doc.get(*page).as_dict().cloned() else { continue };
         if let Some(annots) = pd.get(b"Annots") {
+            // FreeText and widget annotations can have /DA without a usable /AP.
+            if let Some(key) = pruner.font_key(&res_dict, owner) {
+                if pruner.doc.resolve(annots).as_array().into_iter().flatten().any(|a| {
+                    pruner.doc.resolve(a).as_dict().is_some_and(|a| a.contains(b"DA") || a.name(b"Subtype") == Some(b"Widget"))
+                }) {
+                    pruner.unsure.insert(key);
+                }
+            }
             pruner.protect_annotation_appearances(annots, &res_dict, owner);
         }
         match pd.get(b"Contents").cloned() {
@@ -422,14 +483,19 @@ pub fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError>
             },
         }
     }
-    let Pruner { used, unsure, glyph_budget_exhausted, too_deep, .. } = pruner;
+    let Pruner { used, fonts, unsure, glyph_budget_exhausted, too_deep, .. } = pruner;
     if glyph_budget_exhausted || too_deep {
         return Ok(0);
     }
     let mut removed = 0;
     for (key, names) in used {
         if !unsure.contains(&key) {
-            removed += filter_at(doc, key, &names)?;
+            removed += filter_at(doc, key, b"XObject", &names)?;
+        }
+    }
+    for (key, names) in fonts {
+        if !unsure.contains(&key) {
+            removed += filter_at(doc, key, b"Font", &names)?;
         }
     }
     Ok(removed)

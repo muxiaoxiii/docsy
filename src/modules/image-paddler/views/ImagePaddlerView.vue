@@ -34,6 +34,7 @@
                   size="small"
                   type="info"
                   class="source-tag"
+                  :title="f"
                   @close="removeFolder(idx)"
                 >
                   {{ baseFileName(f) || f }}
@@ -715,7 +716,7 @@
 
             <div class="image-list">
               <div class="section-head">
-                <h4>图片</h4>
+                <h4>图片 · {{ orderedImages.length }} 张</h4>
               </div>
               <ReorderableImageGrid
                 :items="orderedImages"
@@ -1674,4 +1675,7 @@ function hasCellCaption(img) {
     min-height: 320px;
   }
 }
+
+.source-tag :deep(.el-tag__content) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.source-tag :deep(.el-tag__close) { flex: none; }
 </style>

@@ -64,6 +64,7 @@
           <button
             type="button"
             class="sidebar-toggle"
+            :aria-expanded="!sidebarCollapsed"
             :aria-label="sidebarCollapsed ? '展开工作空间导航' : '收起工作空间导航'"
             :title="sidebarCollapsed ? '展开工作空间' : '收起工作空间'"
             @click="toggleSidebar"
@@ -78,6 +79,7 @@
           </div>
         </div>
         <div class="header-runtime">
+          <ToolFinder :cards="finderCards" />
           <span v-if="!hasDesktopRuntime()" class="browser-preview-note">浏览器预览 · 文件处理请使用桌面版</span>
           <button
             type="button"
@@ -86,7 +88,7 @@
             :title="
               updaterStore.hasUnreadUpdate
                 ? `发现新版本 v${updaterStore.status?.latestVersion}，点击查看更新`
-                : `当前版本 v${version}，点击检查更新`
+                : `当前版本 v${version}，点击查看更新设置`
             "
             @click="router.push({ name: 'settings', query: { section: 'update' } })"
           >
@@ -114,7 +116,7 @@
                 @click="cancelCurrentOperation"
                 title="请求停止；支持中断的任务会取消，其他任务完成当前步骤后停止后续"
               >
-                请求停止
+                请求停止全部任务
               </button>
             </template>
           </DocletWorkingPet>
@@ -122,7 +124,7 @@
       </Transition>
     </el-container>
     <DocletDiagnosticPanel v-if="diagnosticBuild" />
-    <OnboardingModal v-if="!diagnosticBuild" ref="onboardingModalRef" />
+    <OnboardingModal v-if="!diagnosticBuild && hasDesktopRuntime()" ref="onboardingModalRef" />
   </el-container>
 </template>
 
@@ -130,7 +132,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Setting, InfoFilled } from '@element-plus/icons-vue'
-import { getMenuItems } from './core/moduleRegistry.js'
+import ToolFinder from './shared/components/ToolFinder.vue'
+import { getHomeCards, getMenuItems } from './core/moduleRegistry.js'
 import { confirmAppClose, listActiveOperations, tauriCallSafe } from './core/tauriBridge.js'
 import { hasDesktopRuntime, listenDesktop as listen } from './core/desktopRuntime.js'
 import { ElMessageBox, ElNotification } from 'element-plus'
@@ -173,6 +176,7 @@ const appStore = useAppStore()
 const updaterStore = useUpdaterStore()
 const workspaceStore = useWorkspaceStore()
 
+const finderCards = computed(() => getHomeCards(appStore.settings))
 const menuItems = computed(() => getMenuItems(appStore.settings))
 const menuIconByRoute = {
   'evidence-pdf': evidenceIconUrl,
@@ -184,7 +188,13 @@ const menuIconByRoute = {
 }
 
 const activeMenu = computed(() => route.name || 'home')
-const sidebarCollapsed = ref(window.localStorage.getItem('docsy.sidebar.collapsed') === '1')
+const compact = window.matchMedia('(max-width: 1120px)')
+const sidebarCollapsed = ref(compact.matches || window.localStorage.getItem('docsy.sidebar.collapsed') === '1')
+function syncSidebar() {
+  sidebarCollapsed.value = compact.matches || window.localStorage.getItem('docsy.sidebar.collapsed') === '1'
+}
+compact.addEventListener('change', syncSidebar)
+onBeforeUnmount(() => compact.removeEventListener('change', syncSidebar))
 const operationVisible = ref(false)
 const onboardingModalRef = ref(null)
 const version = import.meta.env.PACKAGE_VERSION || ''
@@ -207,6 +217,7 @@ function onMenuSelect(index) {
 
 function toggleSidebar() {
   sidebarCollapsed.value = !sidebarCollapsed.value
+  if (compact.matches) return
   window.localStorage.setItem('docsy.sidebar.collapsed', sidebarCollapsed.value ? '1' : '0')
 }
 
@@ -233,29 +244,30 @@ function updateElapsedTime() {
 }
 
 function startOperation(event) {
+  if (event.detail?.command === 'cancel_all_operations') return
   const operationId = event.detail?.id || `unknown:${Date.now()}`
   pendingOperations.set(operationId, {
     label: event.detail?.label || 'Doclet 正在处理…',
     startTime: Date.now(),
   })
-  clearTimeout(operationTimer)
   const entry = pendingOperations.get(operationId)
   operationMessage.value = entry?.label || 'Doclet 正在处理…'
+  if (pendingOperations.size > 1) return
   operationTimer = window.setTimeout(() => {
     operationVisible.value = true
     window.clearInterval(elapsedTimer)
     elapsedTimer = window.setInterval(updateElapsedTime, 1000)
-    // Show cancel button after 30 seconds
+    // Allow stopping long-running tasks without a lengthy wait.
     clearTimeout(cancelTimer)
     cancelTimer = window.setTimeout(() => {
       showCancel.value = true
-    }, 30000)
+    }, 1500)
   }, 350)
 }
 
 function finishOperation(event) {
   const operationId = event.detail?.id
-  if (operationId) pendingOperations.delete(operationId)
+  if (!pendingOperations.delete(operationId)) return
   if (pendingOperations.size) {
     const entry = Array.from(pendingOperations.values()).at(-1)
     operationMessage.value = entry?.label || 'Doclet 正在处理…'
@@ -273,22 +285,24 @@ function updateOperation(event) {
   const label = event.detail?.label
   const entry = pendingOperations.get(event.detail?.id)
   if (entry && label) entry.label = label
-  if (label) {
+  if (entry && label && entry === Array.from(pendingOperations.values()).at(-1)) {
     operationMessage.value = label
   }
 }
 
 async function cancelCurrentOperation() {
-  window.dispatchEvent(new CustomEvent('docsy-cancel-requested'))
-  try {
-    // 统一取消全部活跃操作（OperationManager 异步任务 + SubprocessRegistry 外部子进程）
-    await tauriCallSafe('cancel_all_operations')
-  } catch {
-    // Ignore errors — the operation may have already finished
-  }
-  // Keep tracking until the actual worker finishes; a request is not completion.
-  operationMessage.value = '已请求停止，正在等待当前步骤结束…'
   showCancel.value = false
+  const targets = [...pendingOperations.keys()]
+  window.dispatchEvent(new CustomEvent('docsy-cancel-requested'))
+  operationMessage.value = '已请求停止，正在等待当前步骤结束…'
+  const result = await tauriCallSafe('cancel_all_operations')
+  if (!targets.some(id => pendingOperations.has(id))) return
+  if (!result.ok) {
+    operationMessage.value = '停止请求失败，请重试或等待任务结束'
+    showCancel.value = true
+  } else {
+    operationMessage.value = '已请求停止，正在等待当前步骤结束…'
+  }
 }
 
 let unlistenConversionTimeout = null
@@ -887,50 +901,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1120px) {
-  .app-aside {
-    width: 78px !important;
-  }
-
-  .brand {
-    justify-content: center;
-    padding-inline: 10px;
-  }
-
-  .brand-copy,
-  .sidebar-section-label,
-  .menu-label,
-  .menu-arrow,
-  .sidebar-footer .footer-label {
-    display: none;
-  }
-
-  .sidebar-menu {
-    padding-block: clamp(10px, 1.8dvh, 14px);
-    padding-inline: 10px;
-  }
-
-  .sidebar-menu :deep(.el-menu-item) {
-    grid-template-columns: 1fr;
-    justify-items: center;
-    padding: 0 !important;
-  }
-
-  .menu-index {
-    display: none;
-  }
-
-  .menu-icon {
-    display: block;
-  }
-
-  .sidebar-footer .footer-btn {
-    gap: 0;
-  }
-  .sidebar-footer {
-    flex-direction: column;
-    padding: 8px 12px;
-  }
-
   .app-header {
     padding: 0 18px;
   }

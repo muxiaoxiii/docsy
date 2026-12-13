@@ -1,11 +1,20 @@
 <template>
-  <ToolWorkspaceShell
-    class="settings-view"
-    title="设置"
-    description="管理应用更新、外部工具、下载方式、工作空间偏好与诊断日志。"
-  >
+  <ToolWorkspaceShell class="settings-view" title="设置">
+    <template #toolbar>
+      <nav class="section-links" aria-label="设置分区">
+        <button
+          v-for="item in groups"
+          :key="item.key"
+          type="button"
+          :aria-pressed="activeGroup === item.key"
+          @click="chooseGroup(item)"
+        >
+          {{ item.title }}
+        </button>
+      </nav>
+    </template>
     <!-- App Update -->
-    <el-card id="app-update" class="settings-section" shadow="never">
+    <el-card id="app-update" v-show="activeGroup === 'general'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
           <div class="card-header-title">
@@ -23,34 +32,11 @@
               @click="checkUpdateNow"
             >
               <el-icon><Refresh /></el-icon>
-              立即检查更新
+              检查更新
             </el-button>
           </div>
         </div>
       </template>
-
-      <div class="update-summary-grid">
-        <div class="update-stat-cell">
-          <span class="update-stat-label">当前版本</span>
-          <strong class="update-stat-value update-mono">v{{ currentAppVersion }}</strong>
-        </div>
-        <div class="update-stat-cell">
-          <span class="update-stat-label">更新途径</span>
-          <strong class="update-stat-value">
-            {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源' }}
-          </strong>
-        </div>
-        <div class="update-stat-cell">
-          <span class="update-stat-label">安装位置</span>
-          <span class="update-stat-value update-mono update-path" :title="updateTargetLabel">
-            {{ updateTargetLabel }}
-          </span>
-        </div>
-        <div class="update-stat-cell">
-          <span class="update-stat-label">上次检查</span>
-          <span class="update-stat-value update-mono">{{ updateLastCheckedLabel }}</span>
-        </div>
-      </div>
 
       <el-alert v-if="updaterStore.error" type="error" :closable="false" show-icon class="update-error-alert">
         <template #title>检查或安装更新遇到问题</template>
@@ -76,7 +62,7 @@
             <el-tag size="small" :type="updaterStore.status.source === 'github' ? 'info' : 'success'">
               {{ updaterStore.status.source === 'github' ? 'GitHub' : '自有发布源' }}
             </el-tag>
-            <el-tag v-if="updaterStore.status.assetSha256" size="small" type="success">SHA-256 校验已就绪</el-tag>
+
             <el-tag v-if="isSkippedLatest" size="small" type="info">已忽略提醒</el-tag>
           </div>
           <span v-if="updaterStore.status.assetName" class="update-asset-meta update-mono">
@@ -112,9 +98,9 @@
             @click="installUpdateNow"
           >
             <el-icon><Download /></el-icon>
-            {{ updaterStore.installing ? '正在下载与安装…' : '一键下载更新并重启' }}
+            {{ updaterStore.installing ? '正在下载与安装…' : '下载并重启' }}
           </el-button>
-          <el-button size="small" @click="openUpdateReleasePage">
+          <el-button size="small" :disabled="updateBusy" @click="openUpdateReleasePage">
             {{ updaterStore.status.canAutoInstall ? '前往发布页下载' : '打开下载页面' }}
           </el-button>
           <el-button
@@ -122,7 +108,7 @@
             size="small"
             text
             class="update-skip-btn"
-            :disabled="updaterStore.installing || updaterStore.saving"
+            :disabled="updateBusy"
             @click="skipCurrentUpdate"
           >
             忽略此版本
@@ -130,218 +116,245 @@
         </div>
       </div>
 
-      <div v-else class="update-latest-banner">
-        <span class="update-latest-text">
-          <template v-if="updaterStore.status">
-            当前 v{{ updaterStore.status.currentVersion }} 已是最新版本（线上最新：v{{
-              updaterStore.status.latestVersion
-            }}）
-          </template>
-          <template v-else>
-            {{
-              updaterStore.activeSource === 'github'
-                ? '点击右上角「立即检查更新」可向 GitHub Releases 查询最新版本。'
-                : '点击右上角「立即检查更新」可向自有发布源查询最新版本。'
-            }}
-          </template>
-        </span>
-        <el-button size="small" text type="primary" @click="openUpdateReleasePage">
-          {{ updaterStore.activeSource === 'github' ? '查看 GitHub Releases' : '查看发布目录清单' }}
-        </el-button>
+      <div v-else-if="!updaterStore.error" class="update-latest-banner" role="status">
+        <span>{{
+          updaterStore.checking ? '正在检查更新…' : updaterStore.status ? '已是最新版本' : '尚未获取最新版本信息'
+        }}</span>
+        <span class="last-check">上次检查 · {{ updateLastCheckedLabel }}</span>
       </div>
-
-      <div class="update-source-config">
-        <div class="update-source-row">
-          <span class="update-source-label">首选更新途径：</span>
-          <el-radio-group
-            :model-value="updaterStore.activeSource"
-            :disabled="updaterStore.installing || updaterStore.checking || updaterStore.saving"
-            @change="switchUpdateSource"
-          >
-            <el-radio-button value="mirror">自有发布源（推荐 · 自动同步 GitHub）</el-radio-button>
-            <el-radio-button value="github">GitHub 官方源（muxiaoxiii/docsy）</el-radio-button>
-          </el-radio-group>
+      <div class="auto-update-row">
+        <div>
+          <strong>自动检查更新</strong>
+          <p>发现新版本时提醒，确认后才下载和重启。</p>
+        </div>
+        <el-switch
+          :model-value="updaterStore.config.autoCheck"
+          aria-label="自动检查更新"
+          :disabled="updateBusy"
+          @change="saveUpdateAutoCheck"
+        />
+      </div>
+      <details class="settings-disclosure">
+        <summary>更新来源与安装信息</summary>
+        <div class="update-summary-grid">
+          <div class="update-stat-cell">
+            <span class="update-stat-label">当前版本</span>
+            <strong class="update-stat-value update-mono">v{{ currentAppVersion }}</strong>
+          </div>
+          <div class="update-stat-cell">
+            <span class="update-stat-label">更新途径</span>
+            <strong class="update-stat-value">
+              {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源' }}
+            </strong>
+          </div>
+          <div class="update-stat-cell">
+            <span class="update-stat-label">安装位置</span>
+            <span class="update-stat-value update-mono update-path" :title="updateTargetLabel">
+              {{ updateTargetLabel }}
+            </span>
+          </div>
+          <div class="update-stat-cell">
+            <span class="update-stat-label">上次检查</span>
+            <span class="update-stat-value update-mono">{{ updateLastCheckedLabel }}</span>
+          </div>
         </div>
 
-        <div v-if="updaterStore.activeSource === 'mirror'" class="update-mirror-box">
-          <div class="update-mirror-head">
-            <span class="update-mirror-label">发布源目录地址（自动读取 latest.json / BUILD-MANIFEST.json）</span>
-            <div class="update-mirror-presets">
-              <el-button
-                v-for="preset in mirrorPresets"
-                :key="preset"
+        <div class="update-source-config">
+          <div class="update-source-row">
+            <span class="update-source-label">首选更新途径：</span>
+            <el-radio-group
+              :model-value="updaterStore.activeSource"
+              :disabled="updaterStore.installing || updaterStore.checking || updaterStore.saving"
+              @change="switchUpdateSource"
+            >
+              <el-radio-button value="mirror">默认发布源</el-radio-button>
+              <el-radio-button value="github">GitHub</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div v-if="updaterStore.activeSource === 'mirror'" class="update-mirror-box">
+            <div class="update-mirror-head">
+              <span class="update-mirror-label">自定义发布地址</span>
+              <div class="update-mirror-presets">
+                <el-button
+                  v-for="preset in mirrorPresets"
+                  :key="preset"
+                  size="small"
+                  text
+                  class="update-mono"
+                  :disabled="updaterStore.installing || updaterStore.checking"
+                  @click="mirrorUrlDraft = preset"
+                >
+                  {{ preset.replace('https://', '') }}
+                </el-button>
+              </div>
+            </div>
+            <div class="update-mirror-input-row">
+              <el-input
+                v-model="mirrorUrlDraft"
                 size="small"
-                text
-                class="update-mono"
-                :disabled="updaterStore.installing || updaterStore.checking"
-                @click="mirrorUrlDraft = preset"
+                placeholder="https://dl.muxiaoxi.top/docsy 或测试子目录 https://dl.muxiaoxi.top/docsy-test"
+                :disabled="updaterStore.installing"
+                @keyup.enter="saveMirrorAndCheck"
+              />
+              <el-button
+                size="small"
+                :loading="updaterStore.saving || updaterStore.checking"
+                :disabled="updaterStore.installing"
+                @click="saveMirrorAndCheck"
               >
-                {{ preset.replace('https://', '') }}
+                保存并检查
               </el-button>
             </div>
+            <div class="update-source-hint">
+              发布站由 release-sync 自动同步 GitHub Release 并对清单设置 no-cache；也可以填入上传到 rel.muxiaoxi.top
+              的测试子目录地址。
+            </div>
           </div>
-          <div class="update-mirror-input-row">
-            <el-input
-              v-model="mirrorUrlDraft"
-              size="small"
-              placeholder="https://dl.muxiaoxi.top/docsy 或测试子目录 https://dl.muxiaoxi.top/docsy-test"
-              :disabled="updaterStore.installing"
-              @keyup.enter="saveMirrorAndCheck"
-            />
-            <el-button
-              size="small"
-              :loading="updaterStore.saving || updaterStore.checking"
-              :disabled="updaterStore.installing"
-              @click="saveMirrorAndCheck"
-            >
-              保存并检查
-            </el-button>
-          </div>
-          <div class="update-source-hint">
-            发布站由 release-sync 自动同步 GitHub Release 并对清单设置 no-cache；也可以填入上传到 rel.muxiaoxi.top
-            的测试子目录地址。
+
+          <div v-else class="update-source-hint">
+            通过 GitHub Releases 检测更新时，安装包下载会自动复用下方「GitHub
+            镜像与下载加速」通道，并在失败时自动回退官方直连。
           </div>
         </div>
-
-        <div v-else class="update-source-hint">
-          通过 GitHub Releases 检测更新时，安装包下载会自动复用下方「GitHub
-          镜像与下载加速」通道，并在失败时自动回退官方直连。
-        </div>
-
-        <el-checkbox
-          :model-value="updaterStore.config.autoCheck"
-          :disabled="updaterStore.installing || updaterStore.saving"
-          @change="saveUpdateAutoCheck"
-        >
-          启动时自动检查新版本（仅轻量徽标提示，点击后才下载安装）
-        </el-checkbox>
-      </div>
+      </details>
     </el-card>
 
     <!-- External Tools Status -->
-    <el-card class="settings-section" shadow="never">
+    <el-card id="settings-tools" v-show="activeGroup === 'components'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
           <div class="card-header-title">
-            <span>外部工具状态（环境检测）</span>
+            <span>功能组件</span>
           </div>
           <div class="card-header-actions">
-            <el-button v-if="!hasMissingTools" size="small" type="primary" plain @click="runOnboardingWizard">
-              <el-icon><Compass /></el-icon>
-              启动引导 (一键安装组件)
+            <el-button v-if="hasMissingTools" size="small" type="primary" @click="runOnboardingWizard">
+              <el-icon><Compass /></el-icon>配置组件
             </el-button>
             <el-button size="small" :loading="checkingTools" @click="checkTools">
               <el-icon><Refresh /></el-icon>
-              重新检测环境
+              重新检测
             </el-button>
-            <el-button size="small" @click="openToolsPage">外部工具下载页面</el-button>
-            <el-button size="small" @click="openManagedToolsDir">打开 Docsy 工具目录</el-button>
           </div>
         </div>
       </template>
-      <el-alert type="warning" :closable="false" show-icon class="tools-risk-alert">
-        <template #title>风险提示：请从官方渠道下载外部工具</template>
-        只使用官方源或官网下载页列出的镜像，不要使用第三方打包版本；下载后注意核对 SHA256 校验值（Docsy
-        自动安装时会强制校验）。第三方工具的使用风险由您自行承担。
-      </el-alert>
-      <p class="section-desc">
-        Windows 支持自动下载安装工具包到 Docsy 托管目录；macOS 推荐使用 Homebrew
-        安装系统工具（支持一键调起终端安装），也可手动下载后通过本地安装导入。在线安装优先走 Docsy
-        内置发布源，不可用时自动回退 GitHub 加速通道；如果某个工具出现问题，可以清除托管版本后重新安装。
-      </p>
-      <div v-if="managedToolsDir" class="managed-dir">{{ managedToolsDir }}</div>
-      <div v-if="hasMissingTools" class="quick-setup-banner">
-        <div class="quick-setup-text">
-          <span class="quick-setup-title">💡 组件一键安装与环境配置引导</span>
-          <span class="quick-setup-desc"
-            >检测到部分关键组件尚未就绪。您可以点击启动引导向导，按向导一键自动安装配置所需组件。</span
+      <p class="component-note">基础 PDF 合并和拆分已内置。按需添加以下功能，已安装的工具会自动识别。</p>
+      <div class="capabilities">
+        <div v-for="tool in primaryTools" :key="tool.name" class="capability">
+          <div>
+            <strong>{{ featureLabels[tool.name] }}</strong>
+            <p>{{ tool.label }}</p>
+          </div>
+          <span v-if="tool.checking || tool.probeState === 'pending'">检测中…</span>
+          <span v-else-if="tool.status.available" class="ready-label">已就绪</span>
+          <el-button v-else-if="tool.probeState === 'error'" size="small" @click="checkTool(tool)">重试检测</el-button>
+          <el-button
+            v-else
+            size="small"
+            :loading="tool.installing"
+            :disabled="tool.installingLocal || tool.removing"
+            @click="installTool(tool.name)"
+            >{{ isMac ? '通过终端安装' : '安装' }}</el-button
           >
         </div>
-        <el-button type="primary" size="small" @click="runOnboardingWizard">
-          <el-icon><Compass /></el-icon>
-          启动组件安装引导
-        </el-button>
-      </div>
-      <div class="tool-list">
-        <div v-for="tool in tools" :key="tool.name" class="tool-item">
-          <div class="tool-info">
-            <span class="tool-name">{{ tool.label }}</span>
-            <el-tag v-if="tool.checking" type="info" size="small">检测中</el-tag>
-            <el-tag v-else-if="tool.probeState === 'pending'" type="info" size="small">尚未检测</el-tag>
-            <el-tag v-else-if="tool.status.available" type="success" size="small">可用</el-tag>
-            <el-tag v-else-if="tool.probeState === 'error'" type="danger" size="small">检测失败</el-tag>
-            <el-tag v-else type="danger" size="small">未安装</el-tag>
-            <el-tag v-if="tool.status.available" size="small" :type="tool.status.managed ? 'primary' : 'info'">
-              {{ tool.status.managed ? 'Docsy 托管' : '系统工具' }}
-            </el-tag>
+        <div class="capability">
+          <div>
+            <strong>Word 转 PDF</strong>
+            <p>{{ officeSummary }}</p>
           </div>
-          <div class="tool-detail" v-if="tool.status.available">
-            <span class="tool-path">{{ tool.status.path }}</span>
-            <span class="tool-version" v-if="tool.status.version">{{ tool.status.version }}</span>
-          </div>
-          <div class="tool-desc">{{ tool.description }}</div>
-          <div v-if="tool.probeState === 'error'" class="install-hint">{{ tool.probeError }}</div>
-          <div class="tool-actions action-row">
-            <el-button
-              size="small"
-              :loading="tool.checking"
-              :disabled="tool.checking || tool.installing || tool.installingLocal || tool.removing"
-              @click="checkTool(tool)"
-              >检测此工具</el-button
-            >
-            <el-button
-              v-if="tool.status.available && tool.status.managed && tool.autoInstall"
-              size="small"
-              type="danger"
-              text
-              class="remove-tool-action"
-              :loading="tool.removing"
-              :disabled="tool.installing || tool.installingLocal || tool.removing"
-              @click="removeManagedTool(tool)"
-            >
-              清除此工具
-            </el-button>
-          </div>
-          <div class="tool-actions action-row" v-if="!tool.status.available">
-            <span class="install-hint">{{ tool.status.install_hint }}</span>
-            <el-button
-              v-if="tool.autoInstall"
-              size="small"
-              type="primary"
-              :loading="tool.installing"
-              :disabled="tool.installing || tool.installingLocal"
-              @click="installTool(tool.name)"
-            >
-              {{ isMac ? '终端安装 (Homebrew)' : '下载安装到 Docsy' }}
-            </el-button>
-            <el-button
-              v-if="tool.autoInstall"
-              size="small"
-              :loading="tool.installingLocal"
-              :disabled="tool.installing || tool.installingLocal"
-              @click="installToolFromPackage(tool.name)"
-            >
-              本地安装
-            </el-button>
-            <el-button size="small" @click="openToolDownload(tool)"> 下载页 </el-button>
-            <el-button v-if="tool.runtimeUrl" size="small" @click="openExternalUrl(tool.runtimeUrl)">
-              VC++ 运行库
-            </el-button>
-          </div>
+          <span v-if="officeReady" class="ready-label">已就绪</span>
+          <el-button v-else size="small" @click="toolDetails.open = true">查看工具</el-button>
         </div>
       </div>
+      <details ref="toolDetails" class="settings-disclosure">
+        <summary>管理工具与本地安装</summary>
+        <div class="card-header-actions">
+          <el-button size="small" @click="openToolsPage">官方下载页</el-button>
+          <el-button size="small" @click="openManagedToolsDir">打开工具目录</el-button>
+        </div>
+        <p class="component-note">仅从官方渠道下载。手动安装前请核对 SHA-256 校验值。</p>
+        <div v-if="managedToolsDir" class="managed-dir">{{ managedToolsDir }}</div>
+        <div class="tool-list">
+          <div v-for="tool in platformTools" :key="tool.name" class="tool-item">
+            <div class="tool-info">
+              <span class="tool-name">{{ tool.label }}</span>
+              <el-tag v-if="tool.checking" type="info" size="small">检测中</el-tag>
+              <el-tag v-else-if="tool.probeState === 'pending'" type="info" size="small">尚未检测</el-tag>
+              <el-tag v-else-if="tool.status.available" type="success" size="small">可用</el-tag>
+              <el-tag v-else-if="tool.probeState === 'error'" type="danger" size="small">检测失败</el-tag>
+              <el-tag v-else type="info" size="small">未安装</el-tag>
+              <el-tag v-if="tool.status.available" size="small" :type="tool.status.managed ? 'primary' : 'info'">
+                {{ tool.status.managed ? 'Docsy 托管' : '系统工具' }}
+              </el-tag>
+            </div>
+            <div class="tool-detail" v-if="tool.status.available">
+              <span class="tool-path">{{ tool.status.path }}</span>
+              <span class="tool-version" v-if="tool.status.version">{{ tool.status.version }}</span>
+            </div>
+            <div class="tool-desc">{{ tool.description }}</div>
+            <div v-if="tool.probeState === 'error'" class="install-hint">{{ tool.probeError }}</div>
+            <div class="tool-actions action-row">
+              <el-button
+                size="small"
+                :loading="tool.checking"
+                :disabled="tool.checking || tool.installing || tool.installingLocal || tool.removing"
+                @click="checkTool(tool)"
+                >检测此工具</el-button
+              >
+              <el-button
+                v-if="tool.status.available && tool.status.managed && tool.autoInstall"
+                size="small"
+                type="danger"
+                text
+                class="remove-tool-action"
+                :loading="tool.removing"
+                :disabled="tool.installing || tool.installingLocal || tool.removing"
+                @click="removeManagedTool(tool)"
+              >
+                清除此工具
+              </el-button>
+            </div>
+            <div class="tool-actions action-row" v-if="!tool.status.available">
+              <span class="install-hint">{{ tool.status.install_hint }}</span>
+              <el-button
+                v-if="tool.autoInstall"
+                size="small"
+                type="primary"
+                :loading="tool.installing"
+                :disabled="tool.installing || tool.installingLocal"
+                @click="installTool(tool.name)"
+              >
+                {{ isMac ? '终端安装 (Homebrew)' : '下载安装到 Docsy' }}
+              </el-button>
+              <el-button
+                v-if="tool.autoInstall"
+                size="small"
+                :loading="tool.installingLocal"
+                :disabled="tool.installing || tool.installingLocal"
+                @click="installToolFromPackage(tool.name)"
+              >
+                本地安装
+              </el-button>
+              <el-button size="small" @click="openToolDownload(tool)"> 下载页 </el-button>
+              <el-button v-if="tool.runtimeUrl && !isMac" size="small" @click="openExternalUrl(tool.runtimeUrl)">
+                VC++ 运行库
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </details>
     </el-card>
 
     <!-- Extensions & CLI Auto Installer -->
-    <el-card id="extensions-install" class="settings-section" shadow="never">
+    <el-card id="extensions-install" v-show="activeGroup === 'components'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
           <div class="card-header-title">
-            <span>配套扩展与 CLI 自动安装</span>
+            <span>可选扩展</span>
           </div>
           <div class="card-header-actions">
             <el-select v-model="extensionDownloadSource" size="small" style="width: 170px">
-              <el-option label="优先内置私有源（推荐）" value="mirror" />
+              <el-option label="自动选择下载源" value="mirror" />
               <el-option label="GitHub 官方源" value="github" />
             </el-select>
             <el-button size="small" :loading="loadingExtensions" @click="loadExtensionsStatus">
@@ -352,11 +365,7 @@
           </div>
         </div>
       </template>
-      <p class="section-desc">
-        可自动从内置私有发布源（不可用时回退 GitHub）下载并解压 <code>docsy-cli</code>（含 AI <code>SKILL.md</code>）与
-        Chrome / Vivaldi 网页矢量长图采集扩展包；浏览器扩展解压后可在 <code>chrome://extensions</code> 或
-        <code>vivaldi://extensions</code> 开启开发者模式「加载已解压的扩展程序」。
-      </p>
+      <p class="section-desc">网页采集扩展下载后，请在浏览器扩展管理页开启开发者模式并加载解压后的目录。</p>
       <div class="tool-list">
         <div v-for="ext in extensionsList" :key="ext.id" class="tool-item">
           <div class="tool-info">
@@ -417,7 +426,7 @@
       </div>
     </el-card>
 
-    <el-card class="settings-section" shadow="never">
+    <el-card id="settings-menu" v-show="activeGroup === 'general'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
           <span>主菜单</span>
@@ -440,9 +449,9 @@
     </el-card>
 
     <!-- App Settings -->
-    <el-card class="settings-section" shadow="never">
+    <el-card id="settings-preferences" v-show="activeGroup === 'advanced'" class="settings-section" shadow="never">
       <template #header>
-        <span>应用设置</span>
+        <span>自定义工具路径</span>
       </template>
       <el-form class="compact-options" label-width="132px" size="small">
         <el-form-item>
@@ -472,10 +481,10 @@
     </el-card>
 
     <!-- GitHub Proxy & Acceleration Settings -->
-    <el-card class="settings-section" shadow="never">
+    <el-card id="settings-network" v-show="activeGroup === 'advanced'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
-          <span>GitHub 镜像与下载加速 (网络优化)</span>
+          <span>下载与网络</span>
           <el-button size="small" type="primary" plain :loading="testingProxies" @click="runProxySpeedTest">
             <el-icon><Refresh /></el-icon>
             测试各节点延迟
@@ -569,10 +578,10 @@
     </el-card>
 
     <!-- Diagnostics -->
-    <el-card class="settings-section" shadow="never">
+    <el-card id="settings-diagnostics" v-show="activeGroup === 'advanced'" class="settings-section" shadow="never">
       <template #header>
         <div class="card-header">
-          <span>系统与环境诊断信息</span>
+          <span>诊断与日志</span>
         </div>
       </template>
       <el-descriptions :column="2" border size="small">
@@ -585,7 +594,7 @@
       <div class="diag-actions">
         <el-button type="primary" size="small" :loading="composingLogEmail" @click="sendLogEmail">
           <el-icon><Message /></el-icon>
-          发送日志给作者
+          创建反馈邮件草稿
         </el-button>
         <el-button size="small" @click="openLogDir">打开日志目录</el-button>
         <el-button size="small" @click="openLogFile">打开当前日志</el-button>
@@ -602,7 +611,8 @@
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
 import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { settingsSections } from '../../../core/toolCatalog.js'
+import { useRoute, useRouter } from 'vue-router'
 import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
 import { defaultMenuOrder, getMenuModules } from '../../../core/moduleRegistry.js'
@@ -614,6 +624,22 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { isMac, installToolViaTerminal, openToolDownloadWithGuide } from '../../../core/terminalInstall.js'
 
 const route = getCurrentInstance() ? useRoute() : null
+const router = getCurrentInstance() ? useRouter() : null
+const groups = [
+  { key: 'general', title: '常规', sections: ['update', 'menu'] },
+  { key: 'components', title: '组件与扩展', sections: ['tools', 'extensions'] },
+  { key: 'advanced', title: '高级', sections: ['preferences', 'network', 'diagnostics'] },
+]
+const activeGroup = computed(
+  () => groups.find((group) => group.sections.includes(route?.query?.section))?.key || 'general',
+)
+const toolDetails = ref(null)
+const featureLabels = { qpdf: '复杂 PDF 兼容处理', poppler: 'PDF 预览与页眉页脚检测', ffmpeg: '视频抽帧' }
+function chooseGroup(group) {
+  const section = group.sections[0]
+  if (route?.query?.section === section) return scrollToRequestedSection(section)
+  router?.replace({ name: 'settings', query: { section } })
+}
 const appStore = useAppStore()
 const updaterStore = useUpdaterStore()
 const packageVersion = import.meta.env.PACKAGE_VERSION || ''
@@ -654,11 +680,26 @@ const extensionsList = ref([
 const extLoadingMap = reactive({})
 const activeInstallTimers = new Set()
 const menuModules = getMenuModules()
-const hasMissingTools = computed(() => tools.some((tool) => !tool.status?.available))
+const platformTools = computed(() => tools.filter((tool) => !isMac || tool.name !== 'wps'))
+const primaryTools = computed(() => platformTools.value.filter((tool) => tool.autoInstall))
+const officeTools = computed(() => platformTools.value.filter((tool) => !tool.autoInstall))
+const officeReady = computed(() => officeTools.value.some((tool) => tool.status.available))
+const officeSummary = computed(() => {
+  if (officeReady.value)
+    return officeTools.value
+      .filter((tool) => tool.status.available)
+      .map((tool) => tool.label)
+      .join('、')
+  if (officeTools.value.some((tool) => tool.checking || tool.probeState === 'pending')) return '正在检测转换工具…'
+  if (officeTools.value.some((tool) => tool.probeState === 'error')) return '未能完成检测，请重新检测'
+  return officeTools.value.map((tool) => tool.label).join('、') + '，安装任一即可'
+})
+const hasMissingTools = computed(() => primaryTools.value.some((tool) => tool.probeState === 'unavailable'))
+const updateBusy = computed(() => updaterStore.installing || updaterStore.checking || updaterStore.saving)
 const currentAppVersion = computed(
   () => updaterStore.status?.currentVersion || diagnostic.value.version || packageVersion || '开发版',
 )
-const updateTargetLabel = computed(() => updaterStore.status?.targetPath || '开发运行模式')
+const updateTargetLabel = computed(() => updaterStore.status?.targetPath || '检查更新后显示')
 const updateLastCheckedLabel = computed(
   () => updaterStore.status?.lastCheckedAt || updaterStore.config.lastCheckedAt || '尚未检查',
 )
@@ -759,16 +800,21 @@ function openUpdateReleasePage() {
   openExternalUrl(updaterStore.status?.releaseUrl || updaterStore.status?.assetUrl || fallbackUrl)
 }
 
-async function scrollToUpdateSectionIfNeeded() {
-  if (route?.query?.section !== 'update') return
+async function scrollToRequestedSection(section = route?.query?.section) {
+  const item = settingsSections.find((entry) => entry.key === section)
+  if (!item) return
   await nextTick()
-  document.getElementById('app-update')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const target = document.getElementById(item.id)
+  if (!target) return
+  target.scrollIntoView({ block: 'start' })
+  target.tabIndex = -1
+  target.focus({ preventScroll: true })
 }
 
 watch(
   () => route?.query?.section,
   () => {
-    void scrollToUpdateSectionIfNeeded()
+    void scrollToRequestedSection()
   },
 )
 const menuSettingsItems = computed(() =>
@@ -781,7 +827,7 @@ const tools = reactive([
   {
     name: 'qpdf',
     label: 'qpdf',
-    description: 'PDF 合并、拆分、叠加和结构处理',
+    description: '复杂 PDF 的兼容回退、叠加和结构处理',
     status: defaultToolStatus(),
     probeState: 'pending',
     probeError: '',
@@ -1034,7 +1080,7 @@ async function checkTools() {
   if (checkingTools.value) return
   checkingTools.value = true
   try {
-    await Promise.all(tools.map(checkTool))
+    await Promise.all(platformTools.value.map(checkTool))
     syncDiagnosticToolStatus()
   } finally {
     checkingTools.value = false
@@ -1048,7 +1094,7 @@ async function checkTool(tool) {
   tool.probeError = ''
   try {
     const result = await tauriCallSafe('check_external_tool', { toolName: tool.name })
-    if (result.ok) {
+    if (result.ok && typeof result.data?.available === 'boolean') {
       tool.status = result.data
       tool.probeState = result.data?.available ? 'available' : 'unavailable'
     } else {
@@ -1383,15 +1429,28 @@ async function copyExtensionPath(value, label) {
   }
 }
 
+let toolsLoaded = false
+let extensionsLoaded = false
+async function loadGroup(group) {
+  if (group === 'general') return
+  if (!toolsLoaded) {
+    toolsLoaded = true
+    void checkTools()
+  }
+  if (group === 'components' && !extensionsLoaded) {
+    extensionsLoaded = true
+    void loadManagedToolsDir()
+    void loadExtensionsStatus()
+  }
+}
+watch(activeGroup, loadGroup)
 onMounted(() => {
   loadSettings()
   void updaterStore.ensureProgressListener()
   void updaterStore.loadConfig()
-  loadManagedToolsDir()
   loadDiagnostic()
-  checkTools()
-  void loadExtensionsStatus()
-  void scrollToUpdateSectionIfNeeded()
+  void loadGroup(activeGroup.value)
+  void scrollToRequestedSection()
 })
 
 onUnmounted(() => {
@@ -1401,7 +1460,70 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.section-links button[aria-pressed='true'] {
+  background: var(--docsy-primary);
+  color: white;
+}
+.auto-update-row,
+.capability {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 2px;
+  font-size: 14px;
+}
+.capability + .capability,
+.settings-disclosure {
+  border-top: 1px solid var(--docsy-border-subtle);
+}
+.capability p,
+.auto-update-row p,
+.component-note,
+.last-check {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--docsy-text-muted);
+}
+.ready-label {
+  color: var(--docsy-primary);
+  font-size: 13px;
+}
+.settings-disclosure summary {
+  cursor: pointer;
+  padding: 12px 0 4px;
+  color: var(--docsy-primary);
+  font-size: 13px;
+}
+.settings-disclosure[open] summary {
+  margin-bottom: 12px;
+}
+.section-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.section-links button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--docsy-primary);
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.section-links button[aria-pressed='false']:hover,
+.section-links button[aria-pressed='false']:focus-visible {
+  background: #e3eee8;
+}
+.settings-section:focus-visible {
+  outline: 2px solid var(--docsy-primary);
+  outline-offset: -2px;
+}
 .settings-section {
+  scroll-margin-top: 8px;
   margin-bottom: 10px;
   border-color: var(--docsy-border-subtle);
   border-radius: var(--docsy-radius);

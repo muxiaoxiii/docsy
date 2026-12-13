@@ -40,9 +40,14 @@
     <div class="section">
       <div class="section-heading">
         <h2>开始处理</h2>
-        <span>选择一个工作空间</span>
+        <span v-if="homeCards.length">选择一个工作空间</span>
       </div>
-      <div class="cards">
+      <el-empty v-if="!homeCards.length" description="所有工作空间已隐藏" :image-size="64">
+        <el-button type="primary" @click="router.push({ name: 'settings', query: { section: 'menu' } })">
+          管理主菜单
+        </el-button>
+      </el-empty>
+      <div v-else class="cards">
         <button
           v-for="card in homeCards"
           :key="card.route"

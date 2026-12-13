@@ -288,6 +288,7 @@ export function useEvidencePdfPreview({
   })
 
   function refreshPreview() {
+    truePreviewRequestSeq += 1
     truePreview.value = null
     previewReloadKey.value += 1
   }
@@ -330,6 +331,7 @@ export function useEvidencePdfPreview({
       return
     }
 
+    const snapshot = JSON.stringify([item, removeAnnotations.value, annotationKinds.value])
     const result = await tauriCallSafe('preview_pdf_header_footer', {
       args: {
         job: item,
@@ -344,7 +346,15 @@ export function useEvidencePdfPreview({
     if (
       requestSeq !== truePreviewRequestSeq ||
       selectedOverlayFile.value?.path !== requestPath ||
-      previewPage.value !== requestPage
+      previewPage.value !== requestPage ||
+      snapshot !==
+        JSON.stringify([
+          buildHeaderFooterItems(overlayRows.value, currentRules.value, overlayOutputDir.value).find(
+            (candidate) => candidate.inputPath === requestPath,
+          ),
+          removeAnnotations.value,
+          annotationKinds.value,
+        ])
     ) {
       truePreviewLoading.value = false
       return

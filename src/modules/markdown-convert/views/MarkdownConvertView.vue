@@ -1631,7 +1631,7 @@ defineExpose({
 }
 
 /* ── Responsive Stacking ── */
-@media (max-width: 1180px) {
+@media (max-width: 960px) {
   .convert-workspace {
     grid-template-columns: 1fr !important;
     gap: 14px;

@@ -43,3 +43,7 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - Lossless optimization uses the exported XObject pruner, recompresses Flate streams while retaining predictors, and rewrites trailer references when deduplicating resources (`crates/cos/src/object.rs`, `crates/organize/src/dedupe.rs`).
 
 *(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic).*
+
+## Docsy extraction regression checks
+
+The local organize patch tracks font usage across all selected pages and writes inline Form XObject resources back under the stream's Resources dictionary. Preserve the conservative handling of damaged streams, Type 3 fonts, annotations and interactive forms. When replacing the backend, run the application-level test `extraction_collects_shared_fonts_and_inline_form_images_without_losing_drawn_resources` and verify actual object retention on single-page and multi-page output.

@@ -33,7 +33,7 @@
             type="button"
             class="queue-drag-handle"
             title="拖动调整顺序"
-            aria-label="拖动调整顺序"
+            :aria-label="'拖动调整第 ' + (index + 1) + ' 个文件的顺序'"
             @pointerdown.stop="!busy && start(index, $event)"
             @pointermove.stop="handleMove"
             @pointerup.stop="handleFinish"
@@ -41,19 +41,21 @@
           >
             <el-icon><Rank /></el-icon>
           </button>
+          <span class="queue-number" aria-hidden="true">{{ String(index + 1).padStart(2, '0') }}</span>
           <slot name="leading" :item="item" :index="index" />
           <div class="queue-item-main">
             <button
               v-if="selectable"
               type="button"
               class="queue-select-name"
+              :aria-pressed="selectedIndex === index"
               :disabled="busy"
-              :title="itemLabel(item)"
+              :title="item.path || itemLabel(item)"
               @click="$emit('select', index)"
             >
               {{ itemLabel(item) }}
             </button>
-            <div v-else class="queue-item-name" :title="itemLabel(item)">{{ itemLabel(item) }}</div>
+            <div v-else class="queue-item-name" :title="item.path || itemLabel(item)">{{ itemLabel(item) }}</div>
             <div v-if="$slots.meta" class="queue-item-meta">
               <slot name="meta" :item="item" :index="index" />
             </div>
@@ -66,6 +68,7 @@
                 link
                 size="small"
                 type="danger"
+                :aria-label="'移除 ' + itemLabel(item)"
                 @click="$emit('remove', index)"
               >
                 移除
@@ -361,5 +364,36 @@ function itemKey(item, index) {
 
 .queue-empty {
   margin: 10px;
+}
+
+.queue-number {
+  flex: none;
+  color: var(--docsy-text-muted);
+  font:
+    500 12px ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.queue-item.is-selected {
+  box-shadow: inset 3px 0 var(--docsy-primary);
+}
+.queue-item.is-selected .queue-number {
+  color: var(--docsy-primary);
+  font-weight: 700;
+}
+.queue-select-name,
+.queue-item-name {
+  font-size: 13px;
+  font-weight: 550;
+}
+.queue-item-actions {
+  max-width: 48%;
+  justify-content: flex-end;
+}
+.queue-item-actions:empty {
+  display: none;
+}
+.queue-list {
+  grid-template-columns: minmax(0, 1fr);
 }
 </style>

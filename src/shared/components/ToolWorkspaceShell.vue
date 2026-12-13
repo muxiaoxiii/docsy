@@ -147,20 +147,6 @@ defineProps({
   background: transparent;
 }
 
-@media (max-height: 760px) {
-  .tool-workspace {
-    padding: 10px 14px;
-  }
-
-  .workspace-header {
-    padding: 12px 16px;
-  }
-
-  .workspace-heading h2 {
-    font-size: 18px;
-  }
-}
-
 @media (max-width: 760px) {
   .tool-workspace {
     padding: 16px;
@@ -184,6 +170,36 @@ defineProps({
   .workspace-actions {
     align-items: stretch;
   }
+}
+
+@media (max-height: 760px) {
+  .tool-workspace {
+    padding: 10px 14px;
+  }
+  .workspace-header {
+    padding: 10px 14px;
+    gap: 10px;
+  }
+  .workspace-heading h2 {
+    font-size: 17px;
+  }
+  .workspace-heading p {
+    margin-top: 3px;
+    font-size: 12px;
+  }
+  .workspace-toolbar,
+  .workspace-content,
+  .workspace-actions {
+    margin-top: 7px;
+  }
+}
+.workspace-header,
+.workspace-toolbar,
+.workspace-actions {
+  flex-shrink: 0;
+}
+.workspace-actions {
+  flex-wrap: wrap;
 }
 </style>
 

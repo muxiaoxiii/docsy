@@ -446,6 +446,17 @@ describe('长图处理界面链路', () => {
     expect(state.longSliceFiles.value[0].statusType).toBe('success')
   })
 
+  it('新长图预览失败时清除上一份文件的图像并允许重试', async () => {
+    const state = PdfToolsView.setup({}, { expose: vi.fn() })
+    state.longSliceFiles.value = [{ path: '/next.png', name: 'next.png' }]
+    state.currentLongSlicePreview.value = { previewDataUrl: 'stale' }
+    tauriCallSafe.mockResolvedValueOnce({ok: false, error:'读取失败'})
+    await state.refreshPreview()
+    expect(state.currentLongSlicePreview.value).toBeNull()
+    expect(state.slicePreviewError.value).toBeTruthy()
+    expect(state.previewLoading.value).toBe(false)
+  })
+
   it('快速切换文件时忽略过期的预览响应', async () => {
     const state = PdfToolsView.setup({}, { expose: vi.fn() })
     let resolveFirst

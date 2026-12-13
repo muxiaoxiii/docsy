@@ -50,6 +50,39 @@ describe('evidence mixed import recovery', () => {
     )
   })
   afterEach(() => vi.unstubAllGlobals())
+  it('移除或移动其他证据时保持当前预览文件和页码', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = ['/a.pdf', '/b.pdf', '/c.pdf'].map((path) => ({ ...createEvidenceFile(path), pages: 3 }))
+    state.selectedOverlayIndex.value = 1
+    await Promise.resolve()
+    state.previewPage.value = 2
+    state.moveOverlayFile(0, 1)
+    await Promise.resolve()
+    expect(state.selectedOverlayFile.value.path).toBe('/b.pdf')
+    state.moveOverlayFile(0, 1)
+    state.removeOverlayFile(0)
+    await Promise.resolve()
+    expect(state.selectedOverlayFile.value.path).toBe('/b.pdf')
+    expect(state.previewPage.value).toBe(2)
+  })
+  it('真实预览返回前更改处理规则时丢弃过期结果', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = [{ ...createEvidenceFile('/a.pdf'), pages: 3 }]
+    await Promise.resolve()
+    let complete
+    tauriCallSafe.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve
+        }),
+    )
+    const pending = state.renderTruePreview()
+    state.normalizeA4.value = !state.normalizeA4.value
+    complete({ ok: true, data: { imageDataUrl: 'stale' } })
+    await pending
+    expect(state.truePreview.value).toBeNull()
+    expect(state.truePreviewLoading.value).toBe(false)
+  })
   it('手动导出按当前列表、刷新页数并按空白页设置计算目录', async () => {
     const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
     state.overlayFiles.value = ['/b.pdf', '/a.pdf'].map((path) => ({ ...createEvidenceFile(path), pages: 99 }))

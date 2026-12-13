@@ -249,6 +249,7 @@
 </template>
 
 <script setup>
+import { useToolSection } from '../../../core/composables/useToolSection.js'
 import { useResponsiveTabs } from '../../../shared/composables/useResponsiveTabs.js'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
 import TemplateBuildTab from '../components/TemplateBuildTab.vue'
@@ -423,6 +424,7 @@ const {
   openRenderedOutputDir,
   syncReferenceSourceFromKey,
 } = useTemplateState()
+useToolSection('template', activeTab, ['build', 'render', 'history', 'settings'])
 </script>
 
 <style scoped>

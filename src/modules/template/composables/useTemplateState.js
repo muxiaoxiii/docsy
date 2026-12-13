@@ -1,3 +1,4 @@
+import { hasDesktopRuntime } from '../../../core/desktopRuntime.js'
 /**
  * Central composable for TemplateView — holds all state, computed properties,
  * and operations for the template module.
@@ -587,6 +588,7 @@ export function useTemplateState() {
   }
 
   watch(activeTab, (tab) => {
+    if (!hasDesktopRuntime()) return
     if (tab === 'history' && historyRuns.value.length === 0) {
       void loadTemplateHistoryRuns()
     } else if (tab === 'settings' && templateDatabase.value.length === 0) {
@@ -615,7 +617,7 @@ export function useTemplateState() {
       applyFillUiDemo()
     } else if (shouldUseBuildUiDemo()) {
       applyBuildUiDemo()
-    } else {
+    } else if (hasDesktopRuntime()) {
       void initTemplateData()
     }
 

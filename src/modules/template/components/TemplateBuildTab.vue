@@ -3,11 +3,11 @@
     <div class="panel source-panel" :class="{ 'has-source': sourceDocx, 'is-empty': !sourceDocx }">
       <div class="panel-header">
         <div>
-          <h3>导入标黄 Word</h3>
-          <p>在 Word 里把可替换文字或勾选符号标黄，再导入确认字段。</p>
+          <h3>{{ sourceDocx ? '模板源文件' : '导入标黄 Word' }}</h3>
+          <p v-if="!sourceDocx">在 Word 里把可替换文字或勾选符号标黄，再导入确认字段。</p>
         </div>
         <el-button v-if="sourceDocx" :disabled="saving" :loading="scanning" @click="$emit('select-source-docx')"
-          >选择 Word</el-button
+          >更换 Word</el-button
         >
       </div>
 
@@ -931,6 +931,7 @@ defineExpose({ fieldTableRef, sourcePreviewRef, documentPreviewRef })
 <style scoped>
 .workspace {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 100%;
   align-content: start;
   gap: 14px;
@@ -1677,4 +1678,8 @@ p {
 .reference-actions :deep(.el-button + .el-button) {
   margin-left: 0;
 }
+
+.workspace > .panel { min-width: 0; }
+.source-panel.has-source .panel-header { flex-direction: row; justify-content: space-between; flex-wrap: wrap; }
+.source-panel :deep(.el-descriptions__content) { overflow-wrap: anywhere; }
 </style>

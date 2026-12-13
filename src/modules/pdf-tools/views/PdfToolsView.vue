@@ -534,45 +534,46 @@
                     </button>
                   </template>
                 </el-table-column>
-                <el-table-column type="index" label="#" width="44" />
-                <el-table-column label="文件名" min-width="170">
+                <el-table-column label="文件名" min-width="115">
                   <template #default="{ row }">
-                    <el-input v-model="row.name" size="small" />
+                    <el-input v-model="row.name" size="small" aria-label="拆分文件名" />
                   </template>
                 </el-table-column>
-                <el-table-column label="起始页" width="120">
+                <el-table-column label="起始页" width="88">
                   <template #default="{ row }">
                     <el-input-number
                       v-model="row.pageStart"
+                      aria-label="起始页"
                       :min="1"
                       :max="splitPreviewMaxPage"
                       size="small"
                       controls-position="right"
-                      style="width: 96px"
+                      style="width: 76px"
                     />
                   </template>
                 </el-table-column>
-                <el-table-column label="结束页" width="120">
+                <el-table-column label="结束页" width="88">
                   <template #default="{ row }">
                     <el-input-number
                       v-model="row.pageEnd"
+                      aria-label="结束页"
                       :min="1"
                       :max="splitPreviewMaxPage"
                       size="small"
                       controls-position="right"
-                      style="width: 96px"
+                      style="width: 76px"
                     />
                   </template>
                 </el-table-column>
-                <el-table-column label="页数" width="64">
+                <el-table-column label="页数" width="48">
                   <template #default="{ row }">{{ splitRangePageCount(row) || '-' }}</template>
                 </el-table-column>
-                <el-table-column label="状态" width="72">
+                <el-table-column label="状态" width="68">
                   <template #default="{ row }">
                     <el-tag :type="splitRangeStatus(row).type" size="small">{{ splitRangeStatus(row).text }}</el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="操作" width="148">
+                <el-table-column label="操作" width="110">
                   <template #default="{ row, $index }">
                     <el-button link type="primary" size="small" @click.stop="previewSplitRange(row)">预览</el-button>
                     <el-button link type="primary" size="small" @click.stop="insertSplitRangeAfter($index)"
@@ -923,6 +924,9 @@
                     class="preview-image"
                     alt="A4 Preview"
                   />
+                  <div v-else-if="slicePreviewError" class="preview-placeholder" role="alert">
+                    {{ slicePreviewError }}<el-button size="small" @click="refreshPreview">重试预览</el-button>
+                  </div>
                   <div v-else class="preview-placeholder">正在生成预览…</div>
                 </div>
                 <div
@@ -1452,9 +1456,9 @@ async function inspectUnlockFiles(paths) {
         const item = reactive.find((f) => f.path === path)
         if (!item) continue
         item.inspecting = false
-        if (!result.ok) {
+        if (!result.ok || typeof result.data?.encrypted !== 'boolean') {
           item.encrypted = null
-          item.statusText = result.error || '检测失败'
+          item.statusText = result.error || '未获得有效检测结果，请重新添加文件'
           item.statusType = 'danger'
         } else if (result.data.encrypted) {
           item.encrypted = true
@@ -1656,8 +1660,8 @@ async function inspectAntiOcrFiles(paths) {
         ]).finally(() => clearTimeout(timer))
         const item = reactive.find((f) => f.path === path)
         if (!item) continue
-        if (!result.ok) {
-          item.statusText = result.error || '检测失败'
+        if (!result.ok || typeof result.data?.has_protection !== 'boolean') {
+          item.statusText = result.error || '未获得有效检测结果，请重新添加文件'
           item.statusType = 'danger'
         } else {
           item.hasAntiOcr = result.data.has_protection
@@ -1785,6 +1789,7 @@ const nextLongSlicePreview = ref(null)
 const compareNextSlice = ref(false)
 const currentPreviewPage = ref(1)
 const previewLoading = ref(false)
+const slicePreviewError = ref('')
 let longSlicePreviewRequestId = 0
 let longSlicePreviewTimer = null
 const longSliceEffectiveOutputDir = computed(() => {
@@ -1993,6 +1998,9 @@ async function refreshPreview() {
   longSlicePreviewTimer = null
   const requestId = ++longSlicePreviewRequestId
   const current = longSliceFiles.value[selectedLongSliceIndex.value]
+  slicePreviewError.value = ''
+  currentLongSlicePreview.value = null
+  nextLongSlicePreview.value = null
   if (!current) {
     currentLongSlicePreview.value = null
     previewLoading.value = false
@@ -2021,12 +2029,13 @@ async function refreshPreview() {
         if (requestId !== longSlicePreviewRequestId) return
         if (next.ok) nextLongSlicePreview.value = next.data
       }
-    } else if (!res.ok) {
+    } else {
+      slicePreviewError.value = userFacingError(res.error, '无法生成当前文件的预览')
       current.statusText = '解析失败'
       current.statusType = 'danger'
     }
   } catch (err) {
-    if (requestId === longSlicePreviewRequestId) console.error('preview error', err)
+    if (requestId === longSlicePreviewRequestId) slicePreviewError.value = userFacingError(err, '预览失败')
   } finally {
     if (requestId === longSlicePreviewRequestId) previewLoading.value = false
   }
@@ -3600,7 +3609,7 @@ h3 {
   font-size: 13px;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 960px) {
   .split-main {
     grid-template-columns: 1fr !important;
   }
@@ -4038,4 +4047,9 @@ h3 {
     grid-row: 3;
   }
 }
+
+.split-list-panel { overflow-x: auto; }
+.split-preview { position: sticky; top: 0; }
+.range-table :deep(.cell) { padding-inline: 5px; }
+.range-table :deep(.el-button + .el-button) { margin-left: 3px; }
 </style>

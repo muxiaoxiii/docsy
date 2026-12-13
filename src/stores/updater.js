@@ -74,6 +74,7 @@ export const useUpdaterStore = defineStore('updater', () => {
   }
 
   async function saveConfig(patch = {}) {
+    if (saving.value || installing.value || checking.value) return { ok: false, error: '更新操作正在进行，请稍候' }
     saving.value = true
     error.value = ''
     try {
@@ -83,6 +84,13 @@ export const useUpdaterStore = defineStore('updater', () => {
         return { ok: false, error: error.value }
       }
       if (res.data) {
+        if (
+          (res.data.source && res.data.source !== config.value.source) ||
+          (res.data.mirrorUrl && res.data.mirrorUrl !== config.value.mirrorUrl)
+        ) {
+          status.value = null
+          progress.value = null
+        }
         config.value = { ...config.value, ...res.data }
         if (status.value) {
           status.value = {
@@ -101,17 +109,22 @@ export const useUpdaterStore = defineStore('updater', () => {
   }
 
   async function checkForUpdate({ silent = false } = {}) {
+    if (installing.value || saving.value) return { ok: false, error: '更新操作正在进行，请稍候' }
     if (checking.value) {
-      return { ok: Boolean(status.value), data: status.value, skippedInFlight: true }
+      return { ok: false, error: '正在检查更新，请稍候', skippedInFlight: true }
     }
     checking.value = true
     if (!silent) error.value = ''
     try {
       const call = silent ? tauriCallQuiet : tauriCallSafe
       const res = await call('check_app_update')
-      if (!res.ok) {
+      if (!res.ok || typeof res.data?.hasUpdate !== 'boolean') {
         const msg = userFacingError(res.error, '检查更新失败，请稍后重试')
-        if (!silent) error.value = msg
+        if (!silent) {
+          error.value = msg
+          status.value = null
+          progress.value = null
+        }
         return { ok: false, error: msg }
       }
       status.value = res.data || null
@@ -137,7 +150,7 @@ export const useUpdaterStore = defineStore('updater', () => {
     if (installing.value) {
       return { ok: false, error: '正在安装更新，请稍候' }
     }
-    await ensureProgressListener()
+    if (checking.value || saving.value) return { ok: false, error: '更新操作正在进行，请稍候' }
     installing.value = true
     error.value = ''
     progress.value = {
@@ -148,6 +161,7 @@ export const useUpdaterStore = defineStore('updater', () => {
       message: '正在准备下载更新…',
     }
     try {
+      await ensureProgressListener()
       const res = await tauriCallSafe('install_app_update', { autoRelaunch })
       if (!res.ok) {
         const msg = userFacingError(res.error, '下载或安装更新失败')
@@ -191,8 +205,8 @@ export const useUpdaterStore = defineStore('updater', () => {
     if (!hasDesktopRuntime() || autoCheckStarted) return
     autoCheckStarted = true
     await ensureProgressListener()
-    const loaded = await loadConfig()
-    if (loaded?.autoCheck === false) return
+    await loadConfig()
+    if (!autoCheckStarted) return
 
     startupTimer = setTimeout(() => {
       startupTimer = null

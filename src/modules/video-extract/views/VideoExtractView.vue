@@ -26,8 +26,9 @@
         <!-- FFmpeg Status -->
         <div class="section-block">
           <div class="section-title">FFmpeg 状态</div>
+          <div v-if="!hasDesktopRuntime()" class="status-row">请在桌面版检测 FFmpeg</div>
           <div
-            v-if="ffmpegLoading"
+            v-else-if="ffmpegLoading"
             v-loading="true"
             element-loading-text="检测中..."
             class="status-row status-loading"
@@ -391,14 +392,15 @@
           class="result-empty-state"
           scene="video-extract"
           :icon-url="videoFramesIconUrl"
-          title="等待视频与抽帧设置"
-          description="选择视频并设置抽帧频率或时间间隔，Docsy 会自动提取高画质图片序列。"
+          :title="extracting ? '正在抽帧' : videoPath ? '已选择视频' : '等待选择视频'"
+          :description="frameHint"
         >
           <template #actions>
             <el-button
               type="primary"
               plain
               size="default"
+              v-if="!videoPath"
               :disabled="extracting || analyzingSelection"
               @click="selectFile"
             >
@@ -420,7 +422,7 @@ import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
 import { tauriCallQuiet, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { commonSourceDirectory } from '../../../core/outputFiles.js'
 import { open } from '@tauri-apps/plugin-dialog'
-import { listenDesktop as listen } from '../../../core/desktopRuntime.js'
+import { hasDesktopRuntime, listenDesktop as listen } from '../../../core/desktopRuntime.js'
 import { CircleCheckFilled, WarningFilled, VideoCamera, UploadFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
@@ -1287,6 +1289,16 @@ function fillVideoEndTime() {
   if (duration > 0) settings.endTime = formatTimestampHms(duration)
 }
 
+const frameHint = computed(() => {
+  if (!videoPath.value) return '选择视频，设置抽帧频率或时间间隔。'
+  if (extracting.value) return '完成后可在这里筛选图片。'
+  if (!ffmpegStatus.available) return '请先在左侧配置 FFmpeg，再开始抽帧。'
+  if (settings.timestamp.enabled && !ffmpegStatus.has_drawtext) return '当前 FFmpeg 不支持时间戳，请关闭水印或安装完整版。'
+  if (!extractionEstimate.value.valid) return extractionEstimate.value.error
+  const count = extractionEstimate.value.estimatedFrames
+  return (count ? '预计提取 ' + count + ' 张图片。' : '') + '确认设置后，点击右上角「开始抽帧」。'
+})
+
 const extractionEstimate = computed(() => {
   const start = parseVideoTimestamp(settings.startTime)
   const end = parseVideoTimestamp(settings.endTime)
@@ -1342,10 +1354,14 @@ watch(
   { deep: true },
 )
 
-onActivated(checkFfmpeg)
+onActivated(() => {
+  if (!hasDesktopRuntime()) return
+  window.addEventListener('focus', checkFfmpeg)
+  void checkFfmpeg()
+})
 
 onMounted(async () => {
-  window.addEventListener('focus', checkFfmpeg)
+  if (!hasDesktopRuntime()) return
   await preference.start()
   restoreFrameDraft()
   unlistenAnalysisProgress = await listen('docsy-operation-progress', (event) => {
@@ -1354,7 +1370,6 @@ onMounted(async () => {
       analysisProgressText.value = event.payload?.label || analysisProgressText.value
     }
   })
-  checkFfmpeg()
 })
 
 onBeforeUnmount(() => {
@@ -1374,6 +1389,7 @@ onBeforeUnmount(() => {
 })
 
 onDeactivated(() => {
+  window.removeEventListener?.('focus', checkFfmpeg)
   dragging.value = false
   stopSettingsResize?.()
 })
@@ -1707,7 +1723,7 @@ useWindowFileDrop({
   line-height: 1.55;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 960px) {
   :deep(.workspace-content) {
     overflow: auto;
   }

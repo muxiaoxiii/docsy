@@ -1,3 +1,4 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('vue', async (original) => ({
@@ -21,7 +22,10 @@ import { openExternalUrl, tauriCallSafe } from '../../../core/tauriBridge.js'
 import AboutView from './AboutView.vue'
 
 describe('AboutView', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setActivePinia(createPinia())
+  })
 
   it('包含完整第三方开源声明文本并支持跳转更新日志', () => {
     const exposed = {}

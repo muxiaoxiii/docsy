@@ -35,6 +35,15 @@ describe('useUpdaterStore', () => {
     vi.useRealTimers()
   })
 
+  it('手动检查失败时清除旧版下载入口', async () => {
+    const store = useUpdaterStore()
+    store.applyExternalStatus({ hasUpdate: true, latestVersion: '2.0' })
+    mocks.tauriCallSafe.mockResolvedValueOnce({ ok: false, error: '离线' })
+    await store.checkForUpdate()
+    expect(store.status).toBeNull()
+    expect(store.error).toBe('离线')
+  })
+
   it('加载更新配置并计算未读更新徽标与忽略版本逻辑', async () => {
     const store = useUpdaterStore()
     mocks.tauriCallQuiet.mockResolvedValueOnce({
@@ -169,6 +178,39 @@ describe('useUpdaterStore', () => {
     await vi.advanceTimersByTimeAsync(2600)
     expect(mocks.tauriCallQuiet).toHaveBeenCalledWith('check_app_update')
     expect(store.hasUnreadUpdate).toBe(true)
+    store.dispose()
+  })
+  it('切换来源后旧版本不可安装，检查失败时不报告已是最新', async () => {
+    const store = useUpdaterStore()
+    store.applyExternalStatus({ hasUpdate: true, latestVersion: '2.0', source: 'mirror' })
+    mocks.tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { source: 'github' } })
+    await store.saveConfig({ source: 'github' })
+    expect(store.status).toBeNull()
+    mocks.tauriCallSafe.mockResolvedValueOnce({ ok: true, data: null })
+    expect((await store.checkForUpdate()).ok).toBe(false)
+    expect(store.error).toBeTruthy()
+  })
+
+  it('安装入口连续触发时只发送一个请求', async () => {
+    const store = useUpdaterStore()
+    mocks.tauriCallSafe.mockResolvedValue({ ok: true, data: {} })
+    const results = await Promise.all([store.installUpdate(), store.installUpdate()])
+    expect(results.map((result) => result.ok)).toEqual([true, false])
+    expect(mocks.tauriCallSafe).toHaveBeenCalledTimes(1)
+    store.dispose()
+  })
+
+  it('启动时关闭自动检查，重新开启后无需重启', async () => {
+    const store = useUpdaterStore()
+    mocks.tauriCallQuiet.mockResolvedValueOnce({ ok: true, data: { autoCheck: false } })
+    await store.initAutoCheck()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(mocks.tauriCallQuiet).not.toHaveBeenCalledWith('check_app_update')
+    mocks.tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { autoCheck: true } })
+    await store.saveConfig({ autoCheck: true })
+    mocks.tauriCallQuiet.mockResolvedValueOnce({ ok: true, data: { hasUpdate: false } })
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000)
+    expect(mocks.tauriCallQuiet).toHaveBeenCalledWith('check_app_update')
     store.dispose()
   })
 })

@@ -176,6 +176,7 @@
 </template>
 
 <script setup>
+import { useToolSection } from '../../../core/composables/useToolSection.js'
 import ImagePdfImportDialog from '../../../shared/pdf-tools/components/ImagePdfImportDialog.vue'
 import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
@@ -252,6 +253,7 @@ onMounted(
     }),
 )
 onBeforeUnmount(() => void preference.stop())
+useToolSection('evidence-pdf', activeTab, ['merge', 'split', 'scan'], incomingReady)
 </script>
 
 <style scoped>

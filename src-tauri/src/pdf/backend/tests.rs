@@ -1520,3 +1520,52 @@ fn merge_named_after_source_preserves_inputs_and_numbers_existing_outputs() {
         assert_eq!(Document::load(&b.output_path).unwrap().get_pages().len(), 3);
     }
 }
+
+#[test]
+fn extraction_collects_shared_fonts_and_inline_form_images_without_losing_drawn_resources() {
+    let (_guard, dir) = test_temp_dir("docsy_nested_resource_gc");
+    let input = dir.join("shared.pdf");
+    create_test_pdf(&input, 2, 595.0, 842.0);
+    let mut doc = Document::load(&input).unwrap();
+    let pages = doc.get_pages();
+    let res = doc.get_dictionary(pages[&1]).unwrap().get(b"Resources").unwrap().as_reference().unwrap();
+    let image = doc.add_object(Stream::new(
+        dictionary! {"Type"=>"XObject", "Subtype"=>"Image", "Width"=>256, "Height"=>256,
+            "ColorSpace"=>"DeviceGray", "BitsPerComponent"=>8}, vec![17; 65536],
+    ));
+    let form = doc.add_object(Stream::new(
+        dictionary! {"Type"=>"XObject", "Subtype"=>"Form", "BBox"=>vec![0.into(),0.into(),20.into(),20.into()],
+            "Resources"=>dictionary! {"XObject"=>dictionary! {"Hidden"=>image}}},
+        b"0 0 10 10 re f".to_vec(),
+    ));
+    let font = doc.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Courier"});
+    let resources = doc.get_dictionary_mut(res).unwrap();
+    resources.set("XObject", dictionary! {"Box"=>form, "Photo"=>image});
+    resources.get_mut(b"Font").unwrap().as_dict_mut().unwrap().set("Other", font);
+    for (number, extra) in [(1, b" /Box Do".as_slice()), (2, b" /Photo Do BT /Other 10 Tf (other) Tj ET".as_slice())] {
+        let id = doc.get_page_contents(pages[&number])[0];
+        doc.get_object_mut(id).unwrap().as_stream_mut().unwrap().content.extend_from_slice(extra);
+    }
+    doc.save(&input).unwrap();
+    for selection in [vec![1], vec![2], vec![1, 2]] {
+        let result = dispatch_extract(&ExtractRequest {
+            input_path: input.clone(),
+            pages: selection.clone(),
+            output_path: None,
+            output_dir: Some(dir.clone()),
+            preferred_backend: Some(BackendType::PdfCraft),
+        }).unwrap();
+        assert_eq!(result.backend, BackendType::PdfCraft);
+        let part = Document::load(result.output_path).unwrap();
+        let has_photo = part.objects.values().filter_map(|o| o.as_stream().ok())
+            .any(|s| s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image"));
+        let has_other = part.objects.values().filter_map(|o| o.as_dict().ok())
+            .any(|d| d.get(b"BaseFont").and_then(Object::as_name).ok() == Some(b"Courier"));
+        assert_eq!(has_photo, selection.contains(&2));
+        assert_eq!(has_other, selection.contains(&2));
+        if selection == [1] {
+            assert!(result.output_size < 4096);
+            assert!(part.extract_text(&[1]).unwrap().contains("Page 1"));
+        }
+    }
+}
