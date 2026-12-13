@@ -1,6 +1,6 @@
 {
   "name": "docsy",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "lint": "eslint src vite.config.js",
     "format:check": "prettier \"src/**/*.{js,vue,css}\" \"*.js\" \"*.json\" --check",
     "prepare:doc2x": "node scripts/prepare-doc2x.mjs",
+    "pretest": "node scripts/check-release-version.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
