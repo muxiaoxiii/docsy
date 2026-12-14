@@ -230,13 +230,43 @@
 
   var FALLBACK_CHANGELOG = [
     {
+      "version": "1.4.3",
+      "date": "2026-12-14",
+      "sections": [
+        {
+          "title": "证据拆分、预览加速与设置精简",
+          "items": [
+            "**证据拆分与 PDF 拆分交互重构**：拆分操作改为「从本页起新文件」（`[`）与「从下页起新文件」（`]`），解决翻到新文件首页切分时首页夹入上一文件末页的问题；同步修复自动边界检测对无页码封面页与相邻同总页数文档的切分逻辑。",
+            "**统一编辑与实时预览反馈**：表格内单击直接编辑页码和名称、双击页码即时跳转预览；预览区新增 `-5 / +5` 快捷跳页、当前页分段归属徽标、行内快速改名与下一页缩略图快捷切分按钮。",
+            "**PDF 预览渲染与翻页加速**：后端采用 PNG IHDR 零解码尺寸读取与字体配置单次初始化，前端接入同步缓存直出、相邻页后台预取及缩略图共享 DPI，大幅缩短连续翻页等待时间。",
+            "**自动更新内置化与设置页精简**：收拢内部更新通道机制并支持自动静默回退，移除设置页冗余的发布地址配置与来源切换选项。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.4.2",
+      "date": "2026-12-13",
+      "sections": [
+        {
+          "title": "证据处理、文件预览与设置",
+          "items": [
+            "分项证据合并按文件顺序、页面与页码、输出设置分步操作，预览支持整页适配和缩放。合并证据拆分可直接核对每段首末页。",
+            "优化导入后的文件列表、小窗口布局和预览失败反馈，避免切换文件后显示旧预览。",
+            "设置归为常规、组件与扩展、高级。按需检测组件，统一关于页和设置页的更新状态，避免重复安装和检查失败后残留旧下载入口。",
+            "修复 Rust 拆分时嵌套表单资源中未使用的图片被保留的问题，并清理可确认未使用的字体。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.3.0",
       "date": "2026-12-08",
       "sections": [
         {
           "title": "新增与升级",
           "items": [
-            "**双源自动更新与内置支持包私有源**：支持 GitHub Releases 与私有发布源切换与 SHA-256 校验，设置页支持一键通过内置私有源（含回退）自动下载外部支持组件、docsy-cli 与浏览器采集扩展包。",
+            "**自动更新与一键扩展安装**：内置原生 SHA-256 校验更新引擎，支持启动自动检测与应用内升级；设置页支持一键自动下载外部支持组件、`docsy-cli` 与浏览器采集扩展包。",
             "**Chrome / Vivaldi 网页矢量长图扩展与双 PPI 引擎**：纯本地无 VIP 限制导出连续矢量长页或标准分页 PDF，支持自动/交互式双 PPI（正文原图保真 + 外围低画质降采），直接回传 Docsy。",
             "**长图高精度切片与常规裁剪 PPI 降采**：长图模块新增 PDF 矢量保真切片、4 档清晰度预设、占位符变量与批量全字段页眉页脚设置；常规 PDF 裁剪新增目标 PPI 降采压缩选项。",
             "**全功能 `docsy-cli` 与 AI 扩展包**：支持无界面运行 Docsy 全部核心功能并输出结构化 `--json`，内置 `SKILL.md` 与双源官网下载入口。"
@@ -432,10 +462,10 @@
       privateAssetMap.windows = win.name;
     }
 
-    setText('dl-mac-mirror', '私有加速源 · v' + latest.version);
-    setText('dl-mac-intel-mirror', '私有源 · Intel 版 v' + latest.version);
-    setText('dl-win-mirror', '私有加速源 · v' + latest.version);
-    setText('dl-win-x86-mirror', '私有源 · 32位版 v' + latest.version);
+    setText('dl-mac-mirror', '高速下载 · v' + latest.version);
+    setText('dl-mac-intel-mirror', '高速下载 · Intel 版 v' + latest.version);
+    setText('dl-win-mirror', '高速下载 · v' + latest.version);
+    setText('dl-win-x86-mirror', '高速下载 · 32位版 v' + latest.version);
 
     if (intel) privateAssetMap['macos-intel'] = intel.name;
     else privateAssetMap['macos-intel'] = 'Docsy_' + latest.version + '_x64.dmg';
@@ -451,8 +481,8 @@
         : 'docsy-cli_' + extVersion + '_macos-aarch64.tar.gz');
     privateAssetMap['web-capture'] = (webAsset && webAsset.name) || 'docsy-web-capture_' + extVersion + '.zip';
 
-    setText('dl-ext-cli-mirror', '私有加速源 · v' + extVersion);
-    setText('dl-ext-web-mirror', '私有加速源 · v' + extVersion);
+    setText('dl-ext-cli-mirror', '高速下载 · v' + extVersion);
+    setText('dl-ext-web-mirror', '高速下载 · v' + extVersion);
     var releaseTagUrl = FALLBACK.githubUrl + '/tag/' + (latest.tag || 'v' + latest.version);
     setAttr('dl-ext-cli-link', 'href', (cliAsset && (cliAsset.github_url || cliAsset.url)) || releaseTagUrl);
     setAttr('dl-ext-web-link', 'href', (webAsset && (webAsset.github_url || webAsset.url)) || releaseTagUrl);

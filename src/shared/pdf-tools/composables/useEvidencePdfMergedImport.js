@@ -185,6 +185,22 @@ export function useEvidencePdfMergedImport({
   const selectedMergedImportRange = computed(
     () => mergedImportPlan.value?.items?.[selectedMergedImportIndex.value] || null,
   )
+  const previewPageRange = computed(() => {
+    const page = Number(previewPage.value || 1)
+    return (
+      (mergedImportPlan.value?.items || []).find(
+        (item) => Number(item.pageStart) > 0 && Number(item.pageEnd) >= Number(item.pageStart) && page >= item.pageStart && page <= item.pageEnd,
+      ) || null
+    )
+  })
+  const isPreviewPageAtRangeStart = computed(() => {
+    const page = Number(previewPage.value || 1)
+    return (mergedImportPlan.value?.items || []).some((item) => Number(item.pageStart) === page)
+  })
+  const isNextPageAtRangeStart = computed(() => {
+    const nextPage = Number(previewPage.value || 1) + 1
+    return (mergedImportPlan.value?.items || []).some((item) => Number(item.pageStart) === nextPage)
+  })
   const mergedImportUndoStack = computed({
     get: () => mergedImportPlan.value?.undoStack || [],
     set: (value) => {
@@ -760,7 +776,13 @@ export function useEvidencePdfMergedImport({
     selectedMergedImportIndex.value = activeIndex >= 0 ? activeIndex : newIndex
     previewPage.value = displayed
     truePreview.value = null
-    if (alreadySplit) ElMessage.info?.('此处已经分段，无需重复拆分')
+    if (alreadySplit) {
+      ElMessage.info?.('此处已经分段，无需重复拆分')
+    } else {
+      const created = items[newIndex]
+      const createdName = created?.name ? `「${created.name}」` : ''
+      ElMessage.success?.(`已从第 ${target} 页起新文件${createdName}（前段至第 ${target - 1} 页）`)
+    }
     return !alreadySplit
   }
 
@@ -791,8 +813,9 @@ export function useEvidencePdfMergedImport({
   }
 
   // Inputs are drafts until change/Enter/blur, so the undo snapshot retains
-  // the original interval. Clicking the endpoint itself only navigates.
-  function updateMergedRangeBoundary(index, value, boundary) {
+  // the original interval. Editing in the range table never hijacks previewPage;
+  // double-clicking a page number (or clicking preview buttons) jumps preview.
+  function updateMergedRangeBoundary(index, value, boundary, { navigate = false } = {}) {
     const plan = mergedImportPlan.value
     if (!plan) return
     if (typeof index === 'object') index = plan.items.indexOf(index)
@@ -800,14 +823,16 @@ export function useEvidencePdfMergedImport({
     const newIndex = runMergedImportMutation(() =>
       editSplitRangeBoundary(plan.items, index, value, plan.totalPages, boundary),
     )
-    if (Number.isInteger(newIndex) && newIndex >= 0) selectMergedImportRange(plan.items[newIndex], boundary)
+    if (Number.isInteger(newIndex) && newIndex >= 0) {
+      selectMergedImportRange(plan.items[newIndex], navigate ? boundary : null)
+    }
   }
 
   function onMergedRangeStartChanged(index, value) {
-    updateMergedRangeBoundary(index, value, 'start')
+    updateMergedRangeBoundary(index, value, 'start', { navigate: false })
   }
   function onMergedRangeEndChanged(index, value) {
-    updateMergedRangeBoundary(index, value, 'end')
+    updateMergedRangeBoundary(index, value, 'end', { navigate: false })
   }
 
   function applyMergedRangeBatch({ inputPath, rangeId, pageStart, pageEnd, items }) {
@@ -1013,6 +1038,9 @@ export function useEvidencePdfMergedImport({
     fillMergedImportGaps,
     splitRangeRowKey,
     selectedMergedImportRange,
+    previewPageRange,
+    isPreviewPageAtRangeStart,
+    isNextPageAtRangeStart,
     canUndoMergedImport,
     canRedoMergedImport,
     canMergeCurrentMergedImportRange,

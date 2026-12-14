@@ -794,7 +794,7 @@
                 <span>{{
                   splitActionableWarnings.length
                     ? `${splitActionableWarnings.length} 项待核对：${splitActionableWarnings[0]}`
-                    : '起止页只修改当前行；新增、合并和删除均单独操作。'
+                    : '表内单击编辑页码，双击页码跳转预览；右侧预览按钮点击即刻刷新。'
                 }}</span>
               </el-tooltip>
             </div>
@@ -871,6 +871,8 @@
                         :value="row.pageStart == null ? null : Number(row.pageStart)"
                         :max="mergedImportPlan.totalPages || 999999"
                         :label="'第 ' + ($index + 1) + ' 段起始页'"
+                        navigable
+                        @focus="selectMergedImportRange(row, null)"
                         @navigate="selectMergedImportRange(row, 'start')"
                         @commit="(value) => onMergedRangeStartChanged(row, value)"
                       />
@@ -879,6 +881,8 @@
                         :value="row.pageEnd == null ? null : Number(row.pageEnd)"
                         :max="mergedImportPlan.totalPages || 999999"
                         :label="'第 ' + ($index + 1) + ' 段结束页'"
+                        navigable
+                        @focus="selectMergedImportRange(row, null)"
                         @navigate="selectMergedImportRange(row, 'end')"
                         @commit="(value) => onMergedRangeEndChanged(row, value)"
                       />
@@ -1495,13 +1499,48 @@
         </div>
         <div v-if="activePreviewFilePath" class="preview-controls">
           <div v-if="mergedImportPlan" class="merged-preview-toolbar">
+            <div class="preview-segment-bar" aria-label="当前页所属页段">
+              <template v-if="previewPageRange">
+                <el-tag size="small" :type="previewPagePositionTag.type" effect="light">
+                  {{ previewPagePositionTag.label }}
+                </el-tag>
+                <span class="preview-segment-range">
+                  {{ previewPageRange.pageStart }}–{{ previewPageRange.pageEnd }} 页
+                </span>
+                <el-input
+                  v-model="previewPageRange.name"
+                  size="small"
+                  class="preview-segment-name-input"
+                  placeholder="输入当前段文件名"
+                  aria-label="当前预览页所属文件名称"
+                  :disabled="mergedImportPlan.splitRequest || mergedBatchBusy"
+                  @focus="selectMergedImportRange(previewPageRange, null)"
+                />
+              </template>
+              <template v-else>
+                <el-tag size="small" type="warning" effect="light">未分配页</el-tag>
+                <span class="preview-segment-range">第 {{ previewPage }} 页不在任何页段中</span>
+              </template>
+            </div>
             <div class="merged-preview-primary-row action-row">
               <div class="control-cluster" role="group" aria-label="预览翻页">
                 <span class="toolbar-caption">浏览</span
                 ><el-button-group>
-                  <el-button size="small" :disabled="previewPage <= 1" @click="movePreviewPage(-1)">上一页</el-button
+                  <el-button
+                    size="small"
+                    :disabled="previewPage <= 1"
+                    title="往前跳 5 页（Shift + ←）"
+                    @click="movePreviewPage(-5)"
+                    >-5</el-button
+                  ><el-button size="small" :disabled="previewPage <= 1" @click="movePreviewPage(-1)">上一页</el-button
                   ><el-button size="small" :disabled="previewPage >= previewMaxPage" @click="movePreviewPage(1)"
                     >下一页</el-button
+                  ><el-button
+                    size="small"
+                    :disabled="previewPage >= previewMaxPage"
+                    title="往后跳 5 页（Shift + →）"
+                    @click="movePreviewPage(5)"
+                    >+5</el-button
                   > </el-button-group
                 ><SplitRangeBoundaryInput
                   :value="Number(previewPage)"
@@ -1538,35 +1577,35 @@
               </div>
             </div>
             <fieldset class="merged-preview-secondary-row" :disabled="mergedImportPlan.splitRequest || mergedBatchBusy">
-              <legend class="toolbar-caption">编辑页段</legend>
+              <legend class="toolbar-caption">拆分页段</legend>
               <div class="control-cluster" role="group" aria-label="拆分页段">
-                <el-button-group>
-                  <el-button
-                    size="small"
-                    type="primary"
-                    plain
-                    :disabled="previewPage <= 1"
-                    @click="splitMergedImportFromCurrentPage"
-                    :title="
-                      previewPage > 1
-                        ? `以 PDF 第 ${previewPage} 页作为新段首页，前段到第 ${previewPage - 1} 页`
-                        : '已是文档首页'
-                    "
-                    >本页前拆</el-button
-                  ><el-button
-                    size="small"
-                    type="primary"
-                    plain
-                    :disabled="previewPage >= previewMaxPage"
-                    @click="splitMergedImportAfterCurrentPage"
-                    :title="
-                      previewPage < previewMaxPage
-                        ? `以 PDF 第 ${previewPage} 页作为当前段末页，新段从第 ${previewPage + 1} 页开始`
-                        : '已是文档末页'
-                    "
-                    >本页后拆</el-button
-                  >
-                </el-button-group>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :disabled="previewPage <= 1 || isPreviewPageAtRangeStart"
+                  @click="splitMergedImportFromCurrentPage"
+                  :title="
+                    previewPage <= 1
+                      ? '已是文档首页'
+                      : isPreviewPageAtRangeStart
+                        ? `第 ${previewPage} 页已是当前段首页`
+                        : `以第 ${previewPage} 页作为新文件第 1 页，前段到第 ${previewPage - 1} 页（快捷键 [）`
+                  "
+                  >{{ isPreviewPageAtRangeStart && previewPage > 1 ? '已是段首' : '从本页起新文件' }}</el-button
+                >
+                <el-button
+                  size="small"
+                  :disabled="previewPage >= previewMaxPage || isNextPageAtRangeStart"
+                  @click="splitMergedImportAfterCurrentPage"
+                  :title="
+                    previewPage >= previewMaxPage
+                      ? '已是文档末页'
+                      : isNextPageAtRangeStart
+                        ? `第 ${previewPage + 1} 页已是下段首页`
+                        : `保留第 ${previewPage} 页为当前段末页，新文件从第 ${previewPage + 1} 页开始（快捷键 ]）`
+                  "
+                  >{{ isNextPageAtRangeStart ? '下页已分段' : '从下页起新文件' }}</el-button
+                >
               </div>
               <div class="control-cluster" role="group" aria-label="设置页段边界">
                 <el-button-group>
@@ -1685,7 +1724,11 @@
             :file-path="activePreviewFilePath"
             :page="previewPage"
             :max-page="previewMaxPage"
+            :scale="fitPage ? 1.6 : Math.max(1.6, zoom / 80)"
+            :show-split-action="Boolean(mergedImportPlan && !mergedImportPlan.splitRequest && !mergedBatchBusy)"
+            :split-disabled="isNextPageAtRangeStart"
             @select="(page) => (previewPage = page)"
+            @split-next="splitMergedImportAfterCurrentPage"
             @error="handlePreviewError"
           />
         </div>
@@ -3259,9 +3302,18 @@ const previewMaxPage = computed(() => {
 const previewPanelStyle = computed(() => ({
   flexBasis: `${Math.round(clampPreviewPanelRatio(previewPanelRatio.value) * 100)}%`,
 }))
+const previewPagePositionTag = computed(() => {
+  const seg = previewPageRange.value
+  const page = Number(previewPage.value || 1)
+  if (!seg) return { label: '未分配', type: 'warning' }
+  if (seg.pageStart === seg.pageEnd) return { label: '单页段', type: 'success' }
+  if (page === seg.pageStart) return { label: '段首', type: 'success' }
+  if (page === seg.pageEnd) return { label: '段尾', type: 'warning' }
+  return { label: '段中', type: 'info' }
+})
 const previewHint = computed(() =>
   mergedImportPlan.value
-    ? `正在编辑：${selectedMergedImportRange.value?.name || '未选择页段'} ｜ PDF 第 ${previewPage.value} 页 / ${previewMaxPage.value}`
+    ? `当前页归属：${previewPageRange.value?.name || '未分配'}（${previewPagePositionTag.value.label}） ｜ PDF 第 ${previewPage.value} 页 / ${previewMaxPage.value}`
     : truePreview.value
       ? '已应用当前规则'
       : '位置示意，生成真实预览可核对处理效果',
@@ -3707,6 +3759,9 @@ const {
   fillMergedImportGaps,
   splitRangeRowKey,
   selectedMergedImportRange,
+  previewPageRange,
+  isPreviewPageAtRangeStart,
+  isNextPageAtRangeStart,
   canUndoMergedImport,
   canRedoMergedImport,
   canMergeCurrentMergedImportRange,
@@ -5180,7 +5235,7 @@ function handlePreviewRowClick(row) {
 
 function handleMergedImportRowClick(row) {
   if (listReordering.value || Date.now() < suppressReorderClickUntil) return
-  selectMergedImportRange(row)
+  selectMergedImportRange(row, null)
 }
 
 function reorderRowClass(rowIndex, from, over, placement) {
@@ -5197,8 +5252,10 @@ function overlayReorderRowClass({ rowIndex }) {
 }
 
 function mergedReorderRowClass({ rowIndex }) {
+  const row = mergedImportPlan.value?.items?.[rowIndex]
   return [
     rowIndex === selectedMergedImportIndex.value ? 'is-selected-range' : '',
+    row && row === previewPageRange.value ? 'is-preview-page-range' : '',
     reorderRowClass(rowIndex, mergedDragFrom.value, mergedDragOver.value, mergedDragPlacement.value),
   ]
     .filter(Boolean)
@@ -5700,8 +5757,8 @@ function handleGlobalKeydown(e) {
     return
   }
   if (!mergedImportPlan.value || editing || e.ctrlKey || e.metaKey || e.altKey) return
-  if (e.key === 'ArrowLeft') movePreviewPage(-1)
-  else if (e.key === 'ArrowRight') movePreviewPage(1)
+  if (e.key === 'ArrowLeft') movePreviewPage(e.shiftKey ? -5 : -1)
+  else if (e.key === 'ArrowRight') movePreviewPage(e.shiftKey ? 5 : 1)
   else if (e.key === '[') splitMergedImportFromCurrentPage()
   else if (e.key === ']') splitMergedImportAfterCurrentPage()
   else return
@@ -6570,6 +6627,33 @@ h3 {
 
 .split-ranges-section :deep(.el-table__row.is-selected-range > td.el-table__cell) {
   background: var(--docsy-primary-soft);
+}
+
+.split-ranges-section :deep(.el-table__row.is-preview-page-range > td.el-table__cell:first-child) {
+  box-shadow: inset 3px 0 0 var(--docsy-primary);
+}
+
+.preview-segment-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  flex-wrap: wrap;
+}
+
+.preview-segment-range {
+  font-size: 12px;
+  color: var(--docsy-text-muted);
+  white-space: nowrap;
+}
+
+.preview-segment-name-input {
+  flex: 1 1 160px;
+  min-width: 120px;
+  max-width: 280px;
 }
 
 .merged-page-range {

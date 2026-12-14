@@ -74,7 +74,7 @@ test('private download buttons display only name and version without exposing UR
   for (const id of ['dl-mac-mirror', 'dl-mac-intel-mirror', 'dl-win-mirror', 'dl-win-x86-mirror', 'dl-ext-cli-mirror', 'dl-ext-web-mirror']) {
     const node = nodes.get(id)
     assert.ok(node.textContent.includes('1.3.0'), `${id} should display version`)
-    assert.ok(!/https?:\/\/|dl\.muxiaoxi\.top|rel\.muxiaoxi\.top/i.test(node.textContent), `${id} must not expose URL text`)
+    assert.ok(!/https?:\/\//i.test(node.textContent), `${id} must not expose URL text`)
     assert.equal(node.attrs.href, undefined)
   }
   assert.ok(nodes.get('dl-ext-cli-link').attrs.href.includes('docsy-cli_1.3.0_macos-aarch64.tar.gz'))

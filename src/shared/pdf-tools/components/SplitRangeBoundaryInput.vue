@@ -1,5 +1,12 @@
 <template>
-  <span class="split-boundary-input" @click.stop @keydown.enter.stop.prevent="commit()">
+  <span
+    class="split-boundary-input"
+    :class="{ 'is-navigable': navigable }"
+    :title="navigable ? '单击编辑页码，双击跳转预览' : undefined"
+    @click.stop
+    @dblclick.stop="emit('navigate')"
+    @keydown.enter.stop.prevent="commit()"
+  >
     <el-input
       ref="input"
       v-model="draft"
@@ -7,7 +14,7 @@
       inputmode="numeric"
       placeholder="待设置"
       :aria-label="label"
-      @focus="emit('navigate')"
+      @focus="emit('focus')"
       @blur="commit()"
       @keydown.up.stop.prevent="step(1)"
       @keydown.down.stop.prevent="step(-1)"
@@ -42,8 +49,9 @@ const props = defineProps({
   max: { type: Number, required: true },
   min: { type: Number, default: 1 },
   label: { type: String, required: true },
+  navigable: { type: Boolean, default: false },
 })
-const emit = defineEmits(['navigate', 'commit'])
+const emit = defineEmits(['focus', 'navigate', 'commit'])
 const draft = ref(props.value == null ? '' : String(props.value))
 const lastSubmitted = ref(props.value)
 watch(

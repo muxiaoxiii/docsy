@@ -1,22 +1,34 @@
 <template>
   <aside ref="thumbnailRef" class="next-page-thumbnail" :style="thumbnailStyle" aria-label="下一页预览">
-    <button
-      v-if="hasNextPage"
-      type="button"
-      class="thumbnail-button"
-      :aria-label="`前往第 ${nextPage} 页`"
-      @click="emit('select', nextPage)"
-    >
-      <span class="thumbnail-label">P.{{ nextPage }}（下一页）</span>
-      <PdfJsPreview
-        v-if="renderedPage"
-        :file-path="filePath"
-        :page="renderedPage"
-        :scale="0.55"
-        compact
-        @error="(message) => emit('error', message)"
-      />
-    </button>
+    <div v-if="hasNextPage" class="thumbnail-card">
+      <button
+        type="button"
+        class="thumbnail-button"
+        :aria-label="`前往第 ${nextPage} 页`"
+        @click="emit('select', nextPage)"
+      >
+        <span class="thumbnail-label">P.{{ nextPage }}（下一页 · 点击跳转）</span>
+        <PdfJsPreview
+          v-if="renderedPage"
+          :file-path="filePath"
+          :page="renderedPage"
+          :scale="scale"
+          :prefetch="false"
+          compact
+          @error="(message) => emit('error', message)"
+        />
+      </button>
+      <button
+        v-if="showSplitAction"
+        type="button"
+        class="thumbnail-split-btn"
+        :disabled="splitDisabled"
+        :title="`以第 ${nextPage} 页作为新文件第 1 页（当前页保留在前段末页）`"
+        @click.stop="emit('split-next', nextPage)"
+      >
+        {{ splitDisabled ? `第 ${nextPage} 页已是段首` : `从第 ${nextPage} 页起新文件` }}
+      </button>
+    </div>
     <div v-else class="thumbnail-end">已是最后一页</div>
     <div
       class="thumbnail-resize-handle"
@@ -31,15 +43,19 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PdfJsPreview from './PdfJsPreview.vue'
+import { pdfPreviewCache } from '../pdfPreviewCache.js'
 
 const props = defineProps({
   filePath: { type: String, default: '' },
   page: { type: Number, default: 1 },
   maxPage: { type: Number, default: 1 },
-  debounceMs: { type: Number, default: 100 },
+  scale: { type: Number, default: 1.6 },
+  debounceMs: { type: Number, default: 40 },
+  showSplitAction: { type: Boolean, default: false },
+  splitDisabled: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['select', 'error'])
+const emit = defineEmits(['select', 'error', 'split-next'])
 const renderedPage = ref(0)
 const thumbnailRef = ref(null)
 const widthRatio = ref(loadWidthRatio())
@@ -85,11 +101,16 @@ function startResize(event) {
 }
 
 watch(
-  () => [props.filePath, props.page, props.maxPage],
+  () => [props.filePath, props.page, props.maxPage, props.scale],
   () => {
     if (timer) window.clearTimeout(timer)
     if (!hasNextPage.value) {
       renderedPage.value = 0
+      return
+    }
+    const dpi = Math.min(180, Math.max(72, Math.round(Number(props.scale || 1.6) * 72)))
+    if (pdfPreviewCache.peek({ inputPath: props.filePath, page: nextPage.value, dpi })) {
+      renderedPage.value = nextPage.value
       return
     }
     renderedPage.value = 0
@@ -118,6 +139,12 @@ onBeforeUnmount(() => {
   max-width: calc(50% - 6px);
 }
 
+.thumbnail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .thumbnail-button {
   display: block;
   width: 100%;
@@ -132,6 +159,32 @@ onBeforeUnmount(() => {
   transition:
     border-color 0.16s ease,
     transform 0.16s ease;
+}
+
+.thumbnail-split-btn {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface-elevated);
+  color: var(--docsy-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+}
+
+.thumbnail-split-btn:hover:not(:disabled) {
+  border-color: var(--docsy-primary);
+  background: var(--docsy-primary-soft);
+}
+
+.thumbnail-split-btn:disabled {
+  color: var(--docsy-text-muted);
+  cursor: not-allowed;
+  opacity: 0.72;
 }
 
 .thumbnail-button:hover {

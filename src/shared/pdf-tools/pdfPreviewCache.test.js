@@ -82,3 +82,15 @@ it('keeps an older in-flight request from replacing an explicitly refreshed page
   expect(await cache.load(args)).toBe(fresh)
   expect(cache.renderPage).toHaveBeenCalledTimes(2)
 })
+
+it('supports synchronous peek and best-effort background prefetch for neighbouring pages', async () => {
+  const cache = setup()
+  expect(cache.peek({ inputPath: '/doc.pdf', page: 2, dpi: 115 })).toBeNull()
+  await cache.load({ inputPath: '/doc.pdf', page: 1, dpi: 115 })
+  expect(cache.peek({ inputPath: '/doc.pdf', page: 1, dpi: 115 })?.imageDataUrl).toBe('image-1-115')
+  await cache.prefetch({ inputPath: '/doc.pdf', pages: [2, 3], dpi: 115 })
+  expect(cache.peek({ inputPath: '/doc.pdf', page: 2, dpi: 115 })?.imageDataUrl).toBe('image-2-115')
+  expect(cache.peek({ inputPath: '/doc.pdf', page: 3, dpi: 115 })?.imageDataUrl).toBe('image-3-115')
+  cache.invalidate('/doc.pdf')
+  expect(cache.peek({ inputPath: '/doc.pdf', page: 2, dpi: 115 })).toBeNull()
+})

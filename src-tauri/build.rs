@@ -3,6 +3,8 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(docsy_opencv)");
     println!("cargo:rerun-if-changed=src/ffmpeg/opencv_enhancer.cpp");
+    println!("cargo:rerun-if-env-changed=DOCSY_RELEASE_BASE_URL");
+    generate_embedded_release_endpoint();
     configure_embedded_opencv();
     let windows_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
@@ -84,4 +86,29 @@ fn configure_embedded_opencv() {
         return;
     }
     println!("cargo:warning=embedded OpenCV is not configured for target OS {target_os}");
+}
+
+/// Embeds the private release endpoint (when provided via `DOCSY_RELEASE_BASE_URL`
+/// at build time, e.g. from GitHub Actions Secrets) as an obfuscated byte slice
+/// so the URL never lives in public source code or as a plaintext literal in the binary.
+fn generate_embedded_release_endpoint() {
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR not set"));
+    let raw = std::env::var("DOCSY_RELEASE_BASE_URL").unwrap_or_default();
+    let trimmed = raw.trim().trim_end_matches('/');
+    let encoded: Vec<u8> = trimmed
+        .as_bytes()
+        .iter()
+        .enumerate()
+        .map(|(idx, &b)| b ^ (0xA5u8.wrapping_add((idx as u8).wrapping_mul(31))))
+        .collect();
+    let mut contents = String::from("pub const EMBEDDED_RELEASE_XOR: &[u8] = &[");
+    for (idx, byte) in encoded.iter().enumerate() {
+        if idx > 0 {
+            contents.push_str(", ");
+        }
+        contents.push_str(&format!("0x{byte:02X}"));
+    }
+    contents.push_str("];\n");
+    std::fs::write(out_dir.join("embedded_release.rs"), contents)
+        .expect("failed to write embedded_release.rs");
 }

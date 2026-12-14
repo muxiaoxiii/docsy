@@ -220,6 +220,8 @@ jobs:
 
       - name: Build package
         if: inputs.checks_only != true
+        env:
+          DOCSY_RELEASE_BASE_URL: ${{ secrets.DOCSY_RELEASE_BASE_URL }}
         run: ${{ matrix.command }}
 
       - name: Verify macOS package
@@ -265,6 +267,8 @@ jobs:
 
       - name: Build and package docsy-cli & extensions
         if: inputs.checks_only != true
+        env:
+          DOCSY_RELEASE_BASE_URL: ${{ secrets.DOCSY_RELEASE_BASE_URL }}
         shell: bash
         run: |
           set -euo pipefail

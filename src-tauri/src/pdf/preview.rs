@@ -101,11 +101,10 @@ pub fn render_preview(args: &PreviewArgs) -> Result<PreviewResult> {
     let pages = page_infos.len() as u32;
     let page = args.page.clamp(1, pages);
     let rendered = render_pdf_page_to_png(input, page, args.dpi)?;
-    let img_result = ::image::open(&rendered).context("读取预览图片失败");
     let bytes_result = fs::read(&rendered).context("读取预览图片失败");
     let _ = fs::remove_file(&rendered);
-    let img = img_result?;
     let bytes = bytes_result?;
+    let (width_px, height_px) = read_preview_dimensions(&bytes).context("解析预览图片尺寸失败")?;
     if version.is_some() && PreviewFileVersion::read(input) != version {
         anyhow::bail!("文件在预览期间发生变化，请重新预览");
     }
@@ -119,9 +118,25 @@ pub fn render_preview(args: &PreviewArgs) -> Result<PreviewResult> {
         pages,
         width_pt: page_infos[(page - 1) as usize].width_pt,
         height_pt: page_infos[(page - 1) as usize].height_pt,
-        width_px: img.width(),
-        height_px: img.height(),
+        width_px,
+        height_px,
     })
+}
+
+/// Fast-path PNG IHDR dimension parser to avoid full zlib decompression of rendered preview PNGs.
+fn read_preview_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.len() >= 24 && &bytes[0..8] == PNG_SIG && &bytes[12..16] == b"IHDR" {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if width > 0 && height > 0 {
+            return Ok((width, height));
+        }
+    }
+    let reader = ::image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("无法识别预览图片格式")?;
+    reader.into_dimensions().context("读取预览图片尺寸失败")
 }
 
 pub(crate) fn render_pdf_page_to_png(input: &Path, page: u32, dpi: u32) -> Result<PathBuf> {
@@ -308,17 +323,34 @@ fn configure_fontconfig_env(command: &mut std::process::Command) {
         }
     }
 
-    // 收集系统字体目录
-    let font_dirs = system_font_dirs();
-    if font_dirs.is_empty() {
-        return;
-    }
+    static FONTCONFIG_PATH_CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let cached = FONTCONFIG_PATH_CACHE.get_or_init(|| {
+        let font_dirs = system_font_dirs();
+        if font_dirs.is_empty() {
+            return None;
+        }
+        let config_xml = generate_fontconfig_xml(&font_dirs);
+        let config_path = std::env::temp_dir().join("docsy-fontconfig.xml");
+        let needs_write = std::fs::read_to_string(&config_path)
+            .map(|existing| existing != config_xml)
+            .unwrap_or(true);
+        if !needs_write || std::fs::write(&config_path, config_xml).is_ok() {
+            Some(config_path)
+        } else {
+            None
+        }
+    });
 
-    // 生成 fontconfig XML 配置
-    let config_xml = generate_fontconfig_xml(&font_dirs);
-    let config_path = std::env::temp_dir().join("docsy-fontconfig.xml");
-    if std::fs::write(&config_path, config_xml).is_ok() {
-        command.env("FONTCONFIG_FILE", config_path.to_string_lossy().to_string());
+    if let Some(config_path) = cached {
+        if !config_path.exists() {
+            let font_dirs = system_font_dirs();
+            if !font_dirs.is_empty() {
+                let _ = std::fs::write(config_path, generate_fontconfig_xml(&font_dirs));
+            }
+        }
+        if config_path.exists() {
+            command.env("FONTCONFIG_FILE", config_path.to_string_lossy().to_string());
+        }
     }
 }
 

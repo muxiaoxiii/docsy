@@ -58,28 +58,29 @@ struct InstallRecord {
     binaries: Vec<String>,
 }
 
-pub fn configured_mirror_base_url() -> String {
-    let cfg = crate::updater::load_updater_config();
-    crate::updater::resolve_mirror_urls(&cfg.mirror_url)
+pub fn configured_mirror_base_url() -> Option<String> {
+    let mirror_url = crate::updater::embedded_mirror_url()?;
+    crate::updater::resolve_mirror_urls(&mirror_url)
         .map(|(_, _, dir)| dir)
-        .unwrap_or_else(|_| crate::updater::DEFAULT_MIRROR_URL.to_string())
+        .ok()
 }
 
-pub fn private_supports_base_url() -> String {
-    private_supports_base_url_for(&configured_mirror_base_url())
+pub fn private_supports_base_url() -> Option<String> {
+    let base = configured_mirror_base_url()?;
+    private_supports_base_url_for(&base)
 }
 
 #[allow(dead_code)]
-pub fn private_supports_asset_url(filename: &str) -> String {
+pub fn private_supports_asset_url(filename: &str) -> Option<String> {
     let clean = filename.trim_start_matches('/');
-    format!("{}/{}", private_supports_base_url(), clean)
+    Some(format!("{}/{}", private_supports_base_url()?, clean))
 }
 
-pub(crate) fn private_supports_base_url_for(mirror_url: &str) -> String {
+pub(crate) fn private_supports_base_url_for(mirror_url: &str) -> Option<String> {
     let dir = crate::updater::resolve_mirror_urls(mirror_url)
         .map(|(_, _, d)| d)
-        .unwrap_or_else(|_| crate::updater::DEFAULT_MIRROR_URL.to_string());
-    format!("{}/supports", dir.trim_end_matches('/'))
+        .ok()?;
+    Some(format!("{}/supports", dir.trim_end_matches('/')))
 }
 
 pub fn tools_root() -> PathBuf {
@@ -288,22 +289,30 @@ fn load_package_spec(name: &str, platform: &str) -> Result<ToolPackage> {
     }
 
     let supports_base = private_supports_base_url();
-    let supports_manifest = format!("{supports_base}/tools-manifest.json");
-    if let Ok(package) = fetch_manifest_package(&supports_manifest, name, platform) {
-        if has_sha256(&package) || !package.mirrors.is_empty() {
-            return Ok(package);
+    if let Some(ref base) = supports_base {
+        let supports_manifest = format!("{base}/tools-manifest.json");
+        if let Ok(package) = fetch_manifest_package(&supports_manifest, name, platform) {
+            if has_sha256(&package) || !package.mirrors.is_empty() {
+                return Ok(package);
+            }
         }
     }
 
     if let Some(package) =
         embedded_package_spec(name, platform).filter(|p| has_sha256(p) || !p.mirrors.is_empty())
     {
-        return Ok(with_private_supports_priority(package, &supports_base));
+        return Ok(match supports_base.as_deref() {
+            Some(base) => with_private_supports_priority(package, base),
+            None => package,
+        });
     }
 
     if let Ok(package) = fetch_manifest_package(DEFAULT_MANIFEST_URL, name, platform) {
         if has_sha256(&package) || !package.mirrors.is_empty() {
-            return Ok(with_private_supports_priority(package, &supports_base));
+            return Ok(match supports_base.as_deref() {
+                Some(base) => with_private_supports_priority(package, base),
+                None => package,
+            });
         }
     }
 
@@ -1576,7 +1585,7 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
             vec![primary.to_string()]
         );
 
-        let non_github = "https://dl.muxiaoxi.top/docsy/Docsy_1.2.0_x64-setup.exe";
+        let non_github = "https://releases.example.com/docsy/Docsy_1.2.0_x64-setup.exe";
         assert_eq!(
             build_github_download_urls_with_settings(non_github, &settings, true),
             vec![non_github.to_string()]
@@ -1617,14 +1626,15 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
     #[test]
     fn private_supports_url_and_tar_gz_safety() {
         assert_eq!(
-            private_supports_base_url_for("https://dl.muxiaoxi.top/docsy"),
-            "https://dl.muxiaoxi.top/docsy/supports"
+            private_supports_base_url_for("https://releases.example.com/docsy").as_deref(),
+            Some("https://releases.example.com/docsy/supports")
         );
         assert_eq!(
-            private_supports_base_url_for("https://dl.muxiaoxi.top/docsy-test/latest.json"),
-            "https://dl.muxiaoxi.top/docsy-test/supports"
+            private_supports_base_url_for("https://releases.example.com/docsy-test/latest.json")
+                .as_deref(),
+            Some("https://releases.example.com/docsy-test/supports")
         );
-        assert!(private_supports_asset_url("qpdf.zip").ends_with("/supports/qpdf.zip"));
+        assert!(private_supports_base_url_for("").is_none());
 
         let pkg = ToolPackage {
             version: "12.4.2".into(),
@@ -1634,10 +1644,11 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
             binaries: vec!["qpdf.exe".into()],
             mirrors: vec![],
         };
-        let prioritized = with_private_supports_priority(pkg, "https://dl.muxiaoxi.top/docsy/supports");
+        let prioritized =
+            with_private_supports_priority(pkg, "https://releases.example.com/docsy/supports");
         assert_eq!(
             prioritized.url,
-            "https://dl.muxiaoxi.top/docsy/supports/qpdf-12.4.2-msvc64.zip"
+            "https://releases.example.com/docsy/supports/qpdf-12.4.2-msvc64.zip"
         );
         assert_eq!(
             prioritized.mirrors[0],
@@ -1646,7 +1657,10 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
 
         let settings = crate::services::history::AppSettings::default();
         let candidates = build_candidate_download_urls(&prioritized.url, &prioritized.mirrors, &settings);
-        assert_eq!(candidates[0], "https://dl.muxiaoxi.top/docsy/supports/qpdf-12.4.2-msvc64.zip");
+        assert_eq!(
+            candidates[0],
+            "https://releases.example.com/docsy/supports/qpdf-12.4.2-msvc64.zip"
+        );
         assert!(candidates.iter().any(|u| u.contains("github.com/qpdf/qpdf")));
 
         // Verify tar.gz path-traversal rejection and safe extraction

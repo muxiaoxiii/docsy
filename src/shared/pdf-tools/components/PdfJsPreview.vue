@@ -29,6 +29,7 @@ const props = defineProps({
   reloadKey: { type: Number, default: 0 },
   engine: { type: String, default: 'auto' },
   compact: { type: Boolean, default: false },
+  prefetch: { type: Boolean, default: true },
 })
 
 const emit = defineEmits(['loaded', 'error'])
@@ -42,6 +43,8 @@ const renderTask = shallowRef(null)
 let pdfjsLibPromise = null
 let renderSeq = 0
 let renderTimer = null
+let prefetchTimer = null
+let lastNavAt = 0
 const pageInfo = ref({
   page: 1,
   pages: 0,
@@ -63,17 +66,41 @@ watch(
   (current, previous) => {
     renderSeq += 1
     cancelRender()
-    if (renderTimer) clearTimeout(renderTimer)
+    if (renderTimer) {
+      clearTimeout(renderTimer)
+      renderTimer = null
+    }
+    if (prefetchTimer) {
+      clearTimeout(prefetchTimer)
+      prefetchTimer = null
+    }
     const force = Boolean(previous && current[0] === previous[0] && current[3] !== previous[3])
-    // Keep rapid keyboard/input navigation from launching many native processes.
-    // A loaded image stays covered until the requested page is actually ready.
-    if (!previous || force || current[0] !== previous[0]) void renderCurrentPage(force)
-    else {
+    const now = Date.now()
+    const rapid = Boolean(previous && current[0] === previous[0] && !force && now - lastNavAt < 120)
+    lastNavAt = now
+
+    // Instant zero-flicker cache hit when flipping to a prefetched or recently visited page.
+    const cached =
+      !force && props.filePath && props.engine !== 'pdfjs' && hasDesktopRuntime()
+        ? pdfPreviewCache.peek({ inputPath: props.filePath, page: props.page, dpi: previewDpi() })
+        : null
+    if (cached) {
+      applyBackendPageData(cached)
+      loading.value = false
+      errorText.value = ''
+      void renderCurrentPage(false, { silent: true })
+      return
+    }
+
+    // First click renders immediately; only rapid continuous flipping uses a short 45ms debounce.
+    if (!previous || force || current[0] !== previous[0] || !rapid) {
+      void renderCurrentPage(force)
+    } else {
       loading.value = true
       renderTimer = setTimeout(() => {
         renderTimer = null
         void renderCurrentPage(false)
-      }, 80)
+      }, 45)
     }
   },
   { immediate: true },
@@ -82,6 +109,7 @@ watch(
 onBeforeUnmount(() => {
   renderSeq += 1
   if (renderTimer) clearTimeout(renderTimer)
+  if (prefetchTimer) clearTimeout(prefetchTimer)
   cancelRender()
   if (pdfDoc.value) {
     void pdfDoc.value.loadingTask.destroy()
@@ -89,7 +117,7 @@ onBeforeUnmount(() => {
   }
 })
 
-async function renderCurrentPage(force = false) {
+async function renderCurrentPage(force = false, { silent = false } = {}) {
   const requestId = ++renderSeq
   cancelRender()
   errorText.value = ''
@@ -104,7 +132,7 @@ async function renderCurrentPage(force = false) {
     return
   }
 
-  loading.value = true
+  if (!silent) loading.value = true
   try {
     if (props.engine === 'backend') {
       await renderWithBackend(requestId, force)
@@ -127,14 +155,7 @@ async function renderCurrentPage(force = false) {
   }
 }
 
-async function renderWithBackend(requestId, force = false) {
-  const data = await pdfPreviewCache.load({
-    inputPath: props.filePath,
-    page: props.page,
-    dpi: previewDpi(),
-    forceRefresh: force,
-  })
-  if (!isCurrent(requestId)) return
+function applyBackendPageData(data) {
   imageDataUrl.value = data.imageDataUrl
   pageInfo.value = {
     page: data.page,
@@ -145,6 +166,33 @@ async function renderWithBackend(requestId, force = false) {
     heightPx: data.heightPx,
   }
   emit('loaded', { ...pageInfo.value })
+}
+
+function scheduleNeighborPrefetch(requestId, currentPage, totalPages) {
+  if (props.compact || !props.prefetch || !props.filePath || totalPages <= 1) return
+  const dpi = previewDpi()
+  const targets = [currentPage + 1, currentPage + 2, currentPage - 1].filter(
+    (p, idx, arr) => p >= 1 && p <= totalPages && p !== currentPage && arr.indexOf(p) === idx,
+  )
+  if (!targets.length) return
+  if (prefetchTimer) clearTimeout(prefetchTimer)
+  prefetchTimer = setTimeout(() => {
+    prefetchTimer = null
+    if (!isCurrent(requestId)) return
+    void pdfPreviewCache.prefetch({ inputPath: props.filePath, pages: targets, dpi })
+  }, 60)
+}
+
+async function renderWithBackend(requestId, force = false) {
+  const data = await pdfPreviewCache.load({
+    inputPath: props.filePath,
+    page: props.page,
+    dpi: previewDpi(),
+    forceRefresh: force,
+  })
+  if (!isCurrent(requestId)) return
+  applyBackendPageData(data)
+  scheduleNeighborPrefetch(requestId, data.page, data.pages)
 }
 
 async function tryRenderWithBackend(requestId, force = false) {

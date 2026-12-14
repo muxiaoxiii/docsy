@@ -20,7 +20,7 @@ vi.mock('../core/tauriBridge.js', () => ({
   userFacingError: (err, fallback = '操作失败') => (err ? String(err) : fallback),
 }))
 
-import { DEFAULT_MIRROR_URL, useUpdaterStore } from './updater.js'
+import { useUpdaterStore } from './updater.js'
 
 describe('useUpdaterStore', () => {
   beforeEach(() => {
@@ -49,8 +49,6 @@ describe('useUpdaterStore', () => {
     mocks.tauriCallQuiet.mockResolvedValueOnce({
       ok: true,
       data: {
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
         autoCheck: true,
         skippedVersion: '1.2.1',
         lastCheckedAt: '',
@@ -58,8 +56,8 @@ describe('useUpdaterStore', () => {
     })
 
     const cfg = await store.loadConfig()
-    expect(cfg.source).toBe('mirror')
-    expect(cfg.mirrorUrl).toBe(DEFAULT_MIRROR_URL)
+    expect(cfg.autoCheck).toBe(true)
+    expect(cfg.skippedVersion).toBe('1.2.1')
 
     mocks.tauriCallSafe.mockResolvedValueOnce({
       ok: true,
@@ -67,8 +65,6 @@ describe('useUpdaterStore', () => {
         currentVersion: '1.2.0',
         latestVersion: '1.2.1',
         hasUpdate: true,
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
         skippedVersion: '1.2.1',
         canAutoInstall: true,
       },
@@ -82,8 +78,6 @@ describe('useUpdaterStore', () => {
         currentVersion: '1.2.0',
         latestVersion: '1.2.2',
         hasUpdate: true,
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
         skippedVersion: '1.2.1',
         canAutoInstall: true,
       },
@@ -94,8 +88,6 @@ describe('useUpdaterStore', () => {
     mocks.tauriCallSafe.mockResolvedValueOnce({
       ok: true,
       data: {
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
         autoCheck: true,
         skippedVersion: '1.2.2',
       },
@@ -104,7 +96,7 @@ describe('useUpdaterStore', () => {
     expect(store.hasUnreadUpdate).toBe(false)
   })
 
-  it('切换更新途径并在安装过程中接收实时进度事件', async () => {
+  it('保存更新配置并在安装过程中接收实时进度事件', async () => {
     let progressHandler = null
     mocks.listenDesktop.mockImplementation(async (_eventName, cb) => {
       progressHandler = cb
@@ -115,15 +107,13 @@ describe('useUpdaterStore', () => {
     mocks.tauriCallSafe.mockResolvedValueOnce({
       ok: true,
       data: {
-        source: 'github',
-        mirrorUrl: DEFAULT_MIRROR_URL,
-        autoCheck: true,
+        autoCheck: false,
         skippedVersion: '',
       },
     })
-    const saved = await store.saveConfig({ source: 'github' })
+    const saved = await store.saveConfig({ autoCheck: false })
     expect(saved.ok).toBe(true)
-    expect(store.activeSource).toBe('github')
+    expect(store.config.autoCheck).toBe(false)
 
     mocks.tauriCallSafe.mockImplementationOnce(async () => {
       progressHandler?.({
@@ -157,8 +147,6 @@ describe('useUpdaterStore', () => {
     mocks.tauriCallQuiet.mockResolvedValueOnce({
       ok: true,
       data: {
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
         autoCheck: true,
         skippedVersion: '',
       },
@@ -169,8 +157,6 @@ describe('useUpdaterStore', () => {
         currentVersion: '1.2.0',
         latestVersion: '1.2.1',
         hasUpdate: true,
-        source: 'mirror',
-        mirrorUrl: DEFAULT_MIRROR_URL,
       },
     })
 
@@ -180,14 +166,13 @@ describe('useUpdaterStore', () => {
     expect(store.hasUnreadUpdate).toBe(true)
     store.dispose()
   })
-  it('切换来源后旧版本不可安装，检查失败时不报告已是最新', async () => {
+
+  it('检查返回空数据时不报告已是最新并展示错误', async () => {
     const store = useUpdaterStore()
-    store.applyExternalStatus({ hasUpdate: true, latestVersion: '2.0', source: 'mirror' })
-    mocks.tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { source: 'github' } })
-    await store.saveConfig({ source: 'github' })
-    expect(store.status).toBeNull()
+    store.applyExternalStatus({ hasUpdate: true, latestVersion: '2.0' })
     mocks.tauriCallSafe.mockResolvedValueOnce({ ok: true, data: null })
     expect((await store.checkForUpdate()).ok).toBe(false)
+    expect(store.status).toBeNull()
     expect(store.error).toBeTruthy()
   })
 

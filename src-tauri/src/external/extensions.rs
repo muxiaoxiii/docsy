@@ -187,12 +187,15 @@ pub fn list_extensions_status() -> Vec<ExtensionStatus> {
 pub(crate) fn build_extension_download_urls(
     asset_name: &str,
     version: &str,
-    mirror_base: &str,
+    mirror_base: Option<&str>,
     preferred_source: &str,
 ) -> Vec<String> {
-    let base = mirror_base.trim_end_matches('/');
-    let mirror_direct = format!("{base}/{asset_name}");
-    let mirror_supports = format!("{base}/supports/{asset_name}");
+    let base = mirror_base
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty());
+    let mirror_urls: Vec<String> = base
+        .map(|b| vec![format!("{b}/{asset_name}"), format!("{b}/supports/{asset_name}")])
+        .unwrap_or_default();
     let github_primary = format!("{GITHUB_RELEASE_DOWNLOAD_BASE}/v{version}/{asset_name}");
     let github_urls = build_github_download_urls(&github_primary, true);
 
@@ -207,11 +210,13 @@ pub(crate) fn build_extension_download_urls(
         for u in github_urls {
             push(u);
         }
-        push(mirror_direct);
-        push(mirror_supports);
+        for u in mirror_urls {
+            push(u);
+        }
     } else {
-        push(mirror_direct);
-        push(mirror_supports);
+        for u in mirror_urls {
+            push(u);
+        }
         for u in github_urls {
             push(u);
         }
@@ -234,19 +239,22 @@ fn discover_version_from_mirror(mirror_base: &str) -> Option<String> {
 fn fetch_extension_sha256(
     asset_name: &str,
     version: &str,
-    mirror_base: &str,
+    mirror_base: Option<&str>,
     preferred_source: &str,
 ) -> Option<String> {
-    let base = mirror_base.trim_end_matches('/');
+    let base = mirror_base
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty());
+    let mirror_sums: Vec<String> = base
+        .map(|b| vec![format!("{b}/SHA256SUMS.txt"), format!("{b}/supports/SHA256SUMS.txt")])
+        .unwrap_or_default();
     let gh_sums = format!("{GITHUB_RELEASE_DOWNLOAD_BASE}/v{version}/SHA256SUMS.txt");
     let mut sum_urls = Vec::new();
     if preferred_source.eq_ignore_ascii_case("github") {
         sum_urls.extend(build_github_download_urls(&gh_sums, true));
-        sum_urls.push(format!("{base}/SHA256SUMS.txt"));
-        sum_urls.push(format!("{base}/supports/SHA256SUMS.txt"));
+        sum_urls.extend(mirror_sums);
     } else {
-        sum_urls.push(format!("{base}/SHA256SUMS.txt"));
-        sum_urls.push(format!("{base}/supports/SHA256SUMS.txt"));
+        sum_urls.extend(mirror_sums);
         sum_urls.extend(build_github_download_urls(&gh_sums, true));
     }
 
@@ -271,15 +279,17 @@ pub fn install_extension(id: &str, preferred_source: Option<&str>) -> Result<Ext
     let mirror_base = configured_mirror_base_url();
 
     let version = if source == "mirror" {
-        discover_version_from_mirror(&mirror_base)
+        mirror_base
+            .as_deref()
+            .and_then(discover_version_from_mirror)
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
     } else {
         env!("CARGO_PKG_VERSION").to_string()
     };
 
     let asset_name = extension_asset_name(id, &version)?;
-    let urls = build_extension_download_urls(&asset_name, &version, &mirror_base, source);
-    let expected_sha = fetch_extension_sha256(&asset_name, &version, &mirror_base, source);
+    let urls = build_extension_download_urls(&asset_name, &version, mirror_base.as_deref(), source);
+    let expected_sha = fetch_extension_sha256(&asset_name, &version, mirror_base.as_deref(), source);
 
     let mut last_err = None;
     let mut downloaded = None;
@@ -488,32 +498,37 @@ mod tests {
         let urls_mirror = build_extension_download_urls(
             "docsy-web-capture_1.3.0.zip",
             "1.3.0",
-            "https://dl.muxiaoxi.top/docsy/",
+            Some("https://releases.example.com/docsy/"),
             "mirror",
         );
         assert_eq!(
             urls_mirror[0],
-            "https://dl.muxiaoxi.top/docsy/docsy-web-capture_1.3.0.zip"
+            "https://releases.example.com/docsy/docsy-web-capture_1.3.0.zip"
         );
         assert_eq!(
             urls_mirror[1],
-            "https://dl.muxiaoxi.top/docsy/supports/docsy-web-capture_1.3.0.zip"
+            "https://releases.example.com/docsy/supports/docsy-web-capture_1.3.0.zip"
         );
-        assert!(urls_mirror
-            .iter()
-            .any(|u| u.contains("github.com/muxiaoxiii/docsy/releases/download/v1.3.0/docsy-web-capture_1.3.0.zip")));
+        assert!(urls_mirror.iter().any(|u| {
+            u.contains("github.com/muxiaoxiii/docsy/releases/download/v1.3.0/docsy-web-capture_1.3.0.zip")
+        }));
 
         let urls_gh = build_extension_download_urls(
             "docsy-web-capture_1.3.0.zip",
             "1.3.0",
-            "https://dl.muxiaoxi.top/docsy",
+            Some("https://releases.example.com/docsy"),
             "github",
         );
         assert!(urls_gh[0].contains("github.com") || urls_gh[0].contains("gh"));
         assert_eq!(
             urls_gh.last().map(String::as_str),
-            Some("https://dl.muxiaoxi.top/docsy/supports/docsy-web-capture_1.3.0.zip")
+            Some("https://releases.example.com/docsy/supports/docsy-web-capture_1.3.0.zip")
         );
+
+        let urls_no_mirror =
+            build_extension_download_urls("docsy-web-capture_1.3.0.zip", "1.3.0", None, "mirror");
+        assert!(urls_no_mirror.iter().all(|u| !u.starts_with('/')));
+        assert!(urls_no_mirror.iter().any(|u| u.contains("github.com")));
     }
 
     #[test]

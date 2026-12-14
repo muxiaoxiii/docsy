@@ -3,7 +3,7 @@
 > 一个专为法律人、行政党、文字工作者打造的本地文档处理效率工具 ✨  
 > 文档处理在本地电脑完成，**不上传文档文件**；所需组件安装完成后可离线使用。组件下载与版本检查需要联网。🔒
 
-[![Version](https://img.shields.io/badge/version-1.4.2-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
+[![Version](https://img.shields.io/badge/version-1.4.3-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/muxiaoxiii/docsy/releases)
 
@@ -17,7 +17,7 @@
 
 还有一只超可爱的桌宠 **Doclet** 🐾，在遇到大批文件处理或外部工具调用时，它会在界面一角安静地陪你等待～
 
-当前源码版本为 **v1.3.1**。修复 PDF 拆分与提取的输出膨胀，改进无损瘦身。Chrome / Vivaldi 扩展默认在浏览器内保存 PDF，精确裁边、智能切片和合并可按需交给 Docsy。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
+当前源码版本为 **v1.4.3**。升级证据与 PDF 拆分交互（防首页夹页）、大幅提速 PDF 预览翻页，并精简自动更新设置。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
 
 ![Docsy 主页界面](site/public/assets/screenshots/home.png)
 
@@ -145,11 +145,11 @@
 
 | 功能 | 说明 |
 | :--- | :--- |
-| 🔍 **外部工具与扩展托管** | 自动探测系统或托管目录中的 `qpdf`、`Poppler`、`FFmpeg`，优先走内置私有支持源（`docsy/supports`）一键下载并自动回退 GitHub 加速通道；设置页同时支持一键下载并自动解压 `docsy-cli` 与网页采集扩展包。 |
+| 🔍 **外部工具与扩展托管** | 自动探测系统或托管目录中的 `qpdf`、`Poppler`、`FFmpeg`，支持一键下载并自动回退；设置页同时支持一键下载并自动解压 `docsy-cli` 与网页采集扩展包。 |
 | 📋 **主菜单自定义** | 左侧模块支持拖拽排序、按需隐藏，只留自己最常用的工具。 |
 | 🗑️ **模板回收站** | 误删的文书模板可在回收站中一键恢复或彻底删除。 |
 | 📊 **脱敏诊断日志** | 遇到异常时可一键生成脱敏日志并唤起邮件草稿，日志中自动隐去本地真实用户名与案件路径，安全无忧。 |
-| 🔄 **双源版本更新** | 支持切换 GitHub Releases 与镜像测试通道，自动核验 SHA-256 并提供启动检测提醒。 |
+| 🔄 **自动版本更新** | 内置 SHA-256 完整性校验更新引擎，支持启动自动检查、实时进度显示与应用内一键升级。 |
 
 ---
 

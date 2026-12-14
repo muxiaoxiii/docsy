@@ -46,11 +46,11 @@
             size="small"
             type="primary"
             plain
-            :loading="updaterStore.checking || updaterStore.saving"
-            :disabled="updaterStore.installing"
-            @click="switchToAlternateSourceAndCheck"
+            :loading="updaterStore.checking"
+            :disabled="updaterStore.installing || updaterStore.saving"
+            @click="checkUpdateNow"
           >
-            {{ updaterStore.activeSource === 'mirror' ? '改用 GitHub 检查' : '改用自有发布源检查' }}
+            重试
           </el-button>
         </div>
       </el-alert>
@@ -59,10 +59,6 @@
         <div class="update-available-head">
           <div class="update-available-title-group">
             <strong class="update-available-title">发现新版本：v{{ updaterStore.status.latestVersion }}</strong>
-            <el-tag size="small" :type="updaterStore.status.source === 'github' ? 'info' : 'success'">
-              {{ updaterStore.status.source === 'github' ? 'GitHub' : '自有发布源' }}
-            </el-tag>
-
             <el-tag v-if="isSkippedLatest" size="small" type="info">已忽略提醒</el-tag>
           </div>
           <span v-if="updaterStore.status.assetName" class="update-asset-meta update-mono">
@@ -134,90 +130,6 @@
           @change="saveUpdateAutoCheck"
         />
       </div>
-      <details class="settings-disclosure">
-        <summary>更新来源与安装信息</summary>
-        <div class="update-summary-grid">
-          <div class="update-stat-cell">
-            <span class="update-stat-label">当前版本</span>
-            <strong class="update-stat-value update-mono">v{{ currentAppVersion }}</strong>
-          </div>
-          <div class="update-stat-cell">
-            <span class="update-stat-label">更新途径</span>
-            <strong class="update-stat-value">
-              {{ updaterStore.activeSource === 'github' ? 'GitHub 官方源' : '自有发布源' }}
-            </strong>
-          </div>
-          <div class="update-stat-cell">
-            <span class="update-stat-label">安装位置</span>
-            <span class="update-stat-value update-mono update-path" :title="updateTargetLabel">
-              {{ updateTargetLabel }}
-            </span>
-          </div>
-          <div class="update-stat-cell">
-            <span class="update-stat-label">上次检查</span>
-            <span class="update-stat-value update-mono">{{ updateLastCheckedLabel }}</span>
-          </div>
-        </div>
-
-        <div class="update-source-config">
-          <div class="update-source-row">
-            <span class="update-source-label">首选更新途径：</span>
-            <el-radio-group
-              :model-value="updaterStore.activeSource"
-              :disabled="updaterStore.installing || updaterStore.checking || updaterStore.saving"
-              @change="switchUpdateSource"
-            >
-              <el-radio-button value="mirror">默认发布源</el-radio-button>
-              <el-radio-button value="github">GitHub</el-radio-button>
-            </el-radio-group>
-          </div>
-
-          <div v-if="updaterStore.activeSource === 'mirror'" class="update-mirror-box">
-            <div class="update-mirror-head">
-              <span class="update-mirror-label">自定义发布地址</span>
-              <div class="update-mirror-presets">
-                <el-button
-                  v-for="preset in mirrorPresets"
-                  :key="preset"
-                  size="small"
-                  text
-                  class="update-mono"
-                  :disabled="updaterStore.installing || updaterStore.checking"
-                  @click="mirrorUrlDraft = preset"
-                >
-                  {{ preset.replace('https://', '') }}
-                </el-button>
-              </div>
-            </div>
-            <div class="update-mirror-input-row">
-              <el-input
-                v-model="mirrorUrlDraft"
-                size="small"
-                placeholder="https://dl.muxiaoxi.top/docsy 或测试子目录 https://dl.muxiaoxi.top/docsy-test"
-                :disabled="updaterStore.installing"
-                @keyup.enter="saveMirrorAndCheck"
-              />
-              <el-button
-                size="small"
-                :loading="updaterStore.saving || updaterStore.checking"
-                :disabled="updaterStore.installing"
-                @click="saveMirrorAndCheck"
-              >
-                保存并检查
-              </el-button>
-            </div>
-            <div class="update-source-hint">
-              发布站由 release-sync 自动同步 GitHub Release 并对清单设置 no-cache；也可以填入上传到 rel.muxiaoxi.top
-              的测试子目录地址。
-            </div>
-          </div>
-
-          <div v-else class="update-source-hint">
-            通过 GitHub Releases 检测更新时，安装包下载会自动复用下方「GitHub
-            镜像与下载加速」通道，并在失败时自动回退官方直连。
-          </div>
-        </div>
-      </details>
     </el-card>
 
     <!-- External Tools Status -->
@@ -353,10 +265,6 @@
             <span>可选扩展</span>
           </div>
           <div class="card-header-actions">
-            <el-select v-model="extensionDownloadSource" size="small" style="width: 170px">
-              <el-option label="自动选择下载源" value="mirror" />
-              <el-option label="GitHub 官方源" value="github" />
-            </el-select>
             <el-button size="small" :loading="loadingExtensions" @click="loadExtensionsStatus">
               <el-icon><Refresh /></el-icon>
               刷新状态
@@ -374,9 +282,6 @@
               已安装{{ ext.version ? ` v${ext.version}` : '' }}
             </el-tag>
             <el-tag v-else type="info" size="small">未安装</el-tag>
-            <el-tag v-if="ext.installed && ext.source" size="small" type="primary">
-              {{ ext.source === 'github' ? 'GitHub 源' : ext.source === 'local' ? '本地导入' : '私有发布源' }}
-            </el-tag>
           </div>
           <div v-if="ext.installed" class="tool-detail">
             <span class="tool-path">{{ ext.installDir }}</span>
@@ -614,10 +519,10 @@ import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, reactiv
 import { settingsSections } from '../../../core/toolCatalog.js'
 import { useRoute, useRouter } from 'vue-router'
 import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
-import { DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
+import { DOCSY_SITE_URL, DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
 import { defaultMenuOrder, getMenuModules } from '../../../core/moduleRegistry.js'
 import { useAppStore } from '../../../stores/app.js'
-import { DEFAULT_MIRROR_URL, useUpdaterStore } from '../../../stores/updater.js'
+import { useUpdaterStore } from '../../../stores/updater.js'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Message, Compass, Refresh, Download } from '@element-plus/icons-vue'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -643,8 +548,6 @@ function chooseGroup(group) {
 const appStore = useAppStore()
 const updaterStore = useUpdaterStore()
 const packageVersion = import.meta.env.PACKAGE_VERSION || ''
-const mirrorPresets = ['https://dl.muxiaoxi.top/docsy', 'https://dl4.muxiaoxi.top:44/docsy']
-const mirrorUrlDraft = ref(updaterStore.config.mirrorUrl || DEFAULT_MIRROR_URL)
 const settings = ref({
   menu_visibility: {},
   menu_order: [],
@@ -661,7 +564,6 @@ const testingProxies = ref(false)
 const proxyResults = ref([])
 const newCustomProxy = ref('')
 const loadingExtensions = ref(false)
-const extensionDownloadSource = ref('mirror')
 const extensionsList = ref([
   {
     id: 'cli',
@@ -699,7 +601,6 @@ const updateBusy = computed(() => updaterStore.installing || updaterStore.checki
 const currentAppVersion = computed(
   () => updaterStore.status?.currentVersion || diagnostic.value.version || packageVersion || '开发版',
 )
-const updateTargetLabel = computed(() => updaterStore.status?.targetPath || '检查更新后显示')
 const updateLastCheckedLabel = computed(
   () => updaterStore.status?.lastCheckedAt || updaterStore.config.lastCheckedAt || '尚未检查',
 )
@@ -708,13 +609,6 @@ const isSkippedLatest = computed(() => {
   const skipped = updaterStore.status?.skippedVersion || updaterStore.config.skippedVersion || ''
   return Boolean(latest && skipped && latest === skipped)
 })
-
-watch(
-  () => updaterStore.config.mirrorUrl,
-  (val) => {
-    if (val) mirrorUrlDraft.value = val
-  },
-)
 
 function formatMegabytes(bytes) {
   return `${(Number(bytes || 0) / 1_048_576).toFixed(1)} MB`
@@ -731,38 +625,6 @@ async function checkUpdateNow() {
   } else {
     ElMessage.success(`当前已是最新版本 (v${res.data?.currentVersion || currentAppVersion.value})`)
   }
-}
-
-async function switchUpdateSource(nextSource) {
-  const saved = await updaterStore.saveConfig({ source: nextSource })
-  if (!saved.ok) {
-    ElMessage.error(saved.error || '切换更新途径失败')
-    return
-  }
-  await checkUpdateNow()
-}
-
-async function switchToAlternateSourceAndCheck() {
-  const nextSource = updaterStore.activeSource === 'mirror' ? 'github' : 'mirror'
-  await switchUpdateSource(nextSource)
-}
-
-async function saveMirrorAndCheck() {
-  const clean = (mirrorUrlDraft.value || '').trim()
-  if (clean && !clean.startsWith('https://')) {
-    ElMessage.warning('自有发布源地址必须以 https:// 开头')
-    return
-  }
-  const saved = await updaterStore.saveConfig({
-    source: 'mirror',
-    mirrorUrl: clean || DEFAULT_MIRROR_URL,
-  })
-  if (!saved.ok) {
-    ElMessage.error(saved.error || '保存发布源地址失败')
-    return
-  }
-  mirrorUrlDraft.value = saved.data?.mirrorUrl || DEFAULT_MIRROR_URL
-  await checkUpdateNow()
 }
 
 async function saveUpdateAutoCheck(value) {
@@ -793,11 +655,7 @@ async function skipCurrentUpdate() {
 }
 
 function openUpdateReleasePage() {
-  const fallbackUrl =
-    updaterStore.activeSource === 'github'
-      ? 'https://github.com/muxiaoxiii/docsy/releases'
-      : `${(mirrorUrlDraft.value || DEFAULT_MIRROR_URL).replace(/\/+$/, '')}/latest.json`
-  openExternalUrl(updaterStore.status?.releaseUrl || updaterStore.status?.assetUrl || fallbackUrl)
+  openExternalUrl(updaterStore.status?.releaseUrl || DOCSY_SITE_URL)
 }
 
 async function scrollToRequestedSection(section = route?.query?.section) {
@@ -1360,7 +1218,6 @@ async function installDocsyExtension(extensionId) {
   try {
     const res = await tauriCallSafe('install_docsy_extension', {
       extensionId,
-      source: extensionDownloadSource.value,
     })
     if (res.ok && res.data) {
       ElMessage.success(`${res.data.name} 下载并解压完成`)
@@ -1678,40 +1535,6 @@ onUnmounted(() => {
   font-family: var(--docsy-font-mono);
 }
 
-.update-summary-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.update-stat-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: var(--docsy-radius);
-  background: var(--docsy-surface-muted);
-  border: 1px solid var(--docsy-border-subtle);
-  min-width: 0;
-}
-
-.update-stat-label {
-  font-size: 11px;
-  color: var(--docsy-text-muted);
-}
-
-.update-stat-value {
-  font-size: 12.5px;
-  color: var(--docsy-text-strong);
-}
-
-.update-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .update-error-alert {
   margin-bottom: 12px;
   border-radius: var(--docsy-radius);
@@ -1815,68 +1638,6 @@ onUnmounted(() => {
   border: 1px solid var(--docsy-border-subtle);
   font-size: 12.5px;
   color: var(--docsy-text);
-}
-
-.update-source-config {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--docsy-border-subtle);
-}
-
-.update-source-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.update-source-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--docsy-text);
-}
-
-.update-mirror-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--docsy-radius);
-  background: var(--docsy-surface-muted);
-  border: 1px solid var(--docsy-border-subtle);
-}
-
-.update-mirror-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.update-mirror-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--docsy-text);
-}
-
-.update-mirror-presets {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.update-mirror-input-row {
-  display: flex;
-  gap: 8px;
-}
-
-.update-source-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--docsy-text-muted);
 }
 
 .card-header {

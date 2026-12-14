@@ -516,7 +516,7 @@
                 border
                 class="range-table"
                 highlight-current-row
-                @row-click="previewSplitRange"
+                @row-click="selectSplitRange"
               >
                 <el-table-column width="42" align="center">
                   <template #default="{ $index }">
@@ -536,33 +536,47 @@
                 </el-table-column>
                 <el-table-column label="文件名" min-width="115">
                   <template #default="{ row }">
-                    <el-input v-model="row.name" size="small" aria-label="拆分文件名" />
+                    <el-input v-model="row.name" size="small" aria-label="拆分文件名" @click.stop="selectSplitRange(row)" />
                   </template>
                 </el-table-column>
                 <el-table-column label="起始页" width="88">
                   <template #default="{ row }">
-                    <el-input-number
-                      v-model="row.pageStart"
-                      aria-label="起始页"
-                      :min="1"
-                      :max="splitPreviewMaxPage"
-                      size="small"
-                      controls-position="right"
-                      style="width: 76px"
-                    />
+                    <span
+                      class="split-page-cell"
+                      title="单击编辑页码，双击跳转预览"
+                      @click.stop="selectSplitRange(row)"
+                      @dblclick.stop="previewSplitRange(row, 'start')"
+                    >
+                      <el-input-number
+                        v-model="row.pageStart"
+                        aria-label="起始页"
+                        :min="1"
+                        :max="splitPreviewMaxPage"
+                        size="small"
+                        controls-position="right"
+                        style="width: 76px"
+                      />
+                    </span>
                   </template>
                 </el-table-column>
                 <el-table-column label="结束页" width="88">
                   <template #default="{ row }">
-                    <el-input-number
-                      v-model="row.pageEnd"
-                      aria-label="结束页"
-                      :min="1"
-                      :max="splitPreviewMaxPage"
-                      size="small"
-                      controls-position="right"
-                      style="width: 76px"
-                    />
+                    <span
+                      class="split-page-cell"
+                      title="单击编辑页码，双击跳转预览"
+                      @click.stop="selectSplitRange(row)"
+                      @dblclick.stop="previewSplitRange(row, 'end')"
+                    >
+                      <el-input-number
+                        v-model="row.pageEnd"
+                        aria-label="结束页"
+                        :min="1"
+                        :max="splitPreviewMaxPage"
+                        size="small"
+                        controls-position="right"
+                        style="width: 76px"
+                      />
+                    </span>
                   </template>
                 </el-table-column>
                 <el-table-column label="页数" width="48">
@@ -599,24 +613,47 @@
                   <span>页面预览</span>
                   <div class="split-preview-status">
                     当前页 {{ splitPreviewPage }} / {{ splitPreviewMaxPage }}
-                    <span v-if="selectedSplitRange"
-                      >；选中 {{ selectedSplitRange.name || '未命名' }} {{ selectedSplitRange.pageStart }}-{{
-                        selectedSplitRange.pageEnd
-                      }}</span
-                    >
+                    <template v-if="splitPreviewPageRange">
+                      ·
+                      <el-tag size="small" :type="splitPreviewPositionTag.type" effect="light">
+                        {{ splitPreviewPositionTag.label }}
+                      </el-tag>
+                      <span>{{ splitPreviewPageRange.pageStart }}–{{ splitPreviewPageRange.pageEnd }} 页</span>
+                      <el-input
+                        v-model="splitPreviewPageRange.name"
+                        size="small"
+                        class="split-preview-name-input"
+                        placeholder="输入当前段文件名"
+                        aria-label="当前预览页所属文件名"
+                        @focus="selectSplitRange(splitPreviewPageRange)"
+                      />
+                    </template>
+                    <span v-else>· 未分配页</span>
                   </div>
                 </div>
                 <div class="split-preview-actions action-row">
                   <div class="control-cluster" role="group" aria-label="预览翻页">
                     <span class="toolbar-caption">浏览</span
                     ><el-button-group>
-                      <el-button size="small" :disabled="splitPreviewPage <= 1" @click="moveSplitPreviewPage(-1)"
+                      <el-button
+                        size="small"
+                        :disabled="splitPreviewPage <= 1"
+                        title="往前跳 5 页（Shift + ←）"
+                        @click="moveSplitPreviewPage(-5)"
+                        >-5</el-button
+                      ><el-button size="small" :disabled="splitPreviewPage <= 1" @click="moveSplitPreviewPage(-1)"
                         >上一页</el-button
                       ><el-button
                         size="small"
                         :disabled="splitPreviewPage >= splitPreviewMaxPage"
                         @click="moveSplitPreviewPage(1)"
                         >下一页</el-button
+                      ><el-button
+                        size="small"
+                        :disabled="splitPreviewPage >= splitPreviewMaxPage"
+                        title="往后跳 5 页（Shift + →）"
+                        @click="moveSplitPreviewPage(5)"
+                        >+5</el-button
                       > </el-button-group
                     ><el-input-number
                       v-model="splitPreviewPage"
@@ -627,18 +664,34 @@
                     />
                   </div>
                   <div class="control-cluster" role="group" aria-label="拆分页段">
-                    <span class="toolbar-caption">拆分</span
-                    ><el-button-group>
-                      <el-button size="small" type="primary" plain @click="splitFromCurrentPage">从本页拆</el-button
-                      ><el-button
-                        size="small"
-                        type="primary"
-                        plain
-                        :disabled="splitPreviewPage <= 1"
-                        @click="splitFromPreviousPage"
-                        >从上一页拆</el-button
-                      >
-                    </el-button-group>
+                    <span class="toolbar-caption">拆分</span>
+                    <el-button
+                      size="small"
+                      type="primary"
+                      :disabled="splitPreviewPage <= 1 || isSplitPreviewAtRangeStart"
+                      :title="
+                        splitPreviewPage <= 1
+                          ? '已是文档首页'
+                          : isSplitPreviewAtRangeStart
+                            ? `第 ${splitPreviewPage} 页已是当前段首页`
+                            : `以第 ${splitPreviewPage} 页作为新文件第 1 页，前段到第 ${splitPreviewPage - 1} 页（快捷键 [）`
+                      "
+                      @click="splitFromCurrentPage"
+                      >{{ isSplitPreviewAtRangeStart && splitPreviewPage > 1 ? '已是段首' : '从本页起新文件' }}</el-button
+                    >
+                    <el-button
+                      size="small"
+                      :disabled="splitPreviewPage >= splitPreviewMaxPage || isSplitNextAtRangeStart"
+                      :title="
+                        splitPreviewPage >= splitPreviewMaxPage
+                          ? '已是文档末页'
+                          : isSplitNextAtRangeStart
+                            ? `第 ${splitPreviewPage + 1} 页已是下段首页`
+                            : `保留第 ${splitPreviewPage} 页为当前段末页，新文件从第 ${splitPreviewPage + 1} 页开始（快捷键 ]）`
+                      "
+                      @click="splitAfterCurrentPage"
+                      >{{ isSplitNextAtRangeStart ? '下页已分段' : '从下页起新文件' }}</el-button
+                    >
                   </div>
                   <div class="control-cluster" role="group" aria-label="设置页段边界">
                     <el-button-group>
@@ -673,7 +726,11 @@
                   :file-path="splitFile"
                   :page="splitPreviewPage"
                   :max-page="splitPreviewMaxPage"
+                  :scale="0.9"
+                  show-split-action
+                  :split-disabled="isSplitNextAtRangeStart"
                   @select="(page) => (splitPreviewPage = page)"
+                  @split-next="splitAfterCurrentPage"
                   @error="(message) => ElMessage.error(message)"
                 />
               </div>
@@ -2961,11 +3018,42 @@ function addSplitRange() {
   previewSplitRange(item)
 }
 
-function previewSplitRange(row) {
+function selectSplitRange(row) {
   const index = splitRanges.value.indexOf(row)
   if (index >= 0) selectedSplitRangeIndex.value = index
-  splitPreviewPage.value = Math.min(Math.max(1, row.pageStart || 1), splitPreviewMaxPage.value)
 }
+
+function previewSplitRange(row, boundary = 'start') {
+  selectSplitRange(row)
+  const target = Number(boundary === 'end' ? row.pageEnd : row.pageStart)
+  splitPreviewPage.value = Math.min(Math.max(1, target || 1), splitPreviewMaxPage.value)
+}
+
+const splitPreviewPageRange = computed(() => {
+  const page = Number(splitPreviewPage.value || 1)
+  return (
+    splitRanges.value.find(
+      (item) => Number(item.pageStart) > 0 && Number(item.pageEnd) >= Number(item.pageStart) && page >= item.pageStart && page <= item.pageEnd,
+    ) || null
+  )
+})
+const isSplitPreviewAtRangeStart = computed(() => {
+  const page = Number(splitPreviewPage.value || 1)
+  return splitRanges.value.some((item) => Number(item.pageStart) === page)
+})
+const isSplitNextAtRangeStart = computed(() => {
+  const nextPage = Number(splitPreviewPage.value || 1) + 1
+  return splitRanges.value.some((item) => Number(item.pageStart) === nextPage)
+})
+const splitPreviewPositionTag = computed(() => {
+  const seg = splitPreviewPageRange.value
+  const page = Number(splitPreviewPage.value || 1)
+  if (!seg) return { label: '未分配', type: 'warning' }
+  if (seg.pageStart === seg.pageEnd) return { label: '单页段', type: 'success' }
+  if (page === seg.pageStart) return { label: '段首', type: 'success' }
+  if (page === seg.pageEnd) return { label: '段尾', type: 'warning' }
+  return { label: '段中', type: 'info' }
+})
 
 function moveSplitPreviewPage(delta) {
   splitPreviewPage.value = navigatePage(splitPreviewPage.value, delta, splitPreviewMaxPage.value)
@@ -3000,24 +3088,34 @@ function startSplitResize(event) {
   update(event)
 }
 
-function splitAtPreviewPage(page) {
-  const target = Math.min(splitPreviewMaxPage.value, Math.max(1, Number(page || 1)))
+function splitAtPreviewPage(page, displayPage = page) {
+  const target = Math.min(splitPreviewMaxPage.value, Math.max(1, Math.round(Number(page || 1))))
+  if (target <= 1 || target > splitPreviewMaxPage.value) return
+  const alreadySplit = splitRanges.value.some((item) => Number(item.pageStart) === target)
   const index = insertRangeAtPage(splitRanges.value, target, splitPreviewMaxPage.value, {
     name: `文件${splitRanges.value.length + 1}`,
     reuseBoundary: true,
   })
   if (index < 0) return
-  selectedSplitRangeIndex.value = index
-  splitPreviewPage.value = target
+  const displayed = Math.min(splitPreviewMaxPage.value, Math.max(1, Math.round(Number(displayPage || target))))
+  const activeIndex = splitRanges.value.findIndex((item) => displayed >= item.pageStart && displayed <= item.pageEnd)
+  selectedSplitRangeIndex.value = activeIndex >= 0 ? activeIndex : index
+  splitPreviewPage.value = displayed
+  if (alreadySplit) {
+    ElMessage.info('此处已经分段，无需重复拆分')
+  } else {
+    const createdName = splitRanges.value[index]?.name ? `「${splitRanges.value[index].name}」` : ''
+    ElMessage.success(`已从第 ${target} 页起新文件${createdName}（前段至第 ${target - 1} 页）`)
+  }
 }
 
 function splitFromCurrentPage() {
   splitAtPreviewPage(splitPreviewPage.value)
 }
 
-function splitFromPreviousPage() {
-  if (splitPreviewPage.value <= 1) return
-  splitAtPreviewPage(splitPreviewPage.value - 1)
+function splitAfterCurrentPage() {
+  if (splitPreviewPage.value >= splitPreviewMaxPage.value) return
+  splitAtPreviewPage(Number(splitPreviewPage.value) + 1, splitPreviewPage.value)
 }
 
 function handleSplitShortcut(event) {
@@ -3025,10 +3123,10 @@ function handleSplitShortcut(event) {
   if (activeTab.value !== 'split' || !splitFile.value || event.ctrlKey || event.metaKey || event.altKey) return
   const tag = String(event.target?.tagName || '').toLowerCase()
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || event.target?.isContentEditable) return
-  if (event.key === 'ArrowLeft') moveSplitPreviewPage(-1)
-  else if (event.key === 'ArrowRight') moveSplitPreviewPage(1)
-  else if (event.key === '[') splitFromPreviousPage()
-  else if (event.key === ']') splitFromCurrentPage()
+  if (event.key === 'ArrowLeft') moveSplitPreviewPage(event.shiftKey ? -5 : -1)
+  else if (event.key === 'ArrowRight') moveSplitPreviewPage(event.shiftKey ? 5 : 1)
+  else if (event.key === '[') splitFromCurrentPage()
+  else if (event.key === ']') splitAfterCurrentPage()
   else return
   event.preventDefault()
 }
@@ -3511,11 +3609,24 @@ h3 {
 }
 
 .split-preview-status {
-  margin-top: 3px;
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   color: var(--docsy-text-muted);
   font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
+}
+
+.split-preview-name-input {
+  width: 170px;
+}
+
+.split-page-cell {
+  display: inline-flex;
+  align-items: center;
 }
 
 .split-preview-actions {

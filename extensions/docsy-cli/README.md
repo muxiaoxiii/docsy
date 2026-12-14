@@ -60,7 +60,7 @@ docsy-cli capabilities --json
 | --- | --- |
 | `docsy-cli capabilities --json` | 输出完整结构化能力清单，供 AI 工具自动发现 |
 | `docsy-cli tools check [--name qpdf\|ffmpeg\|poppler\|libreoffice\|word\|wps\|doc2x]` | 检查外置工具可用性及路径 |
-| `docsy-cli update check` | 检测 Mirror（`dl.muxiaoxi.top`）与 GitHub 最新版本 |
+| `docsy-cli update check` | 检查桌面端最新版本 |
 
 ### 2. PDF 工具箱 (`pdf`)
 

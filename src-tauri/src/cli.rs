@@ -1341,7 +1341,7 @@ pub fn capabilities_catalog() -> Value {
             "system": [
                 { "cmd": "capabilities", "desc": "Output structured JSON specification of all CLI commands" },
                 { "cmd": "tools check [--name <tool>]", "desc": "Check qpdf, ffmpeg, poppler, libreoffice, word, wps, doc2x" },
-                { "cmd": "update check", "desc": "Check desktop updates via mirror + GitHub sources" }
+                { "cmd": "update check", "desc": "Check for desktop application updates" }
             ],
             "pdf": [
                 "pdf inspect <input.pdf>",

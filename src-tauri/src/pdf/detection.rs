@@ -2314,29 +2314,48 @@ fn page_number_meta_for_range(
     (None, None)
 }
 
-/// If a page-number sequence boundary (where the total value changes) falls
-/// between two header-based splits, add it as an additional split point.
+/// If a page-number sequence boundary (where the total value changes or the
+/// sequence resets) falls between two header-based splits, add it as an
+/// additional split point. When a document omits the footer on its first page
+/// (e.g. cover / "different first page") so page 2 carries `2/N`, back-project
+/// the boundary by `num - 1` without intruding into the previous document's
+/// numbered pages.
 fn augment_splits_with_page_number_boundaries(
     items: Vec<SplitSuggestionItem>,
     pages: &[PageDetection],
 ) -> Vec<SplitSuggestionItem> {
-    // Collect boundary pages where the page-number total changes
     let mut prev_total: Option<u32> = None;
+    let mut prev_num: Option<u32> = None;
+    let mut prev_numbered_page = 0_u32;
     let mut boundaries: Vec<u32> = Vec::new();
     for page in pages {
-        let page_total = page.footers.iter().find_map(|line| {
+        let page_num_info = page.footers.iter().find_map(|line| {
             let labels = labels_for(&line.normalized_text);
             if labels.iter().any(|l| l == "page-number") {
                 parsed_page_number_total(&line.text)
+                    .map(|total| (parsed_page_number_value(&line.text), total))
             } else {
                 None
             }
         });
-        if let Some(total) = page_total {
-            if prev_total.is_some() && prev_total != Some(total) {
-                boundaries.push(page.page);
+        if let Some((page_num, total)) = page_num_info {
+            let total_changed = prev_total.is_some() && prev_total != Some(total);
+            let num_reset = prev_total.is_some()
+                && matches!((prev_num, page_num), (Some(p), Some(n)) if n <= p);
+            if total_changed || num_reset {
+                let boundary = match page_num {
+                    Some(num) if num > 1 && num <= total => page
+                        .page
+                        .saturating_sub(num - 1)
+                        .max(prev_numbered_page.saturating_add(1))
+                        .max(1),
+                    _ => page.page,
+                };
+                boundaries.push(boundary);
             }
             prev_total = Some(total);
+            prev_num = page_num;
+            prev_numbered_page = page.page;
         }
     }
 
@@ -4044,5 +4063,58 @@ mod tests {
         assert!(is_evidence_label_text("证据６"));
         assert!(is_evidence_label_text("证据１０"));
         assert!(is_evidence_label_text("对比文件３"));
+    }
+
+    #[test]
+    fn augment_splits_back_projects_cover_page_without_footer_and_handles_equal_totals() {
+        let make_page = |page: u32, footer: Option<&str>| PageDetection {
+            page,
+            width: 595.0,
+            height: 842.0,
+            headers: vec![],
+            footers: footer
+                .map(|text| {
+                    vec![TextLineDetection {
+                        text: text.to_string(),
+                        normalized_text: normalize_header_footer_text(text),
+                        bbox: BBox {
+                            x0: 260.0,
+                            y0: 800.0,
+                            x1: 330.0,
+                            y1: 812.0,
+                            page,
+                            width: 595.0,
+                            height: 842.0,
+                        },
+                        font_size: Some(10.0),
+                    }]
+                })
+                .unwrap_or_default(),
+        };
+        let pages = vec![
+            make_page(1, Some("1/3")),
+            make_page(2, Some("2/3")),
+            make_page(3, Some("3/3")),
+            // Doc 2 has an unnumbered cover page (page 4), then "2/5" on page 5.
+            make_page(4, None),
+            make_page(5, Some("2/5")),
+            make_page(6, Some("3/5")),
+            make_page(7, Some("4/5")),
+            make_page(8, Some("5/5")),
+            // Doc 3 has the same total (5) and starts with "1/5".
+            make_page(9, Some("1/5")),
+            make_page(10, Some("2/5")),
+        ];
+        let base = vec![SplitSuggestionItem {
+            name: "目录".to_string(),
+            page_start: 1,
+            page_end: 10,
+            source: "fallback".to_string(),
+            has_total: Some(true),
+            sequence_form: Some("slash".to_string()),
+        }];
+        let result = augment_splits_with_page_number_boundaries(base, &pages);
+        let ranges: Vec<(u32, u32)> = result.iter().map(|i| (i.page_start, i.page_end)).collect();
+        assert_eq!(ranges, vec![(1, 3), (4, 8), (9, 10)]);
     }
 }

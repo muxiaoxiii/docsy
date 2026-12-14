@@ -408,10 +408,11 @@ describe('manual split navigation and editing', () => {
     api.selectMergedImportRange(row, 'end')
     expect(state.truePreview.value).toBe(rendered)
   })
-  it('keeps rows fixed during editing, reports the unassigned tail and fills it only explicitly', () => {
+  it('keeps rows fixed during editing, preserves preview page, reports the unassigned tail and fills it only explicitly', () => {
     const { state, api } = manual()
+    state.previewPage.value = 7
     api.onMergedRangeEndChanged(1, 12)
-    expect(state.previewPage.value).toBe(12)
+    expect(state.previewPage.value).toBe(7)
     expect(state.mergedImportPlan.value.items.map((r) => [r.pageStart, r.pageEnd])).toEqual([
       [1, 4],
       [5, 12],
@@ -428,7 +429,7 @@ describe('manual split navigation and editing', () => {
       [5, 20],
     ])
     api.redoMergedImportEdit()
-    expect(state.previewPage.value).toBe(12)
+    expect(state.previewPage.value).toBe(7)
     expect(state.safeRefreshPreview).not.toHaveBeenCalled()
   })
   it('splits before or after the viewed page, retaining that page and using idempotent boundaries', () => {
@@ -661,4 +662,25 @@ it('takes the document end for a newly inserted final row', () => {
     [1, 20],
     [21, 30],
   ])
+})
+
+it('tracks previewPageRange and boundary start states accurately while browsing', () => {
+  const { state, api } = setup()
+  state.mergedImportPlan.value = {
+    inputPath: '/scan.pdf',
+    totalPages: 12,
+    items: [
+      { name: '证据1', pageStart: 1, pageEnd: 4 },
+      { name: '证据2', pageStart: 5, pageEnd: 12 },
+    ],
+  }
+  state.previewPage.value = 4
+  expect(api.previewPageRange.value?.name).toBe('证据1')
+  expect(api.isPreviewPageAtRangeStart.value).toBe(false)
+  expect(api.isNextPageAtRangeStart.value).toBe(true)
+
+  state.previewPage.value = 5
+  expect(api.previewPageRange.value?.name).toBe('证据2')
+  expect(api.isPreviewPageAtRangeStart.value).toBe(true)
+  expect(api.isNextPageAtRangeStart.value).toBe(false)
 })

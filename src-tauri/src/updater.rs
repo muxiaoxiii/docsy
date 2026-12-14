@@ -1,9 +1,6 @@
 //! Docsy 应用更新检测与一键安装模块。
 //!
-//! 支持两个更新途径：
-//! - `mirror`（推荐默认）：自有发布源（如 `https://dl.muxiaoxi.top/docsy`），优先读取 `latest.json`，
-//!   不存在时回退至 `BUILD-MANIFEST.json` 与 `SHA256SUMS.txt`（均带 `no-cache` 校验），适合国内直连。
-//! - `github`：GitHub Releases 官方源（`muxiaoxiii/docsy`），下载安装包时复用设置页中的 GitHub 代理。
+//! 优先使用构建时内嵌的发布通道检查更新，不可用时自动静默回退至 GitHub Releases。
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
@@ -16,30 +13,54 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod embedded_release {
+    include!(concat!(env!("OUT_DIR"), "/embedded_release.rs"));
+}
+
 pub const DEFAULT_GITHUB_REPO: &str = "muxiaoxiii/docsy";
-pub const DEFAULT_MIRROR_URL: &str = "https://dl.muxiaoxi.top/docsy";
+const DOCSY_SITE_URL: &str = "https://docsy.muxiaoxi.top";
 const USER_AGENT: &str = concat!("Docsy/", env!("CARGO_PKG_VERSION"));
 const MAX_MANIFEST_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 
-pub fn normalize_source(raw: &str) -> String {
-    if raw.trim().eq_ignore_ascii_case("github") {
-        "github".to_string()
+fn decode_obfuscated_endpoint(encoded: &[u8]) -> Option<String> {
+    if encoded.is_empty() {
+        return None;
+    }
+    let decoded: Vec<u8> = encoded
+        .iter()
+        .enumerate()
+        .map(|(idx, &b)| b ^ (0xA5u8.wrapping_add((idx as u8).wrapping_mul(31))))
+        .collect();
+    let raw = String::from_utf8(decoded).ok()?;
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if is_allowed_remote_url(&parsed) {
+        Some(trimmed.to_string())
     } else {
-        "mirror".to_string()
+        None
     }
 }
 
-fn default_source() -> String {
-    "mirror".to_string()
-}
-
-fn default_mirror_url() -> String {
-    DEFAULT_MIRROR_URL.to_string()
-}
-
-fn default_repo() -> String {
-    DEFAULT_GITHUB_REPO.to_string()
+/// Returns the internal release endpoint when embedded at build time (via
+/// `DOCSY_RELEASE_BASE_URL` in CI) or overridden via environment variable for
+/// local testing. Returns `None` in public source builds without the secret,
+/// in which case Docsy transparently uses GitHub Releases.
+pub fn embedded_mirror_url() -> Option<String> {
+    if let Ok(raw) = std::env::var("DOCSY_RELEASE_BASE_URL") {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            if let Ok(parsed) = Url::parse(trimmed) {
+                if is_allowed_remote_url(&parsed) {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    decode_obfuscated_endpoint(embedded_release::EMBEDDED_RELEASE_XOR)
 }
 
 fn default_true() -> bool {
@@ -49,12 +70,6 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdaterConfig {
-    #[serde(default = "default_source")]
-    pub source: String,
-    #[serde(default = "default_mirror_url")]
-    pub mirror_url: String,
-    #[serde(default = "default_repo")]
-    pub github_repo: String,
     #[serde(default = "default_true")]
     pub auto_check: bool,
     #[serde(default)]
@@ -70,9 +85,6 @@ pub struct UpdaterConfig {
 impl Default for UpdaterConfig {
     fn default() -> Self {
         Self {
-            source: default_source(),
-            mirror_url: default_mirror_url(),
-            github_repo: default_repo(),
             auto_check: true,
             skipped_version: String::new(),
             last_checked_at: String::new(),
@@ -85,8 +97,6 @@ impl Default for UpdaterConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveUpdaterConfigInput {
-    pub source: Option<String>,
-    pub mirror_url: Option<String>,
     pub auto_check: Option<bool>,
     pub skipped_version: Option<String>,
 }
@@ -99,15 +109,16 @@ pub struct AppUpdateStatus {
     pub has_update: bool,
     pub release_url: String,
     pub published_at: Option<String>,
-    pub source: String,
-    pub mirror_url: String,
+    #[serde(skip)]
+    pub(crate) source: String,
     pub can_auto_install: bool,
     pub install_mode: String,
     pub target_path: String,
     pub release_name: String,
     pub release_notes: String,
     pub asset_name: String,
-    pub asset_url: String,
+    #[serde(skip)]
+    pub(crate) asset_url: String,
     pub asset_size: u64,
     pub asset_sha256: String,
     pub auto_check: bool,
@@ -196,18 +207,6 @@ pub fn config_path() -> PathBuf {
 }
 
 fn sanitize_loaded_config(mut loaded: UpdaterConfig) -> UpdaterConfig {
-    loaded.source = normalize_source(&loaded.source);
-    if loaded.github_repo.trim().is_empty() {
-        loaded.github_repo = DEFAULT_GITHUB_REPO.to_string();
-    } else {
-        loaded.github_repo = loaded.github_repo.trim().to_string();
-    }
-    let mirror = loaded.mirror_url.trim().trim_end_matches('/').to_string();
-    loaded.mirror_url = if mirror.is_empty() {
-        DEFAULT_MIRROR_URL.to_string()
-    } else {
-        mirror
-    };
     loaded.skipped_version = normalize_version_str(&loaded.skipped_version);
     loaded
 }
@@ -241,27 +240,9 @@ pub fn save_updater_config_to(path: &Path, next: &UpdaterConfig) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_mirror_url_input(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(DEFAULT_MIRROR_URL.to_string());
-    }
-    let parsed = Url::parse(trimmed).map_err(|_| anyhow!("自有发布源地址格式无效: {trimmed}"))?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
-        bail!("自有发布源地址必须使用 HTTPS: {trimmed}");
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
-}
-
 pub fn save_updater_config(input: SaveUpdaterConfigInput) -> Result<UpdaterConfig> {
     let path = config_path();
     let mut cur = load_updater_config_from(&path);
-    if let Some(source) = input.source {
-        cur.source = normalize_source(&source);
-    }
-    if let Some(mirror_url) = input.mirror_url {
-        cur.mirror_url = validate_mirror_url_input(&mirror_url)?;
-    }
     if let Some(auto_check) = input.auto_check {
         cur.auto_check = auto_check;
     }
@@ -369,11 +350,11 @@ fn is_allowed_remote_url(url: &Url) -> bool {
 pub fn resolve_mirror_urls(feed_url: &str) -> Result<(String, Option<String>, String)> {
     let raw = feed_url.trim();
     if raw.is_empty() {
-        bail!("请填写自有发布源地址（例如 https://dl.muxiaoxi.top/docsy）");
+        bail!("更新服务地址为空");
     }
-    let parsed = Url::parse(raw).map_err(|_| anyhow!("自有发布源地址格式无效: {raw}"))?;
+    let parsed = Url::parse(raw).map_err(|_| anyhow!("更新服务地址格式无效"))?;
     if !is_allowed_remote_url(&parsed) {
-        bail!("自有发布源地址须使用 HTTPS: {raw}");
+        bail!("更新服务地址须使用 HTTPS");
     }
 
     let (path_part, query_part) = match raw.split_once('?') {
@@ -386,7 +367,7 @@ pub fn resolve_mirror_urls(feed_url: &str) -> Result<(String, Option<String>, St
         7
     };
     if path_part.len() <= scheme_len {
-        bail!("请填写完整的自有发布源目录地址（例如 https://dl.muxiaoxi.top/docsy）");
+        bail!("更新服务目录地址不完整");
     }
 
     let query_suffix = match query_part {
@@ -876,7 +857,7 @@ fn fetch_mirror_manifest(
     let primary_req = append_cache_buster(&primary_url, "t", &ts);
 
     let (status, body) = fetch_text_no_cache(client, &primary_req)
-        .map_err(|e| anyhow!("连接自有发布源失败: {e}"))?;
+        .map_err(|e| anyhow!("连接更新服务失败: {e}"))?;
 
     if (200..300).contains(&status) {
         if let Ok(manifest) = parse_latest_json(&body) {
@@ -892,21 +873,16 @@ fn fetch_mirror_manifest(
         if let Some(fb_url) = fallback_url {
             let fb_req = append_cache_buster(&fb_url, "t", &ts);
             let (fb_status, fb_body) = fetch_text_no_cache(client, &fb_req)
-                .map_err(|e| anyhow!("读取 BUILD-MANIFEST.json 失败: {e}"))?;
+                .map_err(|e| anyhow!("读取更新清单失败: {e}"))?;
             if (200..300).contains(&fb_status) {
                 let manifest = parse_build_manifest_json(&fb_body)?;
                 return Ok((manifest, fb_url, base_dir_url));
             }
         }
-        bail!(
-            "自有发布源暂未找到版本清单（{mirror_url}/latest.json 与 BUILD-MANIFEST.json 均返回 404）"
-        );
+        bail!("未找到可用的更新清单 (HTTP 404)");
     }
 
-    bail!(
-        "查询自有发布源失败 (HTTP {status}): {}",
-        body.chars().take(180).collect::<String>()
-    );
+    bail!("查询更新服务失败 (HTTP {status})");
 }
 
 fn fetch_github_latest_release(repo: &str) -> Result<(GhReleaseRaw, bool)> {
@@ -1009,6 +985,115 @@ fn asset_sha256(a: &ReleaseAsset) -> String {
     }
 }
 
+fn try_check_mirror_update(
+    client: &Client,
+    mirror_url: &str,
+    ucfg: &UpdaterConfig,
+    current_version: &str,
+    target: &InstallTarget,
+    os: &str,
+    arch: &str,
+    now_str: &str,
+) -> Result<AppUpdateStatus> {
+    let (manifest, _manifest_url, base_dir_url) = fetch_mirror_manifest(client, mirror_url)?;
+    let base_ver = {
+        let norm = normalize_version_str(&manifest.version);
+        if norm.is_empty() {
+            current_version.to_string()
+        } else {
+            norm
+        }
+    };
+    let build_id = manifest.build_id.trim().to_string();
+    let latest_version = if !manifest.display_version.trim().is_empty() {
+        normalize_version_str(&manifest.display_version)
+    } else if !build_id.is_empty() {
+        format!("{base_ver}-test.{build_id}")
+    } else {
+        base_ver.clone()
+    };
+
+    let picked = select_platform_asset(os, arch, &manifest.assets);
+    let (asset_name, raw_asset_url, asset_size, mut asset_sha256, asset_auto) = match picked {
+        Some((asset, auto_ok)) => (
+            asset.name.clone(),
+            resolve_asset_url(&base_dir_url, &asset.url, &asset.name)?,
+            asset.size,
+            asset_sha256(asset),
+            auto_ok,
+        ),
+        None => (String::new(), String::new(), 0, String::new(), false),
+    };
+
+    if !asset_name.is_empty() && asset_sha256.is_empty() {
+        let sums_url = append_cache_buster(
+            &format!("{}/SHA256SUMS.txt", base_dir_url.trim_end_matches('/')),
+            "t",
+            &Utc::now().timestamp_millis().to_string(),
+        );
+        asset_sha256 = fetch_sha256_sums_from_urls(client, &[sums_url], &asset_name);
+    }
+
+    let cache_tag = if !asset_sha256.is_empty() {
+        &asset_sha256[..12.min(asset_sha256.len())]
+    } else {
+        build_id.as_str()
+    };
+    let asset_url = if !asset_name.is_empty() {
+        append_cache_buster(&raw_asset_url, "v", cache_tag)
+    } else {
+        raw_asset_url
+    };
+
+    let has_update = if !build_id.is_empty() {
+        let sha_changed = !asset_sha256.is_empty()
+            && !ucfg
+                .installed_build_sha256
+                .eq_ignore_ascii_case(&asset_sha256);
+        let build_changed = asset_sha256.is_empty() && ucfg.installed_build_id != build_id;
+        is_same_or_newer_base_semver(current_version, &base_ver)
+            && (is_newer_semver(current_version, &base_ver) || sha_changed || build_changed)
+    } else {
+        is_newer_semver(current_version, &base_ver)
+    };
+
+    let can_auto_install = has_update
+        && asset_auto
+        && !asset_sha256.is_empty()
+        && target.install_mode != "manual_download";
+
+    Ok(AppUpdateStatus {
+        current_version: current_version.to_string(),
+        latest_version: latest_version.clone(),
+        has_update,
+        release_url: if manifest.release_url.trim().is_empty() {
+            DOCSY_SITE_URL.to_string()
+        } else {
+            manifest.release_url
+        },
+        published_at: manifest.published_at,
+        source: "mirror".to_string(),
+        can_auto_install,
+        install_mode: target.install_mode.clone(),
+        target_path: target.target_path.to_string_lossy().to_string(),
+        release_name: if manifest.release_name.trim().is_empty() {
+            format!("Docsy v{latest_version}")
+        } else {
+            manifest.release_name
+        },
+        release_notes: manifest.release_notes,
+        asset_name,
+        asset_url,
+        asset_size,
+        asset_sha256,
+        auto_check: ucfg.auto_check,
+        skipped_version: ucfg.skipped_version.clone(),
+        last_checked_at: now_str.to_string(),
+        installed_build_id: ucfg.installed_build_id.clone(),
+        remote_build_id: build_id,
+    })
+}
+
 pub fn check_for_update() -> Result<AppUpdateStatus> {
     let path = config_path();
     let mut ucfg = load_updater_config_from(&path);
@@ -1023,127 +1108,36 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
         .user_agent(USER_AGENT)
         .build()?;
 
-    if ucfg.source == "mirror" {
-        let (manifest, manifest_url, base_dir_url) =
-            fetch_mirror_manifest(&client, &ucfg.mirror_url)?;
-        let base_ver = {
-            let norm = normalize_version_str(&manifest.version);
-            if norm.is_empty() {
-                current_version.clone()
-            } else {
-                norm
+    let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
+
+    if let Some(mirror_url) = embedded_mirror_url() {
+        match try_check_mirror_update(
+            &client,
+            &mirror_url,
+            &ucfg,
+            &current_version,
+            &target,
+            os,
+            arch,
+            &now_str,
+        ) {
+            Ok(status) => {
+                ucfg.last_checked_at = now_str;
+                let _ = save_updater_config_to(&path, &ucfg);
+                return Ok(status);
             }
-        };
-        let build_id = manifest.build_id.trim().to_string();
-        let latest_version = if !manifest.display_version.trim().is_empty() {
-            normalize_version_str(&manifest.display_version)
-        } else if !build_id.is_empty() {
-            format!("{base_ver}-test.{build_id}")
-        } else {
-            base_ver.clone()
-        };
-
-        let picked = select_platform_asset(os, arch, &manifest.assets);
-        let (asset_name, raw_asset_url, asset_size, mut asset_sha256, asset_auto) = match picked {
-            Some((asset, auto_ok)) => (
-                asset.name.clone(),
-                resolve_asset_url(&base_dir_url, &asset.url, &asset.name)?,
-                asset.size,
-                asset_sha256(asset),
-                auto_ok,
-            ),
-            None => (
-                String::new(),
-                manifest_url.clone(),
-                0,
-                String::new(),
-                false,
-            ),
-        };
-
-        if !asset_name.is_empty() && asset_sha256.is_empty() {
-            let sums_url = append_cache_buster(
-                &format!("{}/SHA256SUMS.txt", base_dir_url.trim_end_matches('/')),
-                "t",
-                &Utc::now().timestamp_millis().to_string(),
-            );
-            asset_sha256 = fetch_sha256_sums_from_urls(&client, &[sums_url], &asset_name);
+            Err(err) => {
+                log::warn!("Embedded release check unavailable, falling back to GitHub Releases: {err}");
+            }
         }
-
-        let cache_tag = if !asset_sha256.is_empty() {
-            &asset_sha256[..12.min(asset_sha256.len())]
-        } else {
-            build_id.as_str()
-        };
-        let asset_url = if !asset_name.is_empty() {
-            append_cache_buster(&raw_asset_url, "v", cache_tag)
-        } else {
-            raw_asset_url
-        };
-
-        let has_update = if !build_id.is_empty() {
-            let sha_changed = !asset_sha256.is_empty()
-                && !ucfg.installed_build_sha256.eq_ignore_ascii_case(&asset_sha256);
-            let build_changed =
-                asset_sha256.is_empty() && ucfg.installed_build_id != build_id;
-            is_same_or_newer_base_semver(&current_version, &base_ver)
-                && (is_newer_semver(&current_version, &base_ver) || sha_changed || build_changed)
-        } else {
-            is_newer_semver(&current_version, &base_ver)
-        };
-
-        let can_auto_install = has_update
-            && asset_auto
-            && !asset_sha256.is_empty()
-            && target.install_mode != "manual_download";
-
-        let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
-        ucfg.last_checked_at = now_str.clone();
-        let _ = save_updater_config_to(&path, &ucfg);
-
-        return Ok(AppUpdateStatus {
-            current_version,
-            latest_version: latest_version.clone(),
-            has_update,
-            release_url: if manifest.release_url.trim().is_empty() {
-                if !asset_name.is_empty() {
-                    asset_url.clone()
-                } else {
-                    manifest_url
-                }
-            } else {
-                manifest.release_url
-            },
-            published_at: manifest.published_at,
-            source: "mirror".to_string(),
-            mirror_url: ucfg.mirror_url,
-            can_auto_install,
-            install_mode: target.install_mode,
-            target_path: target.target_path.to_string_lossy().to_string(),
-            release_name: if manifest.release_name.trim().is_empty() {
-                format!("Docsy v{latest_version}")
-            } else {
-                manifest.release_name
-            },
-            release_notes: manifest.release_notes,
-            asset_name,
-            asset_url,
-            asset_size,
-            asset_sha256,
-            auto_check: ucfg.auto_check,
-            skipped_version: ucfg.skipped_version,
-            last_checked_at: now_str,
-            installed_build_id: ucfg.installed_build_id,
-            remote_build_id: build_id,
-        });
     }
 
-    let repo = if ucfg.github_repo.trim().is_empty() {
-        DEFAULT_GITHUB_REPO.to_string()
-    } else {
-        ucfg.github_repo.trim().to_string()
-    };
-    let (rel, via_redirect) = fetch_github_latest_release(&repo)?;
+    let repo = DEFAULT_GITHUB_REPO;
+    let (rel, via_redirect) = fetch_github_latest_release(repo)
+        .map_err(|err| {
+            log::warn!("GitHub Releases check failed: {err}");
+            anyhow!("检查更新失败，请检查网络连接后重试")
+        })?;
     let latest_version = normalize_version_str(&rel.tag_name);
     let has_update = is_newer_semver(&current_version, &latest_version);
 
@@ -1202,7 +1196,6 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
     }
 
     let can_auto_install = has_update && asset_auto && target.install_mode != "manual_download";
-    let now_str = Utc::now().format("%Y-%m-%d %H:%M:%S UTC").to_string();
     ucfg.last_checked_at = now_str.clone();
     let _ = save_updater_config_to(&path, &ucfg);
 
@@ -1217,7 +1210,6 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
         },
         published_at: rel.published_at,
         source: "github".to_string(),
-        mirror_url: ucfg.mirror_url,
         can_auto_install,
         install_mode: target.install_mode,
         target_path: target.target_path.to_string_lossy().to_string(),
@@ -1552,7 +1544,7 @@ where
         bail!("当前 v{} 已是最新版本，无需更新", status.current_version);
     }
     if status.source == "mirror" && status.asset_sha256.is_empty() {
-        bail!("自有发布源更新包缺少 SHA-256 校验摘要，已中止安装");
+        bail!("更新包缺少 SHA-256 校验摘要，已中止安装");
     }
     if !status.can_auto_install {
         bail!(
@@ -1838,45 +1830,81 @@ mod tests {
 
     #[test]
     fn resolve_mirror_urls_handles_directory_json_and_scheme_validation() {
-        let (m1, fb1, d1) = resolve_mirror_urls("https://dl.muxiaoxi.top/docsy").unwrap();
-        assert_eq!(m1, "https://dl.muxiaoxi.top/docsy/latest.json");
+        let (m1, fb1, d1) = resolve_mirror_urls("https://releases.example.com/docsy").unwrap();
+        assert_eq!(m1, "https://releases.example.com/docsy/latest.json");
         assert_eq!(
             fb1.as_deref(),
-            Some("https://dl.muxiaoxi.top/docsy/BUILD-MANIFEST.json")
+            Some("https://releases.example.com/docsy/BUILD-MANIFEST.json")
         );
-        assert_eq!(d1, "https://dl.muxiaoxi.top/docsy");
+        assert_eq!(d1, "https://releases.example.com/docsy");
 
-        let (m2, fb2, d2) = resolve_mirror_urls("https://dl4.muxiaoxi.top:44/docsy-test/").unwrap();
-        assert_eq!(m2, "https://dl4.muxiaoxi.top:44/docsy-test/latest.json");
+        let (m2, fb2, d2) =
+            resolve_mirror_urls("https://cdn.example.com:44/docsy-test/").unwrap();
+        assert_eq!(m2, "https://cdn.example.com:44/docsy-test/latest.json");
         assert_eq!(
             fb2.as_deref(),
-            Some("https://dl4.muxiaoxi.top:44/docsy-test/BUILD-MANIFEST.json")
+            Some("https://cdn.example.com:44/docsy-test/BUILD-MANIFEST.json")
         );
-        assert_eq!(d2, "https://dl4.muxiaoxi.top:44/docsy-test");
+        assert_eq!(d2, "https://cdn.example.com:44/docsy-test");
 
         let (m3, fb3, d3) =
-            resolve_mirror_urls("https://dl.muxiaoxi.top/docsy/custom.json?token=1").unwrap();
-        assert_eq!(m3, "https://dl.muxiaoxi.top/docsy/custom.json?token=1");
+            resolve_mirror_urls("https://releases.example.com/docsy/custom.json?token=1").unwrap();
+        assert_eq!(
+            m3,
+            "https://releases.example.com/docsy/custom.json?token=1"
+        );
         assert!(fb3.is_none());
-        assert_eq!(d3, "https://dl.muxiaoxi.top/docsy");
+        assert_eq!(d3, "https://releases.example.com/docsy");
 
         assert!(resolve_mirror_urls("http://127.0.0.1:8080/docsy").is_ok());
         assert!(resolve_mirror_urls("http://example.com/docsy").is_err());
-        assert!(resolve_mirror_urls("ftp://dl.muxiaoxi.top/docsy").is_err());
+        assert!(resolve_mirror_urls("ftp://releases.example.com/docsy").is_err());
         assert!(resolve_mirror_urls("").is_err());
     }
 
     #[test]
-    fn updater_config_round_trip_and_validation() {
+    fn decode_obfuscated_endpoint_validates_scheme_and_roundtrips() {
+        let sample = "https://releases.example.com/docsy/";
+        let encoded: Vec<u8> = sample
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(idx, &b)| b ^ (0xA5u8.wrapping_add((idx as u8).wrapping_mul(31))))
+            .collect();
+        assert_eq!(
+            decode_obfuscated_endpoint(&encoded).as_deref(),
+            Some("https://releases.example.com/docsy")
+        );
+        assert!(decode_obfuscated_endpoint(&[]).is_none());
+
+        let insecure = "http://releases.example.com/docsy";
+        let encoded_insecure: Vec<u8> = insecure
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .map(|(idx, &b)| b ^ (0xA5u8.wrapping_add((idx as u8).wrapping_mul(31))))
+            .collect();
+        assert!(decode_obfuscated_endpoint(&encoded_insecure).is_none());
+    }
+
+    #[test]
+    fn updater_config_round_trip_and_legacy_compat() {
         let dir = crate::util::fs::temp_named_path("docsy-updater-cfg", "dir");
         fs::create_dir_all(&dir).unwrap();
         let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
         let cfg_file = dir.join("updater_config.json");
 
+        // Legacy config containing obsolete source/mirrorUrl fields must still load cleanly.
+        fs::write(
+            &cfg_file,
+            r#"{"source":"mirror","mirrorUrl":"https://releases.example.com/docsy","autoCheck":false,"skippedVersion":"v1.2.1"}"#,
+        )
+        .unwrap();
+        let from_legacy = load_updater_config_from(&cfg_file);
+        assert!(!from_legacy.auto_check);
+        assert_eq!(from_legacy.skipped_version, "1.2.1");
+
         let cfg = UpdaterConfig {
-            source: "github".into(),
-            mirror_url: "https://dl.muxiaoxi.top/docsy-test".into(),
-            github_repo: DEFAULT_GITHUB_REPO.into(),
             auto_check: false,
             skipped_version: "1.2.1".into(),
             last_checked_at: "2026-12-08 12:00:00 UTC".into(),
@@ -1884,19 +1912,14 @@ mod tests {
             installed_build_id: "20261208-120000".into(),
         };
         save_updater_config_to(&cfg_file, &cfg).unwrap();
+        let serialized = fs::read_to_string(&cfg_file).unwrap();
+        assert!(!serialized.contains("mirrorUrl"));
+        assert!(!serialized.contains("source"));
+
         let loaded = load_updater_config_from(&cfg_file);
-        assert_eq!(loaded.source, "github");
-        assert_eq!(loaded.mirror_url, "https://dl.muxiaoxi.top/docsy-test");
         assert!(!loaded.auto_check);
         assert_eq!(loaded.skipped_version, "1.2.1");
         assert_eq!(loaded.installed_build_id, "20261208-120000");
-
-        assert_eq!(
-            validate_mirror_url_input("https://dl.muxiaoxi.top/docsy/").unwrap(),
-            "https://dl.muxiaoxi.top/docsy"
-        );
-        assert_eq!(validate_mirror_url_input("  ").unwrap(), DEFAULT_MIRROR_URL);
-        assert!(validate_mirror_url_input("http://example.com/docsy").is_err());
     }
 
     #[cfg(target_os = "macos")]

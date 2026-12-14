@@ -149,9 +149,9 @@ function main() {
     throw new Error(`非法发布通道目录名: ${channel}`)
   }
 
-  const uploadUrl = getCfg(flags.uploadUrl, 'DOCSY_RELEASE_UPLOAD_URL', 'https://rel4.muxiaoxi.top:44/api/upload')
+  const uploadUrl = getCfg(flags.uploadUrl, 'DOCSY_RELEASE_UPLOAD_URL', '')
   const adminKey = getCfg(flags.adminKey, 'DOCSY_RELEASE_ADMIN_KEY', '')
-  const publicBase = getCfg(flags.publicBase, 'DOCSY_TEST_PUBLIC_BASE', 'https://dl.muxiaoxi.top').replace(
+  const publicBase = getCfg(flags.publicBase, 'DOCSY_TEST_PUBLIC_BASE', '').replace(
     /\/+$/,
     '',
   )
@@ -323,7 +323,11 @@ function main() {
       releaseName: `Docsy v${displayVersion}`,
       releaseNotes: notes,
       publishedAt: now.toISOString(),
-      releaseUrl: dmgOutPath ? `${publicBase}/${channel}/${dmgName}` : `${publicBase}/${channel}/latest.json`,
+      releaseUrl: publicBase
+        ? dmgOutPath
+          ? `${publicBase}/${channel}/${dmgName}`
+          : `${publicBase}/${channel}/latest.json`
+        : 'https://docsy.muxiaoxi.top',
       assets,
     }
 
@@ -354,9 +358,11 @@ function main() {
       console.log(`首次安装包 (.dmg) : ${dmgName} (${(dmgStat.size / 1_048_576).toFixed(2)} MB)`)
     }
     console.log(`本地产出目录      : ${outDir}`)
-    console.log(`更新源目录        : ${publicBase}/${channel}`)
-    console.log(`清单直链          : ${publicBase}/${channel}/latest.json`)
-    console.log(`远端推送状态      : ${uploadedRemote ? '已推送至 release-sync (latest.json 最后落盘)' : '仅本地产出'}`)
+    if (publicBase) {
+      console.log(`更新源目录        : ${publicBase}/${channel}`)
+      console.log(`清单直链          : ${publicBase}/${channel}/latest.json`)
+    }
+    console.log(`远端推送状态      : ${uploadedRemote ? '已推送至远端存储' : '仅本地产出'}`)
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true })
   }

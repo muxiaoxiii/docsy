@@ -3,18 +3,31 @@ import { tauriCallSafe } from '../../core/tauriBridge.js'
 
 // Share rendered pages between the main preview and thumbnails. Bound the
 // retained strings conservatively as UTF-16; do not keep whole PDF files here.
-export function createPdfPreviewCache({ statFile, renderPage, maxBytes = 24 * 1024 * 1024, maxEntries = 16 }) {
+export function createPdfPreviewCache({ statFile, renderPage, maxBytes = 48 * 1024 * 1024, maxEntries = 36 }) {
   const entries = new Map(),
     pending = new Map(),
-    epochs = new Map()
+    epochs = new Map(),
+    lastVersions = new Map()
   let bytes = 0
   function invalidate(path) {
     epochs.set(path, (epochs.get(path) || 0) + 1)
+    lastVersions.delete(path)
     for (const [key, entry] of entries) {
       if (entry.path !== path) continue
       bytes -= entry.bytes
       entries.delete(key)
     }
+  }
+  function peek({ inputPath, page, dpi }) {
+    const version = lastVersions.get(inputPath)
+    if (version == null) return null
+    const epoch = epochs.get(inputPath) || 0
+    const key = JSON.stringify([inputPath, version, epoch, page, dpi])
+    const hit = entries.get(key)
+    if (!hit) return null
+    entries.delete(key)
+    entries.set(key, hit)
+    return hit.result
   }
   async function fingerprint(path) {
     try {
@@ -32,6 +45,9 @@ export function createPdfPreviewCache({ statFile, renderPage, maxBytes = 24 * 10
     if (forceRefresh) invalidate(inputPath)
     const epoch = epochs.get(inputPath) || 0
     const version = await fingerprint(inputPath)
+    if (version !== null && epoch === (epochs.get(inputPath) || 0)) {
+      lastVersions.set(inputPath, version)
+    }
     const key = JSON.stringify([inputPath, version, epoch, page, dpi])
     const hit = version === null ? null : entries.get(key)
     if (hit) {
@@ -75,7 +91,22 @@ export function createPdfPreviewCache({ statFile, renderPage, maxBytes = 24 * 10
       if (pending.get(key) === request) pending.delete(key)
     }
   }
-  return { load, invalidate, fingerprint }
+  async function prefetch({ inputPath, pages = [], dpi }) {
+    if (!inputPath || !Array.isArray(pages) || !pages.length) return
+    const startEpoch = epochs.get(inputPath) || 0
+    for (const page of pages) {
+      if (startEpoch !== (epochs.get(inputPath) || 0)) break
+      if (!Number.isInteger(page) || page < 1) continue
+      if (peek({ inputPath, page, dpi })) continue
+      try {
+        await load({ inputPath, page, dpi })
+      } catch {
+        // Background prefetch is best-effort and must never surface errors.
+        break
+      }
+    }
+  }
+  return { load, peek, prefetch, invalidate, fingerprint }
 }
 
 export const pdfPreviewCache = createPdfPreviewCache({

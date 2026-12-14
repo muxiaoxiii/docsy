@@ -5,17 +5,12 @@ import { tauriCallQuiet, tauriCallSafe, userFacingError } from '../core/tauriBri
 
 const AUTO_CHECK_DELAY_MS = 2500
 const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
-export const DEFAULT_MIRROR_URL = 'https://dl.muxiaoxi.top/docsy'
 
 export const useUpdaterStore = defineStore('updater', () => {
   const config = ref({
-    source: 'mirror',
-    mirrorUrl: DEFAULT_MIRROR_URL,
-    githubRepo: 'muxiaoxiii/docsy',
     autoCheck: true,
     skippedVersion: '',
     lastCheckedAt: '',
-    installedBuildSha256: '',
     installedBuildId: '',
   })
   const status = ref(null)
@@ -30,8 +25,6 @@ export const useUpdaterStore = defineStore('updater', () => {
   let startupTimer = null
   let periodicTimer = null
   let autoCheckStarted = false
-
-  const activeSource = computed(() => config.value?.source || status.value?.source || 'mirror')
 
   const hasUnreadUpdate = computed(() => {
     const st = status.value
@@ -84,19 +77,10 @@ export const useUpdaterStore = defineStore('updater', () => {
         return { ok: false, error: error.value }
       }
       if (res.data) {
-        if (
-          (res.data.source && res.data.source !== config.value.source) ||
-          (res.data.mirrorUrl && res.data.mirrorUrl !== config.value.mirrorUrl)
-        ) {
-          status.value = null
-          progress.value = null
-        }
         config.value = { ...config.value, ...res.data }
         if (status.value) {
           status.value = {
             ...status.value,
-            source: res.data.source ?? status.value.source,
-            mirrorUrl: res.data.mirrorUrl ?? status.value.mirrorUrl,
             autoCheck: res.data.autoCheck ?? status.value.autoCheck,
             skippedVersion: res.data.skippedVersion ?? status.value.skippedVersion,
           }
@@ -131,8 +115,6 @@ export const useUpdaterStore = defineStore('updater', () => {
       if (res.data) {
         config.value = {
           ...config.value,
-          source: res.data.source || config.value.source,
-          mirrorUrl: res.data.mirrorUrl || config.value.mirrorUrl,
           autoCheck: typeof res.data.autoCheck === 'boolean' ? res.data.autoCheck : config.value.autoCheck,
           skippedVersion: res.data.skippedVersion ?? config.value.skippedVersion,
           lastCheckedAt: res.data.lastCheckedAt || config.value.lastCheckedAt,
@@ -193,8 +175,6 @@ export const useUpdaterStore = defineStore('updater', () => {
     status.value = nextStatus
     config.value = {
       ...config.value,
-      source: nextStatus.source || config.value.source,
-      mirrorUrl: nextStatus.mirrorUrl || config.value.mirrorUrl,
       autoCheck: typeof nextStatus.autoCheck === 'boolean' ? nextStatus.autoCheck : config.value.autoCheck,
       skippedVersion: nextStatus.skippedVersion ?? config.value.skippedVersion,
       lastCheckedAt: nextStatus.lastCheckedAt || config.value.lastCheckedAt,
@@ -246,7 +226,6 @@ export const useUpdaterStore = defineStore('updater', () => {
     installing,
     progress,
     error,
-    activeSource,
     hasUnreadUpdate,
     ensureProgressListener,
     loadConfig,
