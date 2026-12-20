@@ -1,5 +1,14 @@
-import { stat } from '@tauri-apps/plugin-fs'
-import { tauriCallSafe } from '../../core/tauriBridge.js'
+import { tauriCallQuiet } from '../../core/tauriBridge.js'
+
+async function statLocalFileViaBackend(path) {
+  const res = await tauriCallQuiet('stat_local_file', { path })
+  if (!res.ok || !res.data?.exists) return null
+  return {
+    size: res.data.size,
+    mtime: res.data.mtimeMs,
+    birthtime: res.data.birthtimeMs,
+  }
+}
 
 // Share rendered pages between the main preview and thumbnails. Bound the
 // retained strings conservatively as UTF-16; do not keep whole PDF files here.
@@ -110,9 +119,9 @@ export function createPdfPreviewCache({ statFile, renderPage, maxBytes = 48 * 10
 }
 
 export const pdfPreviewCache = createPdfPreviewCache({
-  statFile: stat,
+  statFile: statLocalFileViaBackend,
   renderPage: async (args) => {
-    const result = await tauriCallSafe('render_pdf_preview', { args })
+    const result = await tauriCallQuiet('render_pdf_preview', { args })
     if (!result.ok) throw new Error(result.error || '后端预览失败')
     return result.data
   },

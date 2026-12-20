@@ -1783,6 +1783,7 @@ async function processAntiCopy(removeProtection) {
   const targets = antiOcrFiles.value.filter((file) =>
     removeProtection ? file.hasAntiOcr && file.hasBackup : file.hasAntiOcr === false,
   )
+  let succeededCount = 0
   try {
     for (const file of targets) {
       if (antiCopyCancellation.cancelled.value) break
@@ -1814,6 +1815,7 @@ async function processAntiCopy(removeProtection) {
           ? '已生成防复制副本'
           : '没有可处理的文字映射'
       file.statusType = file.hasAntiOcr ? 'warning' : 'success'
+      succeededCount += 1
     }
   } finally {
     antiOcrProcessing.value = false
@@ -1821,7 +1823,7 @@ async function processAntiCopy(removeProtection) {
   if (antiCopyCancellation.cancelled.value) {
     ElMessage.warning('防复制处理已停止')
   }
-  if (targets.length) {
+  if (succeededCount > 0) {
     triggerAntiOcrCelebration()
   }
 }
@@ -3119,8 +3121,10 @@ function splitAfterCurrentPage() {
 }
 
 function handleSplitShortcut(event) {
+  if (event.isComposing || event.keyCode === 229) return
   if (route && route.name !== 'pdf-tools') return
   if (activeTab.value !== 'split' || !splitFile.value || event.ctrlKey || event.metaKey || event.altKey) return
+  if (typeof document !== 'undefined' && document.querySelector('.el-overlay:not([style*="display: none"])')) return
   const tag = String(event.target?.tagName || '').toLowerCase()
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || event.target?.isContentEditable) return
   if (event.key === 'ArrowLeft') moveSplitPreviewPage(event.shiftKey ? -5 : -1)

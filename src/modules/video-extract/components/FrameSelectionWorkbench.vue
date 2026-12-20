@@ -543,6 +543,8 @@ function setLargePreviewDecision(decision) {
 }
 
 function handleKeydown(event) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (typeof document !== 'undefined' && document.querySelector('.el-overlay:not([style*="display: none"])')) return
   const target = event.target
   if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName)) return
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {

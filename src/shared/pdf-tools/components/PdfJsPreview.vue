@@ -106,11 +106,19 @@ watch(
   { immediate: true },
 )
 
+let isUnmounted = false
+let activeLoadingTask = null
+
 onBeforeUnmount(() => {
+  isUnmounted = true
   renderSeq += 1
   if (renderTimer) clearTimeout(renderTimer)
   if (prefetchTimer) clearTimeout(prefetchTimer)
   cancelRender()
+  if (activeLoadingTask) {
+    void activeLoadingTask.destroy()
+    activeLoadingTask = null
+  }
   if (pdfDoc.value) {
     void pdfDoc.value.loadingTask.destroy()
     pdfDoc.value = null
@@ -210,7 +218,7 @@ async function renderWithPdfJs(requestId) {
   await nextTick()
   if (!canvasRef.value) return
   const doc = await loadDocument(props.filePath, props.reloadKey)
-  if (!isCurrent(requestId)) return
+  if (!doc || !isCurrent(requestId)) return
   const pageNumber = Math.min(Math.max(1, props.page), doc.numPages)
   const page = await doc.getPage(pageNumber)
   if (!isCurrent(requestId)) return
@@ -250,24 +258,38 @@ function previewDpi() {
 }
 
 async function loadDocument(path, reloadKey) {
+  const loadSeq = renderSeq
   const version = await pdfPreviewCache.fingerprint(path)
+  if (isUnmounted || loadSeq !== renderSeq) return null
   const cacheKey = `${path}:${reloadKey}:${version ?? renderSeq}`
   if (pdfDoc.value && pdfDoc.value.__docsyKey === cacheKey) {
     return pdfDoc.value
+  }
+  if (activeLoadingTask) {
+    void activeLoadingTask.destroy()
+    activeLoadingTask = null
   }
   if (pdfDoc.value) {
     await pdfDoc.value.loadingTask.destroy()
     pdfDoc.value = null
   }
   const data = await readFile(path)
+  if (isUnmounted || loadSeq !== renderSeq) return null
   if (version !== null && (await pdfPreviewCache.fingerprint(path)) !== version)
     throw new Error('文件在预览期间发生变化，请重新预览')
   const pdfjsLib = await loadPdfJs()
+  if (isUnmounted || loadSeq !== renderSeq) return null
   const loadingTask = pdfjsLib.getDocument({
     data,
     enableXfa: false,
   })
+  activeLoadingTask = loadingTask
   const doc = await loadingTask.promise
+  if (activeLoadingTask === loadingTask) activeLoadingTask = null
+  if (isUnmounted || loadSeq !== renderSeq) {
+    void loadingTask.destroy()
+    return null
+  }
   doc.__docsyKey = cacheKey
   pdfDoc.value = doc
   return doc

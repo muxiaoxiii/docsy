@@ -309,7 +309,7 @@
               type="textarea"
               placeholder="在此粘贴 Markdown 文本… 支持公式 $...$、表格、代码块与 Mermaid 图表"
             />
-            <div v-else class="paste-preview-pane">
+            <div v-else class="paste-preview-pane" @click="handlePastePreviewClick">
               <div v-if="pastePreviewHtml" v-html="pastePreviewHtml" />
               <p v-else class="paste-preview-empty">暂无可预览的 Markdown 内容</p>
             </div>
@@ -535,6 +535,16 @@ const isResizing = ref(false)
 const triggerCelebration = createCelebrationTrigger(celebrating, 2400)
 
 const docxStyleHint = computed(() => docxStyleHintText(docxStyle.value))
+
+function handlePastePreviewClick(event) {
+  const anchor = event.target?.closest?.('a[href]')
+  if (!anchor) return
+  event.preventDefault()
+  const href = String(anchor.getAttribute('href') || '').trim()
+  if (/^(https?:\/\/|mailto:)/i.test(href)) {
+    void tauriCallQuiet('open_external_url', { url: href })
+  }
+}
 
 const pdfStartPage = ref(null)
 const pdfEndPage = ref(null)

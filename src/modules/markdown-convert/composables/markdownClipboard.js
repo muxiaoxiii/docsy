@@ -164,8 +164,16 @@ export function markdownToClipboardPayload(markdown) {
   renderer.image = ({ text }) => (text ? `[图片：${escapeHtml(text)}]` : '[图片]')
   renderer.link = function ({ href, tokens }) {
     const label = this.parser.parseInline(tokens || [])
-    const rawHref = String(href || '').trim()
-    if (!rawHref || /^(javascript|vbscript|data):/i.test(rawHref)) return label
+    const rawHref = Array.from(String(href || ''))
+      .filter((ch) => {
+        const code = ch.charCodeAt(0)
+        return code >= 0x20 && code !== 0x7f
+      })
+      .join('')
+      .trim()
+    if (!rawHref) return label
+    const allowed = /^(https?:\/\/|mailto:|#)/i.test(rawHref)
+    if (!allowed) return label
     return `<a href="${escapeHtml(rawHref)}">${label}</a>`
   }
 

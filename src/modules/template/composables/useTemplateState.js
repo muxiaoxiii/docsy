@@ -8,7 +8,6 @@ import { hasDesktopRuntime } from '../../../core/desktopRuntime.js'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { writeTextFile } from '@tauri-apps/plugin-fs'
 import { fileName, parentDir, stripExtension } from '../../../core/filePath.js'
 import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
 import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
@@ -1413,54 +1412,6 @@ export function useTemplateState() {
     splitDialog.partsText = row.text
   }
 
-  async function runDiagnostic() {
-    const validationError = validateFieldRowsBeforeSave(fieldRows.value, marks.value)
-    const manifestFields = buildFields(fieldRows.value)
-    const diagnostic = {
-      fieldRows: fieldRows.value.map((row) => ({
-        rowId: row.rowId,
-        markId: row.markId,
-        markRefs: row.markRefs,
-        text: row.text,
-        type: row.type,
-        name: row.name,
-        label: row.label,
-        enabled: row.enabled,
-        semanticKey: row.semanticKey,
-        required: row.required,
-        optionalWhenEmpty: row.optionalWhenEmpty,
-        optionalScope: row.optionalScope,
-        optionalPrefix: row.optionalPrefix,
-        optionalSuffix: row.optionalSuffix,
-        referenceSourceMode: row.referenceSourceMode,
-        referenceSourceField: row.referenceSourceField,
-        referenceSourceSemanticKey: row.referenceSourceSemanticKey,
-        referenceSourceIndex: row.referenceSourceIndex,
-        referenceSourceKey: row.referenceSourceKey,
-        partyItems: row.partyItems,
-        selectOptions: row.selectOptions,
-        checkedText: row.checkedText,
-        uncheckedText: row.uncheckedText,
-        optionId: row.optionId,
-        optionLabel: row.optionLabel,
-      })),
-      marks: marks.value,
-      manifestFields,
-      validationError: validationError || null,
-    }
-    try {
-      const logResult = await tauriCallSafe('get_log_file_path')
-      if (!logResult.ok) throw new Error(logResult.error || '获取日志路径失败')
-      const logDir = logResult.data.replace(/[/\\][^/\\]+$/, '')
-      const outPath = `${logDir}/template-diagnostic.json`
-      const json = JSON.stringify(diagnostic, null, 2)
-      await writeTextFile(outPath, json)
-      ElMessage.success(`诊断已写入 ${outPath}`)
-    } catch (err) {
-      ElMessage.error(`诊断写入失败：${err}`)
-    }
-  }
-
   function applySplitDialog() {
     const rowIndex = fieldRows.value.findIndex((row) => row.rowId === splitDialog.rowId)
     if (rowIndex < 0) return
@@ -1535,11 +1486,10 @@ export function useTemplateState() {
   }
 
   async function saveTemplate(overwrite = false) {
+    if (saving.value) return
     const validationError = validateFieldRowsBeforeSave(fieldRows.value, marks.value)
     if (validationError) {
       ElMessage.warning(validationError)
-      // Auto-dump diagnostic info to console for debugging
-      runDiagnostic()
       return
     }
     const fields = buildFields(fieldRows.value)

@@ -1758,8 +1758,12 @@ import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { ArrowRight, Delete, Bottom, Rank, RefreshLeft, Top, InfoFilled } from '@element-plus/icons-vue'
-import { exists } from '@tauri-apps/plugin-fs'
 import { open, save } from '@tauri-apps/plugin-dialog'
+
+async function localFileExists(path) {
+  const res = await tauriCallQuiet('stat_local_file', { path })
+  return Boolean(res.ok && res.data?.exists)
+}
 import { catalogFromMerge, catalogRows, catalogNumberRange, separatorPageJobs } from '../composables/evidenceCatalog.js'
 import { listenDesktop as listen } from '../../../core/desktopRuntime.js'
 import { log as diagLog } from '../../../shared/diagnostics.js'
@@ -4122,6 +4126,8 @@ async function clearExistingBookmarks() {
   }
   clearingBookmarks.value = true
   let cleared = 0
+  let failed = 0
+  let firstError = ''
   try {
     const files = overlayFiles.value
     for (const file of files) {
@@ -4129,15 +4135,32 @@ async function clearExistingBookmarks() {
         const result = await tauriCallSafe('has_pdf_bookmarks', { input: file.path })
         if (result.ok && result.data) {
           const rm = await tauriCallSafe('remove_pdf_bookmarks', { input: file.path })
-          if (rm.ok) cleared++
+          if (rm.ok) {
+            cleared++
+          } else {
+            failed++
+            if (!firstError) firstError = rm.error || '清除书签失败'
+          }
         }
-      } catch {
-        // 忽略单个文件失败
+      } catch (err) {
+        failed++
+        if (!firstError) firstError = err?.message || '清除书签失败'
       }
     }
-    existingBookmarkCount.value = 0
-    existingBookmarkAlertVisible.value = false
-    ElMessage.success(`已清除 ${cleared} 个文件的书签`)
+    if (failed === 0 && cleared > 0) {
+      existingBookmarkCount.value = 0
+      existingBookmarkAlertVisible.value = false
+      ElMessage.success(`已清除 ${cleared} 个文件的书签`)
+    } else if (failed > 0 && cleared > 0) {
+      await checkExistingBookmarks()
+      ElMessage.warning(`已清除 ${cleared} 个文件的书签，${failed} 个失败：${firstError}`)
+    } else if (failed > 0) {
+      ElMessage.error(`清除书签失败：${firstError}`)
+    } else {
+      existingBookmarkCount.value = 0
+      existingBookmarkAlertVisible.value = false
+      ElMessage.info('未发现需要清除的书签')
+    }
   } finally {
     clearingBookmarks.value = false
   }
@@ -4270,7 +4293,7 @@ async function resolveSuffixConflicts(payload) {
   const conflicts = []
   for (const item of items) {
     try {
-      if (await exists(item.outputPath)) conflicts.push(item)
+      if (await localFileExists(item.outputPath)) conflicts.push(item)
     } catch {
       /* ignore check errors */
     }
@@ -4302,7 +4325,7 @@ async function resolveSuffixConflicts(payload) {
       do {
         candidate = `${base}_${seq}${ext}`
         seq++
-      } while (await exists(candidate).catch(() => false))
+      } while (await localFileExists(candidate).catch(() => false))
       item.outputPath = candidate
     }
     // Also update session items
@@ -5741,7 +5764,9 @@ function startWorkbenchResize(event) {
 
 // --- Global keyboard shortcuts: undo/redo and merged-PDF review ---
 function handleGlobalKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return
   if (!workbenchActive || !hfPanelRef.value?.getClientRects().length) return
+  if (typeof document !== 'undefined' && document.querySelector('.el-overlay:not([style*="display: none"])')) return
   const tag = (e.target?.tagName || '').toLowerCase()
   const editing = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {

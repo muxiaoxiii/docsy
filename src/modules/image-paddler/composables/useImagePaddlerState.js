@@ -290,9 +290,12 @@ export function useImagePaddlerState(options = {}) {
     settingsPanelWidth.value = clampSettingsPanelWidth(value)
   }
 
+  let stopPanelResize = null
+
   function startSettingsPanelResize(event, layoutEl) {
     if (event.button !== 0 || !layoutEl) return
     event.preventDefault()
+    if (stopPanelResize) stopPanelResize()
     const rect = layoutEl.getBoundingClientRect()
     const update = (pointerEvent) => {
       setSettingsPanelWidth(pointerEvent.clientX - rect.left)
@@ -301,7 +304,9 @@ export function useImagePaddlerState(options = {}) {
       window.removeEventListener('pointermove', update)
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
+      if (stopPanelResize === finish) stopPanelResize = null
     }
+    stopPanelResize = finish
     window.addEventListener('pointermove', update)
     window.addEventListener('pointerup', finish, { once: true })
     window.addEventListener('pointercancel', finish, { once: true })
@@ -1458,6 +1463,10 @@ export function useImagePaddlerState(options = {}) {
     },
     onDrop: async (paths) => {
       dragging.value = false
+      if (generating.value) {
+        ElMessage.warning('正在生成排版结果，请等待完成后再拖入新文件')
+        return
+      }
       if (!paths.length) return
       const accepted = paths.filter(isImageOrFolderCandidate)
       if (!accepted.length) {
@@ -1479,10 +1488,12 @@ export function useImagePaddlerState(options = {}) {
   onBeforeUnmount(() => {
     analysisRequestId += 1
     if (analyzeTimer) clearTimeout(analyzeTimer)
+    if (stopPanelResize) stopPanelResize()
     void preference.stop()
   })
 
   onDeactivated(() => {
+    if (stopPanelResize) stopPanelResize()
     dragging.value = false
   })
 
