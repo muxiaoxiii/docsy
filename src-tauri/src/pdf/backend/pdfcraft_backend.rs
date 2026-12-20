@@ -11,7 +11,7 @@ fn map_fonts(
     src: &Document,
     dst: &Document,
     pages_0based: &[usize],
-) -> HashMap<String, String> {
+) -> HashMap<String, pdfcraft_cos::ObjRef> {
     let mut map = HashMap::new();
     let Ok(src_pages) = pdfcraft_organize::walk(src) else { return map; };
     let Ok(dst_pages) = pdfcraft_organize::walk(dst) else { return map; };
@@ -45,10 +45,9 @@ fn map_fonts(
         let dst_fonts = get_fonts(dst, dst_attrs);
 
         for (name, old_r) in src_fonts {
-            if let Some(new_r) = dst_fonts.get(&name) {
+            if let Some(&new_r) = dst_fonts.get(&name) {
                 let old_key = format!("({}, {})", old_r.num, old_r.generation);
-                let new_key = format!("({}, {})", new_r.num, new_r.generation);
-                map.insert(old_key, new_key);
+                map.insert(old_key, new_r);
             }
         }
     }
@@ -545,16 +544,40 @@ impl PdfBackend for PdfCraftBackend {
                             if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(json_str) {
                                 let version = val.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
                                 if version == 1 {
+                                    // Attach original CMap directly onto each extracted font dictionary
+                                    // (v2 format) so object renumbering in write_full never breaks recovery.
+                                    let mut upgraded_any = false;
                                     if let Some(cmaps) = val.get_mut("cmaps").and_then(|c| c.as_object_mut()) {
                                         let mut remapped = serde_json::Map::new();
                                         for (font_key, cmap_val) in cmaps.iter() {
-                                            if let Some(new_key) = font_map.get(font_key) {
-                                                remapped.insert(new_key.clone(), cmap_val.clone());
+                                            if let Some(&new_ref) = font_map.get(font_key) {
+                                                if let Some(cmap_str) = cmap_val.as_str() {
+                                                    if extracted_doc
+                                                        .update_dict(new_ref, |d| {
+                                                            d.set(
+                                                                b"DocsyOriginalCMap".to_vec(),
+                                                                pdfcraft_cos::Object::String(
+                                                                    pdfcraft_cos::PdfString::literal(
+                                                                        cmap_str.as_bytes().to_vec(),
+                                                                    ),
+                                                                ),
+                                                            );
+                                                        })
+                                                        .is_ok()
+                                                    {
+                                                        upgraded_any = true;
+                                                    }
+                                                }
+                                                let new_key = format!("({}, {})", new_ref.num, new_ref.generation);
+                                                remapped.insert(new_key, cmap_val.clone());
                                             } else {
                                                 remapped.insert(font_key.clone(), cmap_val.clone());
                                             }
                                         }
                                         *cmaps = remapped;
+                                    }
+                                    if upgraded_any {
+                                        val["version"] = serde_json::json!(2);
                                     }
                                 }
                                 let new_json = serde_json::to_string(&val).unwrap_or_else(|_| json_str.to_string());
