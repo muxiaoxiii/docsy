@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.5.0",
+    "date": "2026-12-20",
+    "sections": [
+      {
+        "title": "安全加固、PDF 内容完整性与工程质量升级",
+        "items": [
+          "**PDF 引擎与内容完整性修复**：修复 A4 规范化中 90°/270° 页面反旋转矩阵颠倒导致的画面倒置问题；加固 `pdfcraft` 资源裁剪（保护间接 `/Subtype`、无独立资源字典的 SMask/Tiling Pattern、`/AcroForm /DR` 与 Widget `/MK` 图标）与合并表单字段样式保留（`/DA`/`/Q`/`/DR`）；修复打印压平多层 `/Kids` 与继承 `/Resources` 漏检、压缩 CTM 变换与 SMask/Decode 破坏、防复制 CMap 双 `>>` 语法与旧版 v1 备份提取后重编号断链、批注清理 `/ParentTree /Nums` 键值错位、双面合并书签页码偏移及 `DocTimeStamp`/无 `/Type` 签名检测。",
+          "**原件安全与原子持久化**：全面强化同路径检测（含 macOS/Windows 大小写不敏感路径）、同目录临时文件暂存、`sync_all` 刷盘与原子替换；修复模板导入先删后拷与 `qpdf` 重建失败误删既有输出文件；为书签移除增加符号链接与数字签名保护。",
+          "**隐私、网络安全与权限收敛**：停止在日志中输出页眉/页脚原文并强化脱敏规则与 `0o600` 权限，诊断报告导出改为异步脱敏写入；收紧前端 WebView 权限，移除 `fs:allow-write-text-file` 并通过后端 `stat_local_file` 恢复 PDF 预览缓存；更新器与外部工具/扩展安装全路径强制 fail-closed SHA-256 与压缩包符号链接/解压体积校验；修复浏览器扩展图片降采样 SSRF 与 `credentials: 'omit'` 隔离；加固本地采集桥 Origin/流式读取/并发限制与 Markdown 链接协议清洗。",
+          "**前端交互、CLI、构建与外部依赖治理**：修复进度与取消操作 ID 错配、`cancel_operation` 联动子进程中止、`PdfJsPreview` 与图片排版监听泄漏及 IME/弹窗快捷键冲突；修复 Windows x86 错绑 64 位 `doc2x`、`docsy-cli` 参数校验与安装脚本；建立 PR CI 门禁、外部工具与 vendored 上游依赖统一清单（`scripts/toolchain-manifest.json` + `scripts/check-external-deps.mjs`）、去注释审计与真实行为回归测试体系。"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.4.3",
     "date": "2026-12-14",
     "sections": [

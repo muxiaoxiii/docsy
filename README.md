@@ -3,7 +3,7 @@
 > 一个专为法律人、行政党、文字工作者打造的本地文档处理效率工具 ✨  
 > 文档处理在本地电脑完成，**不上传文档文件**；所需组件安装完成后可离线使用。组件下载与版本检查需要联网。🔒
 
-[![Version](https://img.shields.io/badge/version-1.4.3-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
+[![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/muxiaoxiii/docsy/releases)
 
@@ -17,7 +17,7 @@
 
 还有一只超可爱的桌宠 **Doclet** 🐾，在遇到大批文件处理或外部工具调用时，它会在界面一角安静地陪你等待～
 
-当前源码版本为 **v1.4.3**。升级证据与 PDF 拆分交互（防首页夹页）、大幅提速 PDF 预览翻页，并精简自动更新设置。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
+当前源码版本为 **v1.5.0**。完成全仓零信任代码审计与系统性安全/正确性加固：修复 A4 规范化 90°/270° 旋转方向、全面强化原件防覆盖与原子写入、强制更新与工具包 SHA-256 校验、收敛 WebView 权限并补齐 PDF 引擎及测试完整性门禁。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
 
 ![Docsy 主页界面](site/public/assets/screenshots/home.png)
 

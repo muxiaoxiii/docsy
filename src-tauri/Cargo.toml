@@ -1,6 +1,6 @@
 [package]
 name = "docsy"
-version = "1.4.3"
+version = "1.5.0"
 default-run = "docsy"
 description = "Docsy - 轻量文档处理工具箱"
 authors = ["木小樨 <muxiaoxi>"]
