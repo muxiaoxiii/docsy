@@ -259,4 +259,33 @@ test('capture entry points save locally and only explicit handoff contacts Docsy
   const metadata = requests[1].init.headers['X-Docsy-Meta']
   assert.equal(JSON.parse(Buffer.from(metadata, 'base64').toString('utf8')).action, 'crop')
   assert.equal(downloads.length, 5)
+
+  // DEF-004: remote image downsampling must block loopback/private hosts and never send credentials
+  const blockedLoopback = await send({
+    type: 'DOCSY_DOWNSAMPLE_IMAGE',
+    url: 'http://127.0.0.1:8080/internal.png',
+    targetWidth: 200,
+    targetHeight: 200,
+    quality: 0.5,
+  })
+  assert.equal(blockedLoopback.ok, false)
+  const blockedPrivate = await send({
+    type: 'DOCSY_DOWNSAMPLE_IMAGE',
+    url: 'http://192.168.1.10/intranet.png',
+    targetWidth: 200,
+    targetHeight: 200,
+    quality: 0.5,
+  })
+  assert.equal(blockedPrivate.ok, false)
+  assert.equal(optionalBridge.mock.callCount(), 2)
+  const publicReqBefore = requests.length
+  await send({
+    type: 'DOCSY_DOWNSAMPLE_IMAGE',
+    url: 'https://cdn.example.test/public.png',
+    targetWidth: 200,
+    targetHeight: 200,
+    quality: 0.5,
+  })
+  assert.equal(requests.length, publicReqBefore + 1)
+  assert.equal(requests[requests.length - 1].init?.credentials, 'omit')
 })
