@@ -1,0 +1,94 @@
+name: Continuous Integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-and-scripts:
+    name: Frontend, Scripts, Extension & Site Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Run frontend unit tests & version check
+        run: npm test
+
+      - name: Run browser extension tests
+        run: node extensions/docsy-web-capture/tests/extension.test.mjs
+
+      - name: Run release & site Python tests
+        run: |
+          python3 -m unittest scripts/test_generate_latest_json.py
+          python3 -m unittest site/scripts/test_build_data.py
+
+      - name: Run site runtime tests
+        run: node site/scripts/test-site-runtime.mjs
+
+      - name: Run comment-stripper self-check & code integrity audit
+        run: |
+          node scripts/strip_comments_for_audit.mjs
+          node scripts/audit_code_integrity.mjs
+
+      - name: Build frontend bundle
+        run: npm run build
+
+  rust-app-and-vendors:
+    name: Rust App & Self-Maintained Vendor Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            src-tauri/vendor/docsy-anydoc -> target
+
+      - name: Install macOS PDF/media CLI tools
+        if: runner.os == 'macOS'
+        run: brew install qpdf poppler ffmpeg
+
+      - name: Run Docsy Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Run docsy-anydoc vendor tests
+        working-directory: src-tauri/vendor/docsy-anydoc
+        run: cargo test --locked
+
+      - name: Run pdfcraft vendor tests
+        working-directory: src-tauri/vendor/pdfcraft
+        run: |
+          cargo test --manifest-path crates/cos/Cargo.toml
+          cargo test --manifest-path crates/organize/Cargo.toml
+          cargo test --manifest-path crates/filters/Cargo.toml
+          cargo test --manifest-path crates/content/Cargo.toml
+          cargo test --manifest-path crates/crypt/Cargo.toml

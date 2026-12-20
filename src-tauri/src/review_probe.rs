@@ -174,11 +174,18 @@ fn create_signature_test_pdf(path: &Path) {
 }
 
 
-fn review_dir(name: &str) -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("review-output").join(name);
-    let _ = std::fs::remove_dir_all(&p);
+struct ReviewTempDir(crate::util::fs::TempDirGuard);
+
+impl ReviewTempDir {
+    fn join(&self, segment: &str) -> PathBuf {
+        self.0.path().join(segment)
+    }
+}
+
+fn review_dir(name: &str) -> ReviewTempDir {
+    let p = crate::util::fs::temp_named_path(&format!("docsy-review-{name}"), "dir");
     std::fs::create_dir_all(&p).unwrap();
-    p
+    ReviewTempDir(crate::util::fs::TempDirGuard::new(p).unwrap())
 }
 fn request(inputs: &[&Path], out: &Path, policy: MergePolicy) -> MergeRequest {
     MergeRequest { inputs: inputs.iter().map(|p|p.to_string_lossy().into_owned()).collect(), output_path: out.into(), policy: OutputPolicy::for_policy(policy,false), preferred_backend: Some(BackendType::PdfCraft), conversion_state: None }
