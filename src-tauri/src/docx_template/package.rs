@@ -59,8 +59,10 @@ pub fn write_docsytpl_package(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temp_path = atomic_temp_path(path);
+    let temp_path = crate::util::fs::sibling_temp_path(path, "docsy-tpl");
+    let _temp_guard = crate::util::fs::TempPathGuard::new(temp_path.clone());
     let file = std::fs::File::create(&temp_path)?;
+    let _ = crate::util::fs::set_private_permissions(&temp_path);
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
@@ -74,8 +76,10 @@ pub fn write_docsytpl_package(
         writer.start_file(name, options)?;
         writer.write_all(data)?;
     }
-    writer.finish()?;
-    replace_atomically(&temp_path, path)?;
+    let finished = writer.finish()?;
+    let _ = finished.sync_all();
+    drop(finished);
+    crate::util::fs::replace_file(&temp_path, path)?;
     Ok(())
 }
 
@@ -94,7 +98,8 @@ fn read_zip_package(bytes: &[u8], filter_xml_only: bool, label: &str) -> Result<
             continue;
         }
         let size = file.size();
-        let limit = if super::is_word_xml_part(&name) || name == MANIFEST_PATH {
+        let is_xml_part = super::is_word_xml_part(&name) || name == MANIFEST_PATH;
+        let limit = if is_xml_part {
             if name == MANIFEST_PATH {
                 MAX_MANIFEST_BYTES
             } else {
@@ -106,23 +111,32 @@ fn read_zip_package(bytes: &[u8], filter_xml_only: bool, label: &str) -> Result<
             }
             MAX_BINARY_ENTRY_BYTES
         };
-        total_size = total_size.saturating_add(size);
+
+        // Enforce limits against ACTUAL decompressed bytes rather than trusting the ZIP header's file.size().
+        let remaining_total = MAX_PACKAGE_UNCOMPRESSED_BYTES.saturating_sub(total_size);
+        let remaining_xml = if is_xml_part {
+            MAX_PACKAGE_XML_BYTES.saturating_sub(total_xml_size)
+        } else {
+            u64::MAX
+        };
+        let effective_limit = limit.min(remaining_total).min(remaining_xml);
+        let data = super::read_vec_with_limit(
+            &mut file,
+            size.min(effective_limit),
+            effective_limit,
+            &format!("{} 条目: {}", label, name),
+        )?;
+        let actual_len = data.len() as u64;
+        total_size = total_size.saturating_add(actual_len);
         if total_size > MAX_PACKAGE_UNCOMPRESSED_BYTES {
             anyhow::bail!("{}解压后的总大小超过限制", label);
         }
-        if super::is_word_xml_part(&name) || name == MANIFEST_PATH {
-            total_xml_size = total_xml_size.saturating_add(size);
+        if is_xml_part {
+            total_xml_size = total_xml_size.saturating_add(actual_len);
             if total_xml_size > MAX_PACKAGE_XML_BYTES {
                 anyhow::bail!("{}中的 XML 总大小超过限制", label);
             }
         }
-
-        let data = super::read_vec_with_limit(
-            &mut file,
-            size,
-            limit,
-            &format!("{} 条目: {}", label, name),
-        )?;
         pkg.insert(name, data);
     }
     Ok(pkg)
@@ -132,36 +146,20 @@ fn write_zip_package(path: &Path, pkg: &Package) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temp_path = atomic_temp_path(path);
+    let temp_path = crate::util::fs::sibling_temp_path(path, "docsy-docx");
+    let _temp_guard = crate::util::fs::TempPathGuard::new(temp_path.clone());
     let file = std::fs::File::create(&temp_path)?;
+    let _ = crate::util::fs::set_private_permissions(&temp_path);
     let mut writer = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for (name, data) in pkg {
         writer.start_file(name, options)?;
         writer.write_all(data)?;
     }
-    writer.finish()?;
-    replace_atomically(&temp_path, path)?;
-    Ok(())
-}
-
-fn atomic_temp_path(path: &Path) -> std::path::PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("package");
-    path.with_file_name(format!(".{file_name}.{nonce}.tmp"))
-}
-
-fn replace_atomically(temp_path: &Path, path: &Path) -> Result<()> {
-    if let Err(error) = std::fs::rename(temp_path, path) {
-        let _ = std::fs::remove_file(temp_path);
-        return Err(error.into());
-    }
+    let finished = writer.finish()?;
+    let _ = finished.sync_all();
+    drop(finished);
+    crate::util::fs::replace_file(&temp_path, path)?;
     Ok(())
 }
 

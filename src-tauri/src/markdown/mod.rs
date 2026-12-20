@@ -761,8 +761,16 @@ pub(crate) fn safe_export_url(url: &str, image: bool) -> bool {
     if url.contains(':') || url.starts_with('/') {
         return false;
     }
-    // Decode the whole path first so `%2e%2e/` cannot survive as a single segment.
+    // Decode the whole path first so `%2e%2e/`, `%5c` (backslash), `%2f` (leading slash),
+    // `%3a` (scheme colon), or encoded control characters cannot bypass path safety checks.
     let decoded = percent_decode_path_segment(url);
+    if decoded.starts_with('/')
+        || decoded.contains('\\')
+        || decoded.contains(':')
+        || decoded.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
     for part in decoded.split(['/', '?', '#']) {
         if part == ".." || part.contains('\0') {
             return false;

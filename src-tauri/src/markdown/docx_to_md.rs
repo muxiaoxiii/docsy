@@ -762,13 +762,17 @@ fn export_images(bytes: &[u8], docx: &Docx, output: &Path) -> Result<ExportedIma
             log::warn!("图片 {} 超过 50MB 大小限制，已跳过", zip_path);
             continue;
         }
-        // 扩展名取包内条目的原始格式
-        let ext = Path::new(target)
+        // 仅允许安全图片扩展名，拒绝恶意 DOCX 写入 .exe/.html/.command 等非图片扩展名
+        let raw_ext = Path::new(target)
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| "png".to_string());
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let ext = match raw_ext.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "emf" | "wmf" | "tif"
+            | "tiff" => raw_ext,
+            _ => "png".to_string(),
+        };
         plan.push((rid, ext, data));
     }
     if plan.is_empty() {

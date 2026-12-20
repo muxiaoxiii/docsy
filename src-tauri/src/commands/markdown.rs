@@ -25,7 +25,11 @@ pub async fn convert_pdf_text_layer(
     start_page: Option<u32>,
     end_page: Option<u32>,
 ) -> Result<PdfTextLayerResult, String> {
-    let result = run_managed(&manager, "convert_pdf_text_layer", None, move |token| {
+    let result = run_managed(
+        &manager,
+        "convert_pdf_text_layer",
+        Some(PDF_TEXT_LAYER_OPERATION_ID.to_string()),
+        move |token| {
         if token.is_cancelled() {
             anyhow::bail!("操作已取消");
         }

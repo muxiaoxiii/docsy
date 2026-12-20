@@ -364,7 +364,7 @@ fn convert_doc_to_pdf_with_wps(
            $wps=New-Object -ComObject KWPS.Application;\
            $wps.Visible=$false;\
            try {{ $wps.DisplayAlerts=$false }} catch {{ }};\
-           $doc=$wps.Documents.Open('{input}');\
+           $doc=$wps.Documents.Open('{input}', $false, $true);\
            try {{\
              $doc.ExportAsFixedFormat('{output}', 17);\
            }} catch {{\

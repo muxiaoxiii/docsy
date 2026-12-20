@@ -257,23 +257,14 @@ pub fn convert_doc_to_docx(bytes: &[u8]) -> Result<Vec<u8>> {
             let bin = converter_path().ok_or_else(|| {
                 anyhow!("未找到 doc2x 转换器；请运行 node scripts/prepare-doc2x.mjs 或设置 DOCSY_DOC2X_PATH")
             })?;
-            let temp = std::env::temp_dir().join(format!(
-                "docsy-doc2x-{:016x}",
-                crate::pdf::fnv1a_hash(&format!("{}:{}",
-                    bytes.as_ptr() as usize,
-                    std::process::id()))
-            ));
+            let temp = crate::util::fs::temp_named_path("docsy-doc2x", "dir");
             std::fs::create_dir_all(&temp).context("无法创建 doc2x 临时目录")?;
+            let _temp_guard = crate::util::fs::TempDirGuard::new(temp.clone())
+                .context("设置 doc2x 临时目录权限失败")?;
             let input = temp.join("input.doc");
             let output = temp.join("output.docx");
-            let result = (|| {
-                let mut file = std::fs::File::create(&input).context("无法写入临时 .doc")?;
-                file.write_all(bytes)?;
-                file.flush()?;
-                run_doc2x(&bin, &input, &output)
-            })();
-            let _ = std::fs::remove_dir_all(&temp);
-            result
+            crate::util::fs::write_private_file(&input, bytes).context("无法写入临时 .doc")?;
+            run_doc2x(&bin, &input, &output)
         }
     }
 }

@@ -422,23 +422,70 @@ pub fn respond_conversion_timeout(
 /// 统一取消入口。
 /// OperationManager: CancellationToken-based 异步任务取消（run_managed 注册的任务）
 /// SubprocessRegistry: PID-based 外部子进程 kill（qpdf 等外部命令）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalFileStat {
+    pub exists: bool,
+    pub is_file: bool,
+    pub size: u64,
+    pub mtime_ms: Option<u64>,
+    pub birthtime_ms: Option<u64>,
+}
+
+/// Inspect basic metadata (exists / size / mtime / birthtime) for a local path
+/// without depending on `@tauri-apps/plugin-fs` ACL scopes (needed for preview cache
+/// and conflict checks on user-dragged files in any directory).
+#[tauri::command]
+pub async fn stat_local_file(path: String) -> Result<LocalFileStat, DocsyError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = std::path::Path::new(&path);
+        match std::fs::metadata(p) {
+            Ok(meta) => {
+                let to_ms = |res: std::io::Result<std::time::SystemTime>| {
+                    res.ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                };
+                Ok(LocalFileStat {
+                    exists: true,
+                    is_file: meta.is_file(),
+                    size: meta.len(),
+                    mtime_ms: to_ms(meta.modified()),
+                    birthtime_ms: to_ms(meta.created()),
+                })
+            }
+            Err(_) => Ok(LocalFileStat {
+                exists: false,
+                is_file: false,
+                size: 0,
+                mtime_ms: None,
+                birthtime_ms: None,
+            }),
+        }
+    })
+    .await
+    .map_err(|err| DocsyError::Unknown {
+        message: format!("读取文件状态失败：{err}"),
+    })?
+}
+
 #[tauri::command]
 pub async fn cancel_operation(
     manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     registry: tauri::State<'_, std::sync::Arc<crate::SubprocessRegistry>>,
     operation_id: String,
 ) -> Result<bool, DocsyError> {
-    // 优先尝试 OperationManager（异步任务取消）
-    if manager.cancel(&operation_id) {
-        return Ok(true);
-    }
-    // 回退到 SubprocessRegistry（外部子进程 kill）
+    // Cancel BOTH the OperationManager token AND any registered subprocesses;
+    // never short-circuit registry.cancel when manager.cancel returns true.
+    let token_cancelled = manager.cancel(&operation_id);
     let registry = std::sync::Arc::clone(registry.inner());
-    tauri::async_runtime::spawn_blocking(move || registry.cancel(&operation_id))
+    let op_id_for_proc = operation_id.clone();
+    let proc_cancelled = tauri::async_runtime::spawn_blocking(move || registry.cancel(&op_id_for_proc))
         .await
         .map_err(|err| DocsyError::Unknown {
             message: format!("取消子进程失败：{err}"),
-        })
+        })?;
+    Ok(token_cancelled || proc_cancelled)
 }
 
 /// 统一取消所有活跃操作（同时取消 OperationManager 异步任务与 SubprocessRegistry 外部子进程）

@@ -150,7 +150,9 @@ pub fn extract(
                     }
                     Err(e) => {
                         let _ = child.kill();
+                        let _ = child.wait();
                         let _ = stderr_thread.join();
+                        cleanup_temp_files(&output_dir, &temp_prefix);
                         anyhow::bail!("检查 ffmpeg 进程状态失败: {}", e);
                     }
                 }
@@ -161,7 +163,10 @@ pub fn extract(
                     Ok(status) => {
                         break status;
                     }
-                    Err(e) => anyhow::bail!("等待 ffmpeg 进程退出失败: {}", e),
+                    Err(e) => {
+                        cleanup_temp_files(&output_dir, &temp_prefix);
+                        anyhow::bail!("等待 ffmpeg 进程退出失败: {}", e);
+                    }
                 }
             }
         }
@@ -170,6 +175,7 @@ pub fn extract(
     let _ = stderr_thread.join();
 
     if !exit_status.success() {
+        cleanup_temp_files(&output_dir, &temp_prefix);
         let stderr_text = stderr_lines.join("\n");
         anyhow::bail!("ffmpeg 抽帧失败: {}", stderr_text.trim());
     }

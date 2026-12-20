@@ -218,9 +218,11 @@ pub async fn compress_pdf(
     level: Option<u8>,
 ) -> Result<PdfOutputResult, String> {
     let progress_manager = manager.inner().clone();
-    let result = run_managed(&manager, "compress_pdf", None, move |_token| {
+    let op_id = "compress_pdf:auto".to_string();
+    let progress_op_id = op_id.clone();
+    let result = run_managed(&manager, "compress_pdf", Some(op_id), move |_token| {
         crate::pdf::qpdf::compress_with_progress(&input, output_dir.as_deref(), level, |progress| {
-            progress_manager.update("compress_pdf:auto", progress.label());
+            progress_manager.update(&progress_op_id, progress.label());
         })
     })
     .await?;
@@ -296,9 +298,11 @@ pub async fn apply_evidence_pdf_rules(
     args: ApplyEvidencePdfRulesArgs,
 ) -> Result<crate::pdf::evidence_session::ApplyRulesResult, String> {
     let progress_manager = manager.inner().clone();
-    run_managed(&manager, "apply_evidence_pdf_rules", None, move |token| {
+    let op_id = "apply_evidence_pdf_rules:auto".to_string();
+    let progress_op_id = op_id.clone();
+    run_managed(&manager, "apply_evidence_pdf_rules", Some(op_id), move |token| {
         crate::pdf::evidence_session::apply_rules_cancellable(&args, &token, &|label| {
-            progress_manager.update("apply_evidence_pdf_rules:auto", label);
+            progress_manager.update(&progress_op_id, label);
         })
     })
     .await

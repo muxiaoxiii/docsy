@@ -151,6 +151,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         system::write_frontend_log,
         system::get_log_file_path,
         system::read_image_data_url,
+        system::stat_local_file,
         system::open_log_file,
         system::open_log_dir,
         system::compose_log_email,

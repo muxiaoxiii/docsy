@@ -21,6 +21,7 @@ pub const BRIDGE_PORT_START: u16 = 17654;
 pub const BRIDGE_PORT_END: u16 = 17659;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CAPTURE_PDF_BYTES: usize = 150 * 1024 * 1024;
+const MAX_CONCURRENT_BRIDGE_CONNS: usize = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,7 +155,29 @@ fn read_http_request(
         bail!("PAYLOAD_TOO_LARGE");
     }
 
-    let mut body = Vec::with_capacity(content_len);
+    // Validate origin & token BEFORE allocating/reading up to 150 MiB of body bytes.
+    let origin_header = headers.get("origin").map(String::as_str);
+    if method != "OPTIONS" {
+        if let Some(orig) = origin_header {
+            if !is_allowed_extension_origin(orig) {
+                return Ok((method, target, headers, Vec::new()));
+            }
+        } else if method == "POST" {
+            // Reject POST without an allowed browser extension Origin header.
+            return Ok((method, target, headers, Vec::new()));
+        }
+    }
+    if method == "POST"
+        && headers
+            .get("x-docsy-capture")
+            .map(|v| v.trim() != "1")
+            .unwrap_or(true)
+    {
+        return Ok((method, target, headers, Vec::new()));
+    }
+
+    // Grow incrementally instead of pre-allocating full declared Content-Length up-front.
+    let mut body = Vec::with_capacity(content_len.min(256 * 1024));
     let initial = &raw[body_start..];
     if initial.len() >= content_len {
         body.extend_from_slice(&initial[..content_len]);
@@ -210,13 +233,10 @@ pub fn persist_capture_bytes(
     let safe_stem = safe_file_stem(stem_input);
     let final_path = unique_output_path(captures_root, &safe_stem, "pdf");
 
-    let temp_pdf = temp_named_path("docsy_web_capture", "pdf");
+    let temp_pdf = crate::util::fs::sibling_temp_path(&final_path, "docsy-web-capture");
     let _guard = crate::util::fs::TempPathGuard::new(temp_pdf.clone());
-    fs::write(&temp_pdf, pdf_bytes)?;
-    fs::rename(&temp_pdf, &final_path).or_else(|_| {
-        fs::copy(&temp_pdf, &final_path)?;
-        Ok::<(), anyhow::Error>(())
-    })?;
+    crate::util::fs::write_private_file(&temp_pdf, pdf_bytes)?;
+    let final_path = crate::util::fs::copy_unique_with_stem(&temp_pdf, captures_root, &safe_stem, "pdf")?;
 
     if let Some(m) = meta {
         let sidecar_path = PathBuf::from(format!("{}.docsy-capture.json", final_path.to_string_lossy()));
@@ -280,8 +300,8 @@ pub fn handle_connection<F>(
         return;
     }
 
-    if let Some(orig) = origin {
-        if !is_allowed_extension_origin(orig) {
+    match origin {
+        Some(orig) if !is_allowed_extension_origin(orig) => {
             let _ = send_json(
                 &mut stream,
                 "403 Forbidden",
@@ -290,6 +310,16 @@ pub fn handle_connection<F>(
             );
             return;
         }
+        None if method == "POST" => {
+            let _ = send_json(
+                &mut stream,
+                "403 Forbidden",
+                None,
+                serde_json::json!({ "ok": false, "error": "缺少浏览器扩展 Origin 校验头" }),
+            );
+            return;
+        }
+        _ => {}
     }
 
     match (method.as_str(), path_only) {
@@ -382,14 +412,29 @@ pub fn start(app: tauri::AppHandle) {
     let root = captures_dir();
     let app_arc = Arc::new(app);
 
+    let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     std::thread::spawn(move || {
         for incoming in listener.incoming() {
             let Ok(stream) = incoming else {
                 continue;
             };
+            let current = active_conns.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if current >= MAX_CONCURRENT_BRIDGE_CONNS {
+                active_conns.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                drop(stream);
+                continue;
+            }
+            let conns_ref = Arc::clone(&active_conns);
             let app_ref = Arc::clone(&app_arc);
             let captures_root = root.clone();
             std::thread::spawn(move || {
+                struct ConnDropGuard(Arc<std::sync::atomic::AtomicUsize>);
+                impl Drop for ConnDropGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                }
+                let _conn_guard = ConnDropGuard(conns_ref);
                 handle_connection(stream, port, &captures_root, &move |saved| {
                     use tauri::{Emitter, Manager};
                     let _ = app_ref.emit("docsy:web-capture-received", saved);
