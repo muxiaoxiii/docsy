@@ -70,12 +70,6 @@ pub fn private_supports_base_url() -> Option<String> {
     private_supports_base_url_for(&base)
 }
 
-#[allow(dead_code)]
-pub fn private_supports_asset_url(filename: &str) -> Option<String> {
-    let clean = filename.trim_start_matches('/');
-    Some(format!("{}/{}", private_supports_base_url()?, clean))
-}
-
 pub(crate) fn private_supports_base_url_for(mirror_url: &str) -> Option<String> {
     let dir = crate::updater::resolve_mirror_urls(mirror_url)
         .map(|(_, _, d)| d)

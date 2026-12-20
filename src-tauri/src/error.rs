@@ -17,14 +17,6 @@ pub enum DocsyError {
     #[error("I/O 错误: {message}")]
     Io { message: String },
 
-    #[error("外部工具错误: {message}")]
-    #[allow(dead_code)]
-    ExternalTool { message: String },
-
-    #[error("PDF 解析错误: {message}")]
-    #[allow(dead_code)]
-    PdfParse { message: String },
-
     #[error("操作已取消")]
     Cancelled,
 

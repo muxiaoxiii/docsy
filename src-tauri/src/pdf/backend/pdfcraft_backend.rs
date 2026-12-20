@@ -193,10 +193,6 @@ impl Default for PdfCraftBackend {
 }
 
 impl PdfBackend for PdfCraftBackend {
-    fn backend_type(&self) -> BackendType {
-        BackendType::PdfCraft
-    }
-
     fn preflight_merge(&self, req: &MergeRequest) -> Result<PreflightSummary, BackendError> {
         let mut summary = PreflightSummary::new();
         for input in &req.inputs {

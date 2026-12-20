@@ -1717,8 +1717,6 @@ export function useImagePaddlerState(options = {}) {
         tip = '标题或说明超出单元格，可减小间距或图片比例；图片位置不会随间距改变。'
       } else if (isHighDensity && settings.show_filename) {
         tip = '高密度排版图片易超界，可调小统一宽度、缩小字号或关闭文件名。'
-      } else if (report.hasCaptionOverlap) {
-        tip = '图片探入标题区域，可调小本页比例或调小统一宽度。'
       }
     }
 

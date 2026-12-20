@@ -98,7 +98,6 @@ pub enum BackendWarning {
 pub enum FallbackReason {
     UnsupportedEncryption,
     DocsyAntiCopyBackupDetected,
-    PrintFlatteningNotSupported,
     UnsupportedFeature(String),
     PreflightRefused(String),
     CandidateExecutionFailed(String),
@@ -109,7 +108,6 @@ impl std::fmt::Display for FallbackReason {
         match self {
             Self::UnsupportedEncryption => write!(f, "文档包含候选后端不支持的加密或密码保护"),
             Self::DocsyAntiCopyBackupDetected => write!(f, "文档包含 Docsy 防复制恢复备份，候选后端重编号会破坏恢复链"),
-            Self::PrintFlatteningNotSupported => write!(f, "候选后端尚未实现打印外观压平，回退到 Qpdf 生产引擎"),
             Self::UnsupportedFeature(msg) => write!(f, "不支持的 PDF 特性: {msg}"),
             Self::PreflightRefused(msg) => write!(f, "预检拒绝: {msg}"),
             Self::CandidateExecutionFailed(msg) => write!(f, "候选后端执行失败: {msg}"),

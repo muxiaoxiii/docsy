@@ -3,7 +3,6 @@
 //! Does not reimplement MS-DOC parsing.
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

@@ -76,13 +76,6 @@ pub fn write_frontend_log(level: String, target: String, message: String, contex
 }
 
 #[tauri::command]
-pub fn get_log_file_path() -> Result<String, DocsyError> {
-    crate::app_log::log_file_path()
-        .map(|p| p.display().to_string())
-        .map_err(|e| DocsyError::Unknown { message: e })
-}
-
-#[tauri::command]
 pub fn open_log_file() -> Result<(), DocsyError> {
     let path = crate::app_log::log_file_path().map_err(|e| DocsyError::Unknown { message: e })?;
     open::that(&path).map_err(|e| DocsyError::Unknown {

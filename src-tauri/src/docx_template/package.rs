@@ -24,11 +24,6 @@ pub fn read_docx_package(path: &Path) -> Result<Package> {
     read_zip_package(&bytes, false, "Word 文件")
 }
 
-#[allow(dead_code)] // byte-backed entry point is kept for callers that already own an upload buffer
-pub fn read_docx_package_from_bytes(bytes: &[u8]) -> Result<Package> {
-    read_zip_package(bytes, false, "Word 文件")
-}
-
 pub fn write_docx_package(path: &Path, pkg: &Package) -> Result<()> {
     write_zip_package(path, pkg)
 }

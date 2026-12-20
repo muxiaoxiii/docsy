@@ -18,10 +18,6 @@ impl Default for QpdfBackend {
 }
 
 impl PdfBackend for QpdfBackend {
-    fn backend_type(&self) -> BackendType {
-        BackendType::Qpdf
-    }
-
     fn preflight_merge(&self, req: &MergeRequest) -> Result<PreflightSummary, BackendError> {
         let mut summary = PreflightSummary::new();
         for input in &req.inputs {

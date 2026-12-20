@@ -149,7 +149,6 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         system::open_path,
         system::open_external_url,
         system::write_frontend_log,
-        system::get_log_file_path,
         system::read_image_data_url,
         system::stat_local_file,
         system::open_log_file,
@@ -168,7 +167,6 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         system::install_app_update,
         // template
         template::inspect_docx_template,
-        template::save_docx_template,
         template::save_docx_template_to_library,
         template::list_template_library,
         template::list_template_trash,

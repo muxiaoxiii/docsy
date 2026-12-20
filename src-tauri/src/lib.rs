@@ -18,7 +18,7 @@ mod updater;
 mod util;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
@@ -201,8 +201,6 @@ pub struct ConversionState {
     /// MDG-001: 改用 Condvar 替代忙等待轮询。
     response: std::sync::Mutex<u8>,
     response_cvar: std::sync::Condvar,
-    /// Process ID of the running conversion (for potential kill).
-    pub pid: AtomicU64,
 }
 
 impl ConversionState {
@@ -211,14 +209,12 @@ impl ConversionState {
             timed_out: AtomicBool::new(false),
             response: std::sync::Mutex::new(0),
             response_cvar: std::sync::Condvar::new(),
-            pid: AtomicU64::new(0),
         }
     }
 
     pub fn reset(&self) {
         self.timed_out.store(false, Ordering::SeqCst);
         *self.response.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-        self.pid.store(0, Ordering::SeqCst);
     }
 
     /// 设置用户响应并通知等待线程。

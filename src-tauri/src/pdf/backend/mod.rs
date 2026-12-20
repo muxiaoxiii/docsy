@@ -1,13 +1,12 @@
 #[cfg(test)]
 pub mod extract_poc;
 pub mod flatten;
+#[cfg(test)]
 pub mod marks;
 pub mod pdfcraft_backend;
 pub mod policy;
 pub mod qpdf_backend;
 
-#[allow(unused_imports)]
-pub use marks::{DocsyMarkFilter, DocsyMarkKind, DocsyMarkSpec, DocsyMarkSummary};
 pub use pdfcraft_backend::PdfCraftBackend;
 pub use policy::{BackendWarning, FallbackReason, MergePolicy, OutputPolicy, PreflightSummary};
 pub use qpdf_backend::QpdfBackend;
@@ -97,8 +96,6 @@ pub struct ExtractResult {
 
 /// PDF 后端统一接口 trait。
 pub trait PdfBackend: Send + Sync {
-    #[allow(dead_code)]
-    fn backend_type(&self) -> BackendType;
     fn preflight_merge(&self, req: &MergeRequest) -> Result<PreflightSummary, BackendError>;
     fn preflight_extract(&self, req: &ExtractRequest) -> Result<PreflightSummary, BackendError>;
     fn merge(&self, req: &MergeRequest) -> Result<MergeResult, BackendError>;
@@ -122,15 +119,6 @@ pub fn select_backend(preferred: Option<BackendType>) -> BackendType {
     preferred
         .or_else(backend_type_from_env)
         .unwrap_or(BackendType::PdfCraft)
-}
-
-/// 获取指定后端实例。
-#[allow(dead_code)]
-pub fn get_backend(backend_type: BackendType) -> Box<dyn PdfBackend> {
-    match backend_type {
-        BackendType::Qpdf => Box::new(QpdfBackend::new()),
-        BackendType::PdfCraft => Box::new(PdfCraftBackend::new()),
-    }
 }
 
 /// 分派执行合并，具备候选后端预检与严格受控回退机制。

@@ -10,13 +10,6 @@ pub async fn inspect_docx_template(
 }
 
 #[tauri::command]
-pub async fn save_docx_template(
-    args: crate::docx_template::SaveTemplateArgs,
-) -> Result<crate::docx_template::SaveTemplateResult, String> {
-    run_blocking(move || crate::docx_template::engine::save_docx(args)).await
-}
-
-#[tauri::command]
 pub async fn save_docx_template_to_library(
     mut args: crate::docx_template::SaveTemplateArgs,
 ) -> Result<crate::docx_template::SaveTemplateResult, String> {

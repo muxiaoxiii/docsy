@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::util::fs::{safe_file_stem, temp_named_path, unique_output_path};
+use crate::util::fs::{safe_file_stem, unique_output_path};
 
 pub const BRIDGE_PORT_START: u16 = 17654;
 pub const BRIDGE_PORT_END: u16 = 17659;
