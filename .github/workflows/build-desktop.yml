@@ -82,7 +82,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --max-time 90 \
             --output "$micromamba" \
             https://github.com/mamba-org/micromamba-releases/releases/download/2.10.0-0/micromamba-osx-64
-          printf '%s  %s\n' 8421462a1ef1df9f7acd114f9e2a24c1332ce4f4e29f44465b4acb44e2755172 "$micromamba" | shasum -a 256 -c -
+          printf '%s  %s\n' 7145a006d7885546b4e3fdfb5115eafa8a8a19b7e11f3d1fdb7ae3ac25bae2dc "$micromamba" | shasum -a 256 -c -
           chmod +x "$micromamba"
           export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/micromamba-root"
           "$micromamba" --no-rc create --yes --platform osx-64 --override-channels \

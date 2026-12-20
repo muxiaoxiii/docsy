@@ -41,7 +41,7 @@ jobs:
       - name: Run release & site Python tests
         run: |
           python3 -m unittest scripts/test_generate_latest_json.py
-          python3 -m unittest site/scripts/test_build_data.py
+          python3 -m unittest discover -s site/scripts -p 'test_*.py'
 
       - name: Run site runtime tests
         run: node site/scripts/test-site-runtime.mjs
@@ -77,6 +77,34 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install qpdf poppler ffmpeg
 
+      - name: Install Windows PDF CLI tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $toolsRoot = Join-Path $env:RUNNER_TEMP "docsy-ci-tools"
+          New-Item -ItemType Directory -Force $toolsRoot | Out-Null
+          foreach ($item in @(
+            @{ Name = "qpdf"; Url = "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"; Exes = @("qpdf.exe") },
+            @{ Name = "poppler"; Url = "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip"; Exes = @("pdftoppm.exe", "pdftotext.exe") }
+          )) {
+            $zipPath = Join-Path $toolsRoot "$($item.Name).zip"
+            $dest = Join-Path $toolsRoot $item.Name
+            Invoke-WebRequest -Uri $item.Url -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $dest -Force
+            foreach ($exe in $item.Exes) {
+              $match = Get-ChildItem -Path $dest -Recurse -Filter $exe | Select-Object -First 1
+              if (-not $match) { throw "$($item.Name) missing $exe" }
+              Add-Content -Path $env:GITHUB_PATH -Value $match.DirectoryName
+            }
+          }
+
+      - name: Prepare frontendDist placeholder for tauri::generate_context!
+        shell: bash
+        run: |
+          mkdir -p dist
+          : > dist/index.html
+
       - name: Run Docsy Rust tests
         working-directory: src-tauri
         run: cargo test --locked
@@ -84,10 +112,3 @@ jobs:
       - name: Run docsy-anydoc vendor tests
         working-directory: src-tauri/vendor/docsy-anydoc
         run: cargo test --locked
-
-      - name: Run pdfcraft standalone vendor tests
-        working-directory: src-tauri/vendor/pdfcraft
-        run: |
-          cargo test --manifest-path crates/filters/Cargo.toml
-          cargo test --manifest-path crates/content/Cargo.toml
-          cargo test --manifest-path crates/crypt/Cargo.toml

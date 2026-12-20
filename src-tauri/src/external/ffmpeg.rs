@@ -169,15 +169,12 @@ fn is_managed_path(path: &Path) -> bool {
     path.starts_with(super::managed::tools_root())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::output_contains_drawtext;
+    use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
-    #[cfg(unix)]
-    use std::os::unix::process::ExitStatusExt;
-
-    #[cfg(unix)]
     fn output(stdout: &str, stderr: &str) -> Output {
         Output {
             status: ExitStatus::from_raw(0),
@@ -186,7 +183,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn detects_drawtext_from_either_output_stream() {
         assert!(output_contains_drawtext(&output(" T. drawtext V->V", "")));
