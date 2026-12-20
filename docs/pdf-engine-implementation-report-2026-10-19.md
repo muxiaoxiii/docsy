@@ -1,5 +1,7 @@
 # Docsy 1.1.1 候选版 PDF 原生优先（Native-First）实施与验收报告（2026-10-19）
 
+> **[历史快照说明]** 本文档仅记录 2026-10-19 时点对 Docsy `v1.1.1` 候选版的阶段性实施与验收结果，不代表当前版本（`v1.4.3` 及后续）的实时状态；评审当前行为请以源码与当前测试为准。
+>
 > 依据文档：[Gemini 实施与验收计划](pdf-engine-implementation-plan.md)、[代码研究与实施要求](pdf-native-first-code-review-2026-10-19.md) 及 [Office 转换引擎对照报告](office-converters-and-upgrade-review-2026-10-19.md)
 > 阶段状态：**阶段 0 ~ 4 Review 契约（全部 P1/P2）及 Native-First 改造全部落实并通过验证**
 > Word 转换策略：**`src-tauri/src/pdf/word_convert.rs` 保持系统 Word / WPS / LibreOffice 保真转换管线不变（未修改）**

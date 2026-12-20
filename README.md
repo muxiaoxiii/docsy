@@ -63,12 +63,12 @@
   - 支持自定义格式模板（如 `{page}/{total}`、`- {page} -`、`第 {page} 卷`）。
   - 支持全卷连续编号或单份文件独立编号。
 - **双面打印防混淆模式**：
-  - 勾选后，合并时若某份证据为单数页，Docsy 会自动在其末尾补一页同尺寸的空白页，让每份证据都独占完整纸张，**绝不会出现两份不同的证据印在同一张纸正反面的情况**。
+  - 勾选后，合并时若某份证据为单数页，Docsy 会自动在其末尾补一页同尺寸的空白页，使各份证据默认从纸张正面起页（实际双面装订效果仍取决于打印机双面设置）。
 - **合并证据拆分与无缝调整**：
   - 支持同时导入多份合并 PDF，手动触发后逐份检测、逐份拆分；页段与输出按来源文件分组，各自核对、命名和设置。
   - 拆分时可选清除已检测且能精确匹配的标准页眉、页脚、页码；默认保留，在临时副本上处理，不修改原件。
   - 面对他人发来的整本大 PDF 扫描件，支持拖拽调整分栏宽度、页面放大定位。
-  - 提供“从本页拆”、“从上一页拆”与自由“添加新页段”按钮，边界修改后相邻页段自动无缝接续；删除某个页段会自动并入上一段，杜绝页码空洞。
+  - 提供「从本页起新文件」与批量分段能力，边界修改后相邻页段自动接续；删除某个页段会自动并入上一段，避免页码空洞。
   - **自动移除空白页**：拆分与导入时可勾选自动过滤纯白扫描背面与多余分隔页，处理完毕明确提示清理页数。
 
 ---
@@ -120,9 +120,9 @@
 ### ✅ 核心特性
 - **精准抽帧**：支持指定时间范围（如 `01:23 - 03:45`）或按固定时间间隔（如每秒 1 帧、每 5 秒 1 帧）提取画面。
 - **时间戳水印**：抽取时可直接将精确的播放时间码烧录到画面角标，取证规范度满分。
-- **智能选图工作台（OpenCV 赋能）**：
+- **智能选图工作台（轻量特征分析 + 可选 OpenCV 增强）**：
   - 视频抽出的几百张画面往往存在大量静止、重复或运动模糊废片。
-  - Docsy 内嵌轻量图像特征分析，结合局部连续性、画面变动幅度与清晰度，自动给出“保留”或“排除”的置信建议，并展示判断依据。
+  - Docsy 内嵌纯 Rust 多信号图像特征分析，并在 macOS 与 Windows x64 构建中启用 OpenCV（Sobel 边缘 + 相位相关）辅助位移判断，自动给出“保留”或“排除”的置信建议并展示判断依据；Windows x86（32 位）自动使用纯 Rust 路径。
   - **一键直达图片排版**：筛选完毕后，可将保留的画面一键推送到图片排版模块，直接打包成带图注的 A4 打印文书！
 
 ---
@@ -137,7 +137,7 @@
 - **6 套 Markdown 转 Word 版式预设**：默认启用符合法律文书规范的「法律文书（仿宋）」（小四仿宋正文、公文标准页边距），另有「经典正式（宋体）」「专业稳重」「温润刊物」「活力多彩」与「紧凑排版」可选；同步支持转为 **Excel (.xlsx)**、**PPT (.pptx)** 与清晰排版 **HTML**。
 - **粘贴即预览与双模复制**：粘贴 Markdown 区支持「编辑 / 预览」实时切换、剪贴板一键粘贴、自定义输出目录，以及富文本 + 纯文本双模复制。
 - **公式与图表嵌入**：支持数学公式转为 Word 原生可编辑 OMML 公式，以及将 Mermaid 流程图、时序图渲染嵌入文档。
-- **提取 Markdown**：支持将现成的 Word（含旧版 `.doc` 自动转换）、OpenDocument、RTF、CSV、EPUB、**HTML 网页** 甚至带有文本层的 PDF 转换为结构清晰的 Markdown，方便导入知识库或二次整理。
+- **提取 Markdown**：支持将现成的 Word（旧版 `.doc` 在 macOS / Windows x64 优先使用内置 `doc2x` 侧车，Windows x86 或侧车不可用时回退内置 `docsy-anydoc` 或本机 Word/WPS）、OpenDocument、RTF、CSV、EPUB、**HTML 网页** 甚至带有文本层的 PDF 转换为结构清晰的 Markdown，方便导入知识库或二次整理。
 
 ---
 
@@ -164,13 +164,13 @@
 
 ---
 
-## 🔒 隐私与安全承诺
+## 🔒 隐私与联网说明
 
-**你的文件永远不会离开你的电脑。**
+**你的文档文件在本地处理，不会上传到任何云端服务器。**
 
-- Docsy 是纯本地运行的桌面客户端，所有 PDF 计算、Word 生成与图像处理都在本机 CPU / 内存中完成。
-- 不设云端服务、不回传任何文档数据、不采集隐私信息。
-- 完全支持在断网或内网隔离环境下长期使用。
+- 所有 PDF 计算、Word 生成与图像处理都在本机 CPU / 内存中完成；内置脱敏日志与诊断导出会过滤常见路径和敏感键值。
+- **联网范围说明**：默认会在启动后检查版本更新（拉取 GitHub Releases 或内置镜像的 `latest.json`，可在「设置」中关闭自动检查）；按需下载外部工具（`qpdf`、`Poppler`、`FFmpeg`）及配套扩展包时也会访问对应发布源，且均强制校验 SHA-256。
+- 所需组件安装完成后，关闭自动更新检查即可在断网或内网隔离环境下长期使用。
 
 ---
 
@@ -179,8 +179,8 @@
 Docsy 采用原生桌面现代化技术栈开发：
 - **核心框架**：[Tauri 2](https://github.com/tauri-apps/tauri)（轻量、低内存、原生窗口）
 - **前端视图**：[Vue 3](https://github.com/vuejs/core) + [Element Plus](https://element-plus.org/) + [Pinia](https://pinia.vuejs.org/)
-- **文档引擎**：[quick-xml](https://github.com/tafia/quick-xml)（Word OOXML 解析渲染）、[lopdf](https://github.com/J-F-Liu/lopdf) + [printpdf](https://github.com/fschutt/printpdf)（PDF 结构处理与图文 Overlay）、[calamine](https://github.com/tafia/calamine) + [rust_xlsxwriter](https://github.com/jmcnamara/rust_xlsxwriter)（Excel 批量导入导出）
-- **算法支持**：内嵌轻量 [OpenCV](https://opencv.org/)（视频关键帧变动与清晰度度量）
+- **文档引擎**：自维护 Rust PDF 引擎 `pdfcraft`（默认原生优先页面组织与压平）+ `qpdf` 受控回退、[lopdf](https://github.com/J-F-Liu/lopdf) + [printpdf](https://github.com/fschutt/printpdf)、[quick-xml](https://github.com/tafia/quick-xml)（Word OOXML 模板引擎）、`docsy-anydoc` + `doc2x` 侧车（多格式文档解析）、[calamine](https://github.com/tafia/calamine) + [rust_xlsxwriter](https://github.com/jmcnamara/rust_xlsxwriter)（Excel 批量导入导出）
+- **算法支持**：纯 Rust 多信号帧分析 + macOS/Windows x64 可选内嵌 [OpenCV](https://opencv.org/)（Sobel + `phaseCorrelate` 位移增强）
 
 ---
 
