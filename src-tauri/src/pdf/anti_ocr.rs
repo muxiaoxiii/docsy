@@ -104,6 +104,9 @@ pub fn detect_anti_copy(input: &Path) -> Result<AntiCopyDetection> {
 
 /// Apply anti-copy protection
 pub fn apply_anti_copy(input: &Path, output: &Path, method: AntiCopyMethod) -> Result<usize> {
+    if crate::util::fs::same_path(input, output) {
+        anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
     let mut doc = Document::load(input).context("读取 PDF 失败")?;
 
     // Build backup data before modifying
@@ -158,12 +161,24 @@ pub fn apply_anti_copy(input: &Path, output: &Path, method: AntiCopyMethod) -> R
     if modified > 0 {
         store_backup_meta(&mut doc, &backup);
     }
-    doc.save(output).context("保存防复制PDF失败")?;
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).context("创建输出目录失败")?;
+        }
+    }
+    let stage = crate::util::fs::sibling_temp_path(output, "docsy-anticopy");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
+    doc.save(&stage).context("保存防复制PDF失败")?;
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, output).context("落盘防复制PDF失败")?;
     Ok(modified)
 }
 
 /// Remove anti-copy protection (restore from backup)
 pub fn remove_anti_copy(input: &Path, output: &Path) -> Result<usize> {
+    if crate::util::fs::same_path(input, output) {
+        anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
     let mut doc = Document::load(input).context("读取 PDF 失败")?;
 
     let backup = get_backup_meta(&doc);
@@ -213,7 +228,16 @@ pub fn remove_anti_copy(input: &Path, output: &Path) -> Result<usize> {
         remove_backup_meta(&mut doc);
     }
 
-    doc.save(output).context("保存恢复后的PDF失败")?;
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).context("创建输出目录失败")?;
+        }
+    }
+    let stage = crate::util::fs::sibling_temp_path(output, "docsy-anticopy-restore");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
+    doc.save(&stage).context("保存恢复后的PDF失败")?;
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, output).context("落盘恢复后的PDF失败")?;
     Ok(restored)
 }
 

@@ -115,6 +115,9 @@ fn compress_pdf_whole(
     options: &CompressOptions,
     progress: &mut dyn FnMut(CompressProgress),
 ) -> Result<()> {
+    if crate::util::fs::same_path(input, output) {
+        anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
     crate::operations::check_current_cancelled()?;
     let mut doc = Document::load(input).context("读取 PDF 失败")?;
 
@@ -159,7 +162,16 @@ fn compress_pdf_whole(
     doc.compress();
     progress(CompressProgress::phase("保存压缩 PDF"));
     crate::operations::check_current_cancelled()?;
-    doc.save(output).context("保存压缩 PDF 失败")?;
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).context("创建输出目录失败")?;
+        }
+    }
+    let stage = crate::util::fs::sibling_temp_path(output, "docsy-compress");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
+    doc.save(&stage).context("保存压缩 PDF 失败")?;
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, output).context("落盘压缩 PDF 失败")?;
     Ok(())
 }
 

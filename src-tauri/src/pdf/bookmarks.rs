@@ -311,13 +311,27 @@ fn remove_pdf_bookmarks_native(path: &Path) -> Result<()> {
         .context("序列化无书签 PDF 失败")?;
     let temp_out = sibling_temp_path(path, "docsy-bookmarks-remove");
     let out_guard = TempPathGuard::new(temp_out.clone());
-    std::fs::write(&temp_out, &out_bytes).context("写入临时文件失败")?;
+    crate::util::fs::write_private_file(&temp_out, &out_bytes).context("写入临时文件失败")?;
     replace_file(&temp_out, path).context("替换 PDF 失败")?;
     let _ = out_guard;
     Ok(())
 }
 
 pub fn remove_pdf_bookmarks(path: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        anyhow::bail!("为防止断开符号链接，拒绝直接就地修改符号链接指向的 PDF");
+    }
+    if let Ok(sig) = super::signatures::inspect_signatures(path) {
+        if sig.has_signatures {
+            anyhow::bail!(
+                "该 PDF 包含 {} 处数字签名/签章，直接清除书签会导致原件签名永久失效，已中止就地修改",
+                sig.count
+            );
+        }
+    }
     crate::pdf::qpdf::validate_recovery_backup(path)?;
     if remove_pdf_bookmarks_native(path).is_ok() {
         return Ok(());

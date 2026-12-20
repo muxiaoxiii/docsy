@@ -12,8 +12,20 @@ static TEMP_PATH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 比较两个路径是否指向同一文件。
 ///
 /// 优先 canonicalize（解析符号链接 + 绝对化），失败时回退到手动绝对化 + 规范化。
+/// 在 macOS/Windows 等默认大小写不敏感文件系统上，回退比较按小写规范化以防绕过同路径检查。
 pub fn same_path(left: &Path, right: &Path) -> bool {
-    comparable_path(left) == comparable_path(right)
+    let l = comparable_path(left);
+    let r = comparable_path(right);
+    if l == r {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        if let (Some(ls), Some(rs)) = (l.to_str(), r.to_str()) {
+            return ls.to_lowercase() == rs.to_lowercase();
+        }
+    }
+    false
 }
 
 fn comparable_path(path: &Path) -> PathBuf {
@@ -73,7 +85,7 @@ pub fn temp_named_path(prefix: &str, extension: &str) -> PathBuf {
     }
 }
 
-/// 在目标文件同目录创建临时路径，供完成写入后原子替换目标文件使用。
+/// 在目标文件同目录创建进程内和并发任务间都不会碰撞的临时路径。
 ///
 /// 同目录可避免跨卷 `rename` 失败，也不会把未完成内容暴露为目标文件。
 pub fn sibling_temp_path(target: &Path, prefix: &str) -> PathBuf {
@@ -86,23 +98,44 @@ pub fn sibling_temp_path(target: &Path, prefix: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = TEMP_PATH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     unique_output_path(
         parent,
-        &format!(".{prefix}-{}-{stamp}", std::process::id()),
+        &format!(".{prefix}-{}-{stamp}-{seq}", std::process::id()),
         extension,
     )
 }
 
-/// 用同目录临时文件安全替换目标文件。
+/// 将数据以私有权限（Unix 0600）写入指定路径并执行 `sync_all()`。
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.flush()?;
+    file.sync_all()?;
+    Ok(())
+}
+
+/// 用同目录临时文件替换目标文件：先对源文件执行 `sync_all()` 再替换。
 ///
-/// Windows 不能直接 rename 覆盖已有文件，因此先将旧文件改名为备份；若替换失败，
-/// 会尽力恢复旧文件。调用方应确保 `from` 和 `to` 在同一目录。
+/// Unix 上同目录 `rename` 原子替换；Windows 不允许 `rename` 覆盖已有文件，
+/// 先将旧文件移至同目录备份，替换失败时恢复备份并在回滚失败时显式报错。
 pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "目标路径是目录，不能替换为文件",
         ));
+    }
+    if let Ok(file) = std::fs::File::open(from) {
+        let _ = file.sync_all();
     }
     #[cfg(unix)]
     {
@@ -121,7 +154,15 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
                 Ok(())
             }
             Err(error) => {
-                let _ = std::fs::rename(&backup, to);
+                if let Err(rollback_err) = std::fs::rename(&backup, to) {
+                    return Err(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "替换目标文件失败 ({error}) 且恢复原文件失败 ({rollback_err})，原文件备份保留于: {}",
+                            backup.display()
+                        ),
+                    ));
+                }
                 Err(error)
             }
         }
@@ -279,7 +320,8 @@ pub fn copy_unique(source: &Path, directory: &Path) -> std::io::Result<PathBuf> 
 }
 
 /// Copy to directory with a preferred stem and extension without ever replacing a pre-existing destination,
-/// handling races via exclusive file creation.
+/// staging in a synced sibling temp file first and publishing atomically via hard_link (falling back to
+/// exclusive create_new when hard links are unsupported by the target filesystem).
 pub fn copy_unique_with_stem(
     source: &Path,
     directory: &Path,
@@ -287,29 +329,58 @@ pub fn copy_unique_with_stem(
     ext: &str,
 ) -> std::io::Result<PathBuf> {
     use std::io::Write;
+    let stage = sibling_temp_path(&directory.join(format!("{stem}.{ext}")), "docsy-stage");
+    let _stage_guard = TempPathGuard::new(stage.clone());
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut staged_file = opts.open(&stage)?;
+        let mut input = std::fs::File::open(source)?;
+        std::io::copy(&mut input, &mut staged_file)?;
+        staged_file.flush()?;
+        staged_file.sync_all()?;
+    }
+
     loop {
         let path = unique_output_path(directory, stem, ext);
-        let mut output = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => file,
+        match std::fs::hard_link(&stage, &path) {
+            Ok(()) => {
+                // Relax permissions from 0600 temp mode to default user-readable mode if desired?
+                // Keep readable by owner; normal umask applied on fallback path.
+                return Ok(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        };
-        let result = (|| {
-            let mut input = std::fs::File::open(source)?;
-            std::io::copy(&mut input, &mut output)?;
-            output.flush()?;
-            output.sync_all()
-        })();
-        drop(output);
-        if let Err(error) = result {
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
+            Err(_) => {
+                // Filesystem may not support hard links (e.g. FAT32/exFAT/some network mounts);
+                // fall back to exclusive create_new + full copy + sync_all.
+                let mut output = match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                };
+                let result = (|| {
+                    let mut input = std::fs::File::open(&stage)?;
+                    std::io::copy(&mut input, &mut output)?;
+                    output.flush()?;
+                    output.sync_all()
+                })();
+                drop(output);
+                if let Err(error) = result {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+                return Ok(path);
+            }
         }
-        return Ok(path);
     }
 }
 

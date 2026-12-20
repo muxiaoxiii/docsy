@@ -589,6 +589,9 @@ pub(crate) fn validate_recovery_backup(input: &Path) -> Result<()> {
 fn rebuild_pages_native(input_path: &Path, output_path: &Path) -> Result<()> {
     use pdfcraft_cos::{ObjRef, Object};
 
+    if crate::util::fs::same_path(input_path, output_path) {
+        anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
     crate::operations::check_current_cancelled()?;
     let bytes = std::fs::read(input_path)?;
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes))
@@ -619,32 +622,40 @@ fn rebuild_pages_native(input_path: &Path, output_path: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(output_path, out_bytes)?;
+    let stage = crate::util::fs::sibling_temp_path(output_path, "docsy-rebuild-native");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
+    crate::util::fs::write_private_file(&stage, &out_bytes)?;
+    crate::util::fs::replace_file(&stage, output_path)?;
     Ok(())
 }
 
 /// Rewrite the original document, retaining its catalog, Info and recovery data.
 fn rebuild_pages(input_path: &Path, output_path: &Path) -> Result<()> {
+    if crate::util::fs::same_path(input_path, output_path) {
+        anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
     validate_recovery_backup(input_path)?;
     match rebuild_pages_native(input_path, output_path) {
         Ok(()) => return Ok(()),
         Err(err) => {
-            let _ = std::fs::remove_file(output_path);
             if crate::operations::check_current_cancelled().is_err() {
                 return Err(err);
             }
         }
     }
+    if let Some(parent) = output_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let stage = crate::util::fs::sibling_temp_path(output_path, "docsy-rebuild-qpdf");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
     let qpdf = crate::external::QpdfTool;
     let bin = qpdf.binary_path()?;
     let mut cmd = crate::external::hidden_command(&bin);
     add_optimization_args(&mut cmd);
-    cmd.arg(input_path).arg(output_path);
-    let result = run_cancellable("无损优化", cmd);
-    if result.as_ref().map(|out| !status_is_success(&out.status)).unwrap_or(true) {
-        let _ = std::fs::remove_file(output_path);
-    }
-    let output = result?;
+    cmd.arg(input_path).arg(&stage);
+    let output = run_cancellable("无损优化", cmd)?;
     if !status_is_success(&output.status) {
         anyhow::bail!(
             "qpdf 无损优化失败（{}）：{}",
@@ -652,9 +663,11 @@ fn rebuild_pages(input_path: &Path, output_path: &Path) -> Result<()> {
             crate::external::command_failure_detail(&output)
         );
     }
-    if !output_path.exists() {
+    if !stage.exists() {
         anyhow::bail!("qpdf 未生成无损优化输出文件");
     }
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, output_path)?;
     Ok(())
 }
 

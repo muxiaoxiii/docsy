@@ -297,29 +297,88 @@ pub async fn save_batch_history_rows(rows: Vec<BatchHistoryRow>) -> Result<usize
     .await
 }
 
+fn import_template_file_to_dir(
+    source: &std::path::Path,
+    library_dir: &std::path::Path,
+    overwrite: bool,
+) -> anyhow::Result<std::path::PathBuf> {
+    let file_name = source
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("无效文件名"))?;
+    std::fs::create_dir_all(library_dir)?;
+    let dest = library_dir.join(file_name);
+
+    // Same file already in library: never delete or truncate it.
+    if crate::util::fs::same_path(source, &dest) {
+        if !source.exists() {
+            anyhow::bail!("源模板文件不存在：{}", source.display());
+        }
+        return Ok(dest);
+    }
+
+    if dest.exists() && !overwrite {
+        anyhow::bail!(
+            "模板库中已存在同名文件：{}，请先删除已有模板或确认覆盖",
+            dest.display()
+        );
+    }
+
+    // Stage into a sibling temp file first so copy failure never destroys an existing template.
+    let stage = crate::util::fs::sibling_temp_path(&dest, "docsy-tpl-import");
+    let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
+    std::fs::copy(source, &stage)?;
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, &dest)
+        .map_err(|error| anyhow::anyhow!("无法写入模板库文件：{}：{error}", dest.display()))?;
+    Ok(dest)
+}
+
 #[tauri::command]
 pub async fn import_template_to_library(source_path: String, overwrite: Option<bool>) -> Result<String, String> {
     run_blocking(move || {
         let source = std::path::Path::new(&source_path);
-        let file_name = source
-            .file_name()
-            .ok_or_else(|| anyhow::anyhow!("无效文件名"))?;
-        let dest = crate::docx_template::template_library_dir().join(file_name);
-        if dest.exists() {
-            if !overwrite.unwrap_or(false) {
-                anyhow::bail!(
-                    "模板库中已存在同名文件：{}，请先删除已有模板或确认覆盖",
-                    dest.display()
-                );
-            }
-            std::fs::remove_file(&dest).map_err(|error| {
-                anyhow::anyhow!("无法覆盖已有模板：{}：{error}", dest.display())
-            })?;
-        }
-        std::fs::copy(source, &dest)?;
+        let library_dir = crate::docx_template::template_library_dir();
+        let dest = import_template_file_to_dir(source, &library_dir, overwrite.unwrap_or(false))?;
         Ok(dest.display().to_string())
     })
     .await
+}
+
+#[cfg(test)]
+mod import_safety_tests {
+    use super::*;
+    use crate::util::fs::{temp_named_path, TempDirGuard};
+
+    #[test]
+    fn import_same_path_with_overwrite_preserves_original_template() {
+        let dir = temp_named_path("docsy-tpl-same", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = TempDirGuard::new(dir.clone()).unwrap();
+        let tpl = dir.join("sample.docsytpl");
+        std::fs::write(&tpl, b"ORIGINAL-TEMPLATE-BYTES").unwrap();
+
+        let imported = import_template_file_to_dir(&tpl, &dir, true).unwrap();
+        assert_eq!(imported, tpl);
+        assert_eq!(std::fs::read(&tpl).unwrap(), b"ORIGINAL-TEMPLATE-BYTES");
+    }
+
+    #[test]
+    fn import_missing_source_with_overwrite_does_not_delete_existing_dest() {
+        let dir = temp_named_path("docsy-tpl-missing", "dir");
+        let other = temp_named_path("docsy-tpl-src", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let _g1 = TempDirGuard::new(dir.clone()).unwrap();
+        let _g2 = TempDirGuard::new(other.clone()).unwrap();
+
+        let dest = dir.join("keep.docsytpl");
+        std::fs::write(&dest, b"KEEP-EXISTING").unwrap();
+        let missing_src = other.join("keep.docsytpl");
+
+        let err = import_template_file_to_dir(&missing_src, &dir, true).unwrap_err();
+        assert!(!err.to_string().is_empty());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"KEEP-EXISTING");
+    }
 }
 
 #[tauri::command]

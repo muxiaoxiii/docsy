@@ -39,6 +39,9 @@ where
     if page_count == 0 {
         anyhow::bail!("PDF 无页面，无法分段处理");
     }
+    if crate::util::fs::same_path(input, final_output) {
+        anyhow::bail!("分段处理输出路径不能与源 PDF 相同");
+    }
     if let Some(parent) = final_output.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).context("创建分段处理输出目录失败")?;
@@ -93,7 +96,8 @@ where
         );
     }
     crate::operations::check_current_cancelled()?;
-    std::fs::rename(&stage, final_output).context("写入分段处理结果失败")?;
+    let _ = crate::util::fs::set_private_permissions(&stage);
+    crate::util::fs::replace_file(&stage, final_output).context("写入分段处理结果失败")?;
     Ok(())
 }
 
