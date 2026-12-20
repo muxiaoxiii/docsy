@@ -494,6 +494,17 @@ fn dispatch_tools(tokens: &[String]) -> CliResult<Value> {
     }
     let args = ParsedArgs::parse(&tokens[1..])?;
     if let Some(name) = args.opt("name") {
+        if name.eq_ignore_ascii_case("doc2x") {
+            let path = crate::doc2docx::converter_path();
+            return Ok(json!({
+                "name": "doc2x",
+                "status": {
+                    "available": path.is_some(),
+                    "path": path.map(|p| p.display().to_string()),
+                    "source": if crate::doc2docx::converter_path().is_some() { "bundled" } else { "missing" },
+                }
+            }));
+        }
         let status = crate::external::check_by_name(name);
         return Ok(json!({ "name": name, "status": status }));
     }
@@ -697,7 +708,7 @@ fn pdf_unlock(args: &ParsedArgs) -> CliResult<Value> {
 
 fn pdf_anti_copy(args: &ParsedArgs) -> CliResult<Value> {
     let input = args.pos(0, "<input.pdf>")?;
-    if args.has_flag("detect") || args.opt("output").is_none() {
+    if args.has_flag("detect") || (!args.has_flag("remove") && args.opt("method").is_none() && args.opt("output").is_none()) {
         let res = crate::pdf::anti_ocr::detect_anti_copy(Path::new(&input))?;
         return Ok(serde_json::to_value(res).map_err(anyhow::Error::from)?);
     }
@@ -1369,8 +1380,8 @@ pub fn capabilities_catalog() -> Value {
                 "evidence catalog (--output <out.docx> | --merged <merged.pdf>) --rows-json <json-or-@file>"
             ],
             "md": [
-                "md convert <input> [--format docx|html|md] [--style legal|classic|professional|editorial|vibrant|compact] [--output-dir <dir>] [--doc-engine auto|oxide|doc2x]",
-                "md from-text (--text <md> | --stdin) [--format docx|html] [--style legal|classic|professional|editorial|vibrant|compact] [--output-dir <dir>] [--file-stem <name>]",
+                "md convert <input> [--format docx|xlsx|pptx|html|md] [--style legal|classic|professional|editorial|vibrant|compact] [--output-dir <dir>] [--doc-engine doc2x|extract|word] [--encoding auto|utf8|gbk|utf16]",
+                "md from-text (--text <md> | --stdin) [--format docx|xlsx|pptx|html] [--style legal|classic|professional|editorial|vibrant|compact] [--output-dir <dir>] [--file-stem <name>]",
                 "md pdf-to-md <input.pdf> [--output-dir <dir>] [--start-page N] [--end-page N]"
             ],
             "template": [
@@ -1390,7 +1401,7 @@ pub fn capabilities_catalog() -> Value {
             ],
             "image": [
                 "image analyze <folder-or-images...>",
-                "image layout <folder-or-images...> --output-dir <dir> [--format pdf|png|jpg] [--layout auto] [--orientation portrait|landscape] [--dpi 300] [--show-filename]"
+                "image layout <folder-or-images...> --output-dir <dir> [--format pdf|docx] [--layout auto] [--orientation portrait|landscape] [--dpi 300] [--show-filename]"
             ]
         }
     })

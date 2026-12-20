@@ -9,10 +9,18 @@ SKILL_DEST=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --bin-dir)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --bin-dir requires a directory path" >&2
+        exit 2
+      fi
       DEST_DIR="$2"
       shift 2
       ;;
     --skill-dir)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --skill-dir requires a directory path" >&2
+        exit 2
+      fi
       SKILL_DEST="$2"
       shift 2
       ;;

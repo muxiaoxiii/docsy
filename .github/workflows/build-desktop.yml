@@ -172,7 +172,7 @@ jobs:
 
       - name: Prepare doc2x sidecar
         shell: bash
-        run: node scripts/prepare-doc2x.mjs
+        run: node scripts/prepare-doc2x.mjs --target "${{ matrix.target }}"
 
       - name: Build frontend
         shell: bash
@@ -184,7 +184,11 @@ jobs:
           cat dist/index.html 2>/dev/null || echo "ERROR: index.html missing!"
 
       - name: Run frontend tests
-        run: npm run test -- --run
+        run: |
+          npm run test -- --run
+          node extensions/docsy-web-capture/tests/extension.test.mjs
+          node scripts/check-external-deps.mjs
+          node scripts/audit_code_integrity.mjs
 
       - name: Check frontend and release metadata
         shell: bash

@@ -9,6 +9,9 @@ assert.equal(lock.packages[''].version, version)
 assert.equal(JSON.parse(read('src-tauri/tauri.conf.json')).version, version)
 assert.equal(read('src-tauri/Cargo.toml').match(/^version = "([^"]+)"/m)?.[1], version)
 assert.equal(read('src-tauri/Cargo.lock').match(/name = "docsy"\r?\nversion = "([^"]+)"/)?.[1], version)
+assert.equal(JSON.parse(read('extensions/docsy-cli/manifest.json')).version, version)
+assert.equal(JSON.parse(read('extensions/docsy-web-capture/manifest.json')).version, version)
+assert.ok(read('src-tauri/tauri.diagnostic.conf.json').includes(`Docsy ${version}`))
 assert.ok(read('CHANGELOG.md').includes(`## [${version}]`))
 
 // Source candidates and publicly downloadable artifacts have separate provenance.

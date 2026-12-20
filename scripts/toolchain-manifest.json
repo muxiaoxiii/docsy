@@ -1,0 +1,76 @@
+{
+  "$schema_note": "Single source of truth for external runtime toolchains & sidecars used by Docsy (managed.rs, prepare-doc2x.mjs, CI workflows, site/public/data/tools.json).",
+  "tools": {
+    "qpdf": {
+      "version": "12.4.2",
+      "upstreamRepo": "qpdf/qpdf",
+      "platforms": {
+        "macos-aarch64": {
+          "url": "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-macos-arm64.zip",
+          "sha256": "62e46987a30ea167cbc530ccb22690aec3d8c812ed09979a941bcee92e504b79"
+        },
+        "macos-x86_64": {
+          "url": "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-bin-macos-x86_64.zip",
+          "sha256": "dd3b01f4414d198529bb0f13bba59c2f016a328bb3506695087a96fb80fc1481"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip",
+          "sha256": "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d"
+        }
+      }
+    },
+    "poppler": {
+      "version": "26.09.0-0",
+      "upstreamRepo": "oschwartz10612/poppler-windows",
+      "platforms": {
+        "windows-x86_64": {
+          "url": "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip",
+          "sha256": "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0"
+        }
+      }
+    },
+    "ffmpeg": {
+      "version": "9.0-full",
+      "upstreamRepo": "BtbN/FFmpeg-Builds",
+      "rolling": true,
+      "platforms": {
+        "windows-x86_64": {
+          "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+          "sha256": ""
+        }
+      }
+    },
+    "doc2x": {
+      "version": "0.1.0",
+      "upstreamNpmScope": "@jitword",
+      "unsupportedTargets": ["win32-ia32"],
+      "platforms": {
+        "darwin-arm64": {
+          "package": "@jitword/doc2docx-darwin-arm64",
+          "version": "0.1.0",
+          "sha256": "503cfe45ae93885aece34a0c3fdef799bdc73a81610c1aa123291a60b08d5ce8"
+        },
+        "darwin-x64": {
+          "package": "@jitword/doc2docx-darwin-x64",
+          "version": "0.1.0",
+          "sha256": "37d051390b70aab6edfeb60934a456d9a02e42753195e77127bdc18208077ce9"
+        },
+        "linux-x64": {
+          "package": "@jitword/doc2docx-linux-x64",
+          "version": "0.1.0",
+          "sha256": "0d0a82def78f68baf8cb53de8d40b91cd22f7c9357634d71ff4c35b9b990ae71"
+        },
+        "linux-arm64": {
+          "package": "@jitword/doc2docx-linux-arm64",
+          "version": "0.1.0",
+          "sha256": "ec758e8c81f10df5d67cbd0d0615c64a5ff318eb8d804466eff4875ef65fb081"
+        },
+        "win32-x64": {
+          "package": "@jitword/doc2docx-win32-x64",
+          "version": "0.1.0",
+          "sha256": "6b9c7c6e725d2019e86ebdaae6c13b7b51de772110a9ae486ff2dd364ca8bae5"
+        }
+      }
+    }
+  }
+}

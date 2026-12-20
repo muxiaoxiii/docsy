@@ -135,8 +135,8 @@ export function computeLowPpiTarget(renderedWidth, renderedHeight, naturalWidth,
 
   // Clamp to natural dimensions without upscaling, keeping proportions
   const natScale = Math.min(1, targetW / natW, targetH / natH)
-  targetW = Math.max(16, Math.round(natW * natScale))
-  targetH = Math.max(16, Math.round(natH * natScale))
+  targetW = Math.min(natW, Math.max(1, Math.round(natW * natScale)))
+  targetH = Math.min(natH, Math.max(1, Math.round(natH * natScale)))
 
   if (targetW >= natW * 0.9 && targetH >= natH * 0.9) {
     return {

@@ -40,7 +40,33 @@ const packages = {
   ],
 }
 
-const key = `${process.platform}-${process.arch}`
+const targetArgIdx = process.argv.indexOf('--target')
+const requestedTarget =
+  targetArgIdx >= 0 && process.argv[targetArgIdx + 1]
+    ? process.argv[targetArgIdx + 1].trim().toLowerCase()
+    : ''
+
+const targetAliasMap = {
+  'aarch64-apple-darwin': 'darwin-arm64',
+  'x86_64-apple-darwin': 'darwin-x64',
+  'x86_64-pc-windows-msvc': 'win32-x64',
+  'i686-pc-windows-msvc': 'win32-ia32',
+  'win32-x86': 'win32-ia32',
+  'windows-x86': 'win32-ia32',
+  'windows-x64': 'win32-x64',
+}
+
+const key = targetAliasMap[requestedTarget] || requestedTarget || `${process.platform}-${process.arch}`
+
+if (key === 'win32-ia32') {
+  // Upstream @jitword/doc2docx does not ship a 32-bit Windows binary.
+  // Never bundle a 64-bit doc2x.exe into a 32-bit Windows installer; remove any stale binary
+  // so 32-bit builds fall back cleanly to built-in office_oxide / docsy-anydoc.
+  await rm(join(destination, 'doc2x.exe'), { force: true }).catch(() => {})
+  console.log('Skipping doc2x sidecar for win32-ia32 (no 32-bit upstream binary; built-in fallback active).')
+  process.exit(0)
+}
+
 const release = packages[key]
 if (!release) {
   throw new Error(`No pinned doc2docx package for ${key}; set DOCSY_DOC2X_PATH to a self-built doc2x binary`)
@@ -48,7 +74,8 @@ if (!release) {
 
 const [name, version, expected] = release
 const short = name.split('/').pop()
-const exe = process.platform === 'win32' ? 'doc2x.exe' : 'doc2x'
+const isWindowsTarget = key.startsWith('win32-')
+const exe = isWindowsTarget ? 'doc2x.exe' : 'doc2x'
 const targetExe = join(destination, exe)
 
 await mkdir(destination, { recursive: true })

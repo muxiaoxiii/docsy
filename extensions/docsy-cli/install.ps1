@@ -24,7 +24,10 @@ if ($SkillDir) {
 }
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath -notlike "*$BinDir*") {
-  [Environment]::SetEnvironmentVariable("Path", ($UserPath.TrimEnd(';') + ";" + $BinDir), "User")
+if ($null -eq $UserPath) { $UserPath = "" }
+$PathParts = $UserPath -split ';' | Where-Object { $_ -ne "" }
+if ($PathParts -notcontains $BinDir) {
+  $NextPath = ($PathParts + $BinDir) -join ';'
+  [Environment]::SetEnvironmentVariable("Path", $NextPath, "User")
   Write-Host "Added $BinDir to User PATH (restart terminal to take effect)."
 }

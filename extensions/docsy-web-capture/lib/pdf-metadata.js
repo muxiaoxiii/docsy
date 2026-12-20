@@ -74,8 +74,8 @@ export function embedDocsyPdfMetadata(pdfBytes, meta = {}) {
   const tailWindow = Math.min(pdfBytes.length, 32768)
   const tailText = bytesToLatin1(pdfBytes.subarray(pdfBytes.length - tailWindow))
 
-  // 若是 PDF 1.5+ /Type /XRef 交叉引用流，跳过增量修改以免破坏 XRefStream，仍会通过 X-Docsy-Meta 透传元数据
-  if (/\/Type\s*\/XRef\b/.test(tailText)) {
+  // 若是 PDF 1.5+ /Type /XRef 交叉引用流、混合引用 /XRefStm 或加密文档 /Encrypt，跳过增量修改以免破坏结构
+  if (/\/Type\s*\/XRef\b|\/XRefStm\b|\/Encrypt\b/.test(tailText)) {
     return pdfBytes
   }
 
@@ -139,9 +139,11 @@ export function embedDocsyPdfMetadata(pdfBytes, meta = {}) {
   const paddedOffset = String(objOffset).padStart(10, '0')
   const xrefEntry = `${paddedOffset} 00000 n \n` // strictly 20 bytes per PDF spec
 
+  const idMatch = lastTrailerBody.match(/\/ID\s*(\[[\s\S]*?\])/)
+  const idLine = idMatch ? `/ID ${idMatch[1].trim()}\n` : ''
   const trailerText =
     `xref\n${newObjNum} 1\n${xrefEntry}` +
-    `trailer\n<<\n/Size ${newObjNum + 1}\n/Root ${rootRef}\n/Info ${newObjNum} 0 R\n/Prev ${prevXrefOffset}\n>>\n` +
+    `trailer\n<<\n/Size ${newObjNum + 1}\n/Root ${rootRef}\n/Info ${newObjNum} 0 R\n${idLine}/Prev ${prevXrefOffset}\n>>\n` +
     `startxref\n${xrefOffset}\n%%EOF\n`
   const trailerBytes = textEncoder.encode(trailerText)
 

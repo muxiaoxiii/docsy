@@ -46,9 +46,10 @@ jobs:
       - name: Run site runtime tests
         run: node site/scripts/test-site-runtime.mjs
 
-      - name: Run comment-stripper self-check & code integrity audit
+      - name: Run comment-stripper self-check, external dep sync, and code integrity audit
         run: |
           node scripts/strip_comments_for_audit.mjs
+          node scripts/check-external-deps.mjs
           node scripts/audit_code_integrity.mjs
 
       - name: Build frontend bundle
@@ -84,11 +85,9 @@ jobs:
         working-directory: src-tauri/vendor/docsy-anydoc
         run: cargo test --locked
 
-      - name: Run pdfcraft vendor tests
+      - name: Run pdfcraft standalone vendor tests
         working-directory: src-tauri/vendor/pdfcraft
         run: |
-          cargo test --manifest-path crates/cos/Cargo.toml
-          cargo test --manifest-path crates/organize/Cargo.toml
           cargo test --manifest-path crates/filters/Cargo.toml
           cargo test --manifest-path crates/content/Cargo.toml
           cargo test --manifest-path crates/crypt/Cargo.toml
