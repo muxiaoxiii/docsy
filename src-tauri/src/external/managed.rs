@@ -974,28 +974,19 @@ pub(crate) fn parse_sha256_from_text(content: &str, filename: &str) -> Option<St
     None
 }
 
-fn fetch_remote_sha256(primary_url: &str, mirrors: &[String]) -> Option<String> {
+fn fetch_remote_sha256(primary_url: &str, _mirrors: &[String]) -> Option<String> {
     let filename = primary_url.rsplit('/').next()?.to_string();
     if filename.is_empty() {
         return None;
     }
 
-    let mut all_urls = Vec::with_capacity(1 + mirrors.len());
-    all_urls.push(primary_url.to_string());
-    for m in mirrors {
-        if !m.trim().is_empty() {
-            all_urls.push(m.clone());
-        }
-    }
-
-    for package_url in all_urls {
-        for checksum_url in derive_checksum_urls(&package_url) {
-            // 校验文件一般仅数 KB，下载上限 128 KiB
-            if let Ok(bytes) = download_package(&checksum_url, 128 * 1024) {
-                if let Ok(text) = String::from_utf8(bytes) {
-                    if let Some(hash) = parse_sha256_from_text(&text, &filename) {
-                        return Some(hash);
-                    }
+    // Security: only fetch checksum manifests from the trusted primary URL
+    // (never from untrusted community proxy mirrors that also serve the binary).
+    for checksum_url in derive_checksum_urls(primary_url) {
+        if let Ok(bytes) = download_package(&checksum_url, 128 * 1024) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if let Some(hash) = parse_sha256_from_text(&text, &filename) {
+                    return Some(hash);
                 }
             }
         }
@@ -1069,7 +1060,7 @@ fn extract_tar_gz_file(
     max_total_uncompressed: u64,
 ) -> Result<()> {
     let list_out = hidden_command("tar")
-        .arg("-tzf")
+        .arg("-tvzf")
         .arg(archive_path)
         .output()
         .context("检查 tar.gz 压缩包条目失败")?;
@@ -1082,13 +1073,52 @@ fn extract_tar_gz_file(
     let listing = String::from_utf8_lossy(&list_out.stdout);
     let mut has_entry = false;
     for raw_line in listing.lines() {
-        let trimmed = raw_line.trim().trim_end_matches('/');
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let first = line.chars().next().unwrap_or('-');
+        let (left, link_target) = match line.split_once(" -> ") {
+            Some((l, r)) => (l, Some(r.trim())),
+            None => (line, None),
+        };
+        let trimmed = left
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_end_matches('/');
         if trimmed.is_empty() || trimmed == "." {
             continue;
         }
         has_entry = true;
         if !is_safe_archive_entry_name(trimmed) {
             anyhow::bail!("压缩包包含不安全路径: {trimmed}");
+        }
+        if matches!(first, 'l' | 'h') {
+            let Some(target) = link_target else {
+                anyhow::bail!("压缩包包含无法解析的链接条目: {trimmed}");
+            };
+            if target.starts_with('/') || target.contains('\0') {
+                anyhow::bail!("压缩包包含指向绝对路径的链接: {trimmed} -> {target}");
+            }
+            let mut depth: isize = trimmed
+                .trim_start_matches("./")
+                .split('/')
+                .filter(|s| !s.is_empty() && *s != ".")
+                .count() as isize
+                - 1;
+            for seg in target.split('/') {
+                match seg {
+                    "" | "." => {}
+                    ".." => {
+                        depth -= 1;
+                        if depth < 0 {
+                            anyhow::bail!("压缩包包含越界符号链接: {trimmed} -> {target}");
+                        }
+                    }
+                    _ => depth += 1,
+                }
+            }
         }
     }
     if !has_entry {
@@ -1136,16 +1166,16 @@ fn extract_zip_file(
         if let Some(parent) = output_path.parent() {
             fs::create_dir_all(parent).context("创建 zip 输出目录失败")?;
         }
-        let entry_size = file.size();
-        if entry_size > max_total_uncompressed {
-            anyhow::bail!("工具包内文件过大，已拒绝解压");
-        }
-        total_uncompressed = total_uncompressed.saturating_add(entry_size);
-        if total_uncompressed > max_total_uncompressed {
-            anyhow::bail!("工具包解压后体积过大，已拒绝解压");
-        }
+        let remaining = max_total_uncompressed.saturating_sub(total_uncompressed);
         let mut output = fs::File::create(&output_path).context("创建解压文件失败")?;
-        std::io::copy(&mut file, &mut output).context("解压 zip 文件失败")?;
+        let mut limited = (&mut file).take(remaining.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut output).context("解压 zip 文件失败")?;
+        total_uncompressed = total_uncompressed.saturating_add(written);
+        if total_uncompressed > max_total_uncompressed {
+            drop(output);
+            let _ = fs::remove_file(&output_path);
+            anyhow::bail!("工具包实际解压体积超过上限，已拒绝解压");
+        }
     }
     Ok(())
 }

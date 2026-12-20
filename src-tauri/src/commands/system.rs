@@ -255,35 +255,49 @@ fn open_email_fallback(
 }
 
 #[tauri::command]
-pub fn export_diagnostic_report(
+pub async fn export_diagnostic_report(
     frontend_snapshots: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, DocsyError> {
-    let log_dir = crate::app_log::log_dir().map_err(|e| DocsyError::Unknown { message: e })?;
-    let report_name = format!(
-        "diagnostic-{}.json",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    );
-    let report_path = log_dir.join(&report_name);
-
-    let system_info = get_diagnostic_info_internal();
-    let recent_logs = collect_recent_logs(1000);
-
-    let report = serde_json::json!({
-        "generated": chrono::Local::now().to_rfc3339(),
-        "system": system_info,
-        "recentLogs": recent_logs,
-        "frontendSnapshots": frontend_snapshots.unwrap_or(serde_json::Value::Null),
-    });
-
-    let content =
-        serde_json::to_string_pretty(&report).map_err(|e| DocsyError::InvalidArgument {
-            message: format!("序列化诊断报告失败: {e}"),
+    tauri::async_runtime::spawn_blocking(move || {
+        let log_dir = crate::app_log::log_dir().map_err(|e| DocsyError::Unknown { message: e })?;
+        std::fs::create_dir_all(&log_dir).map_err(|e| DocsyError::Unknown {
+            message: format!("创建日志目录失败: {e}"),
         })?;
-    std::fs::write(&report_path, &content).map_err(|e| DocsyError::Unknown {
-        message: format!("写入诊断报告失败: {e}"),
-    })?;
+        let report_name = format!(
+            "diagnostic-{}.json",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let report_path = log_dir.join(&report_name);
 
-    Ok(serde_json::json!({ "path": report_path.display().to_string() }))
+        let system_info = get_diagnostic_info_internal();
+        let raw_logs = collect_recent_logs(1000);
+        let recent_logs = crate::app_log::redact_log_lines(&raw_logs);
+        let mut sanitized_snapshots = frontend_snapshots.unwrap_or(serde_json::Value::Null);
+        crate::app_log::redact_json_value(&mut sanitized_snapshots);
+
+        let report = serde_json::json!({
+            "generated": chrono::Local::now().to_rfc3339(),
+            "system": system_info,
+            "recentLogs": recent_logs,
+            "frontendSnapshots": sanitized_snapshots,
+        });
+
+        let content =
+            serde_json::to_vec_pretty(&report).map_err(|e| DocsyError::InvalidArgument {
+                message: format!("序列化诊断报告失败: {e}"),
+            })?;
+        crate::util::fs::write_private_file(&report_path, &content).map_err(|e| {
+            DocsyError::Unknown {
+                message: format!("写入诊断报告失败: {e}"),
+            }
+        })?;
+
+        Ok(serde_json::json!({ "path": report_path.display().to_string() }))
+    })
+    .await
+    .map_err(|e| DocsyError::Unknown {
+        message: format!("诊断报告任务异常: {e}"),
+    })?
 }
 
 fn get_diagnostic_info_internal() -> serde_json::Value {

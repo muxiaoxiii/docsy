@@ -46,10 +46,10 @@ fn decode_obfuscated_endpoint(encoded: &[u8]) -> Option<String> {
 }
 
 /// Returns the internal release endpoint when embedded at build time (via
-/// `DOCSY_RELEASE_BASE_URL` in CI) or overridden via environment variable for
-/// local testing. Returns `None` in public source builds without the secret,
-/// in which case Docsy transparently uses GitHub Releases.
+/// `DOCSY_RELEASE_BASE_URL` in CI). Environment-variable override is permitted
+/// only in debug/test builds so release binaries cannot be hijacked via env.
 pub fn embedded_mirror_url() -> Option<String> {
+    #[cfg(any(debug_assertions, test))]
     if let Ok(raw) = std::env::var("DOCSY_RELEASE_BASE_URL") {
         let trimmed = raw.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
@@ -344,7 +344,11 @@ fn is_allowed_remote_url(url: &Url) -> bool {
     if url.scheme() == "https" && url.host_str().is_some() {
         return true;
     }
-    url.scheme() == "http" && is_loopback_host(url.host_str())
+    #[cfg(any(debug_assertions, test))]
+    if url.scheme() == "http" && is_loopback_host(url.host_str()) {
+        return true;
+    }
+    false
 }
 
 pub fn resolve_mirror_urls(feed_url: &str) -> Result<(String, Option<String>, String)> {
@@ -1195,7 +1199,10 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
         }
     }
 
-    let can_auto_install = has_update && asset_auto && target.install_mode != "manual_download";
+    let can_auto_install = has_update
+        && asset_auto
+        && !asset_sha256.is_empty()
+        && target.install_mode != "manual_download";
     ucfg.last_checked_at = now_str.clone();
     let _ = save_updater_config_to(&path, &ucfg);
 
@@ -1234,12 +1241,29 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
 fn safe_asset_filename(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
-        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| {
+            c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
     {
         bail!("更新包文件名无效: {raw}");
+    }
+    let stem_upper = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if matches!(
+        stem_upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        bail!("更新包文件名命中保留设备名: {raw}");
     }
     Ok(trimmed.to_string())
 }
@@ -1377,11 +1401,79 @@ fn unique_update_suffix() -> String {
     format!("{}-{}", std::process::id(), ts)
 }
 
+fn validate_tar_gz_entries(archive_path: &Path) -> Result<()> {
+    let list_out = Command::new("/usr/bin/tar")
+        .arg("-tvzf")
+        .arg(archive_path)
+        .output()
+        .context("无法检查 macOS 更新包条目")?;
+    if !list_out.status.success() {
+        bail!(
+            "读取 macOS 更新包条目失败: {}",
+            String::from_utf8_lossy(&list_out.stderr).trim()
+        );
+    }
+    let listing = String::from_utf8_lossy(&list_out.stdout);
+    let mut entry_count = 0usize;
+    for raw_line in listing.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        entry_count += 1;
+        let first = line.chars().next().unwrap_or('-');
+        // Extract entry path (and symlink target after " -> " if present)
+        let (left, link_target) = match line.split_once(" -> ") {
+            Some((l, r)) => (l, Some(r.trim())),
+            None => (line, None),
+        };
+        let entry_path = left.split_whitespace().last().unwrap_or("");
+        if entry_path.starts_with('/')
+            || entry_path.split('/').any(|seg| seg == "..")
+            || entry_path.contains('\0')
+        {
+            bail!("更新包包含不安全路径条目: {entry_path}");
+        }
+        if matches!(first, 'l' | 'h') {
+            let Some(target) = link_target else {
+                bail!("更新包包含无法解析的链接条目: {entry_path}");
+            };
+            if target.starts_with('/') || target.contains('\0') {
+                bail!("更新包包含指向绝对路径的符号链接: {entry_path} -> {target}");
+            }
+            // Resolve symlink target relative to entry's parent inside archive root
+            let mut depth: isize = entry_path
+                .trim_start_matches("./")
+                .split('/')
+                .filter(|s| !s.is_empty() && *s != ".")
+                .count() as isize
+                - 1;
+            for seg in target.split('/') {
+                match seg {
+                    "" | "." => {}
+                    ".." => {
+                        depth -= 1;
+                        if depth < 0 {
+                            bail!("更新包包含越界符号链接: {entry_path} -> {target}");
+                        }
+                    }
+                    _ => depth += 1,
+                }
+            }
+        }
+    }
+    if entry_count == 0 {
+        bail!("macOS 更新包为空");
+    }
+    Ok(())
+}
+
 pub fn install_macos_tar_gz_atomically(
     archive_path: &Path,
     target_app: &Path,
     stage_parent_fallback: &Path,
 ) -> Result<()> {
+    validate_tar_gz_entries(archive_path)?;
     let suffix = unique_update_suffix();
     let stage_root = target_app
         .parent()
@@ -1543,8 +1635,8 @@ where
     if !status.has_update {
         bail!("当前 v{} 已是最新版本，无需更新", status.current_version);
     }
-    if status.source == "mirror" && status.asset_sha256.is_empty() {
-        bail!("更新包缺少 SHA-256 校验摘要，已中止安装");
+    if status.asset_sha256.trim().is_empty() {
+        bail!("更新包缺少 SHA-256 校验摘要，已中止自动安装（请前往发布页手动核验下载）");
     }
     if !status.can_auto_install {
         bail!(
@@ -1582,7 +1674,9 @@ where
         message: "正在校验 SHA-256 完整性…".into(),
     });
 
-    if !status.asset_sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(&status.asset_sha256) {
+    if status.asset_sha256.trim().is_empty()
+        || !actual_sha.eq_ignore_ascii_case(&status.asset_sha256)
+    {
         let _ = fs::remove_file(&archive_path);
         bail!(
             "更新包 SHA-256 校验未通过（期望 {}，实际 {}），已中止安装",
@@ -1661,10 +1755,17 @@ pub fn spawn_detached_relaunch(install_mode: &str, target_path: &str) {
                 .spawn();
         }
         "windows_nsis" => {
-            let escaped = target_path.replace('"', "");
-            let script = format!("ping 127.0.0.1 -n 2 > nul && start \"\" \"{escaped}\"");
-            let mut cmd = crate::external::hidden_command("cmd");
-            cmd.args(["/C", &script]);
+            // Pass target_path via environment variable to PowerShell so paths containing
+            // cmd.exe metacharacters (&, %, ^, |, spaces) cannot break or inject commands.
+            let mut cmd = crate::external::hidden_command("powershell");
+            cmd.env("DOCSY_RELAUNCH_TARGET", target_path).args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Start-Sleep -Seconds 2; Start-Process -FilePath $env:DOCSY_RELAUNCH_TARGET",
+            ]);
             let _ = cmd.spawn();
         }
         _ => {}
@@ -1981,5 +2082,35 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy() != "Docsy.app")
             .collect();
         assert!(leftovers.is_empty(), "unexpected leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn safe_asset_filename_rejects_traversal_dots_control_and_reserved_names() {
+        assert!(safe_asset_filename("Docsy_1.4.3_x64-setup.exe").is_ok());
+        for bad in ["", ".", "..", "../a.exe", "a/b.exe", "CON.exe", "NUL", "a:b.exe", "a\nb.exe"] {
+            assert!(safe_asset_filename(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn validate_tar_gz_entries_rejects_escaping_symlink() {
+        let dir = crate::util::fs::temp_named_path("docsy-tar-slip", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let src = dir.join("src");
+        fs::create_dir_all(src.join("Docsy.app")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", src.join("Docsy.app/evil")).unwrap();
+        let archive = dir.join("evil.tar.gz");
+        let tar = Command::new("/usr/bin/tar")
+            .args(["-czf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&src)
+            .arg("Docsy.app")
+            .output()
+            .unwrap();
+        assert!(tar.status.success());
+        assert!(validate_tar_gz_entries(&archive).is_err());
     }
 }

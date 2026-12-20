@@ -13,11 +13,13 @@ use serde_json::{json, Value};
 static DOCUMENT_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-        (?:[a-z]:\\|\\\\)[^\r\n\";<>|?*]*?\.(?:pdf|docx?|docm|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        (?:[a-z]:\\|\\\\)[^\r\n\";<>|?*]*?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
         |
-        /(?:[^/\r\n\";]+/)+[^/\r\n\";]+?\.(?:pdf|docx?|docm|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        /(?:[^/\r\n\";]+/)+[^/\r\n\";]+?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
         |
-        [^\s/\\\r\n\"<>|?*:，。；：()（）]+\.(?:pdf|docx?|docm|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        [^\s/\\\r\n\"<>|?*:，。；：()（）]+\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        |
+        (?:(?:/Users/|/home/|/Volumes/|[A-Za-z]:\\Users\\)[^\s\"'<>|?*\r\n,;]+)
         "#,
     )
     .expect("valid document reference regex")
@@ -68,18 +70,38 @@ pub fn create_sanitized_log_copy(source: &Path) -> Result<PathBuf, String> {
         Local::now().format("%Y%m%d-%H%M%S")
     ));
     let mut writer = fs::File::create(&output).map_err(|e| format!("创建脱敏日志失败：{e}"))?;
+    let _ = crate::util::fs::set_private_permissions(&output);
 
     for line in BufReader::new(file).lines() {
         let line = line.map_err(|e| format!("读取日志内容失败：{e}"))?;
-        if let Ok(mut value) = serde_json::from_str::<Value>(&line) {
-            redactor.redact_value(&mut value, None);
-            writeln!(writer, "{value}").map_err(|e| format!("写入脱敏日志失败：{e}"))?;
-        } else {
-            writeln!(writer, "{}", redactor.redact_text(&line))
-                .map_err(|e| format!("写入脱敏日志失败：{e}"))?;
-        }
+        let sanitized = redact_log_line_with(&mut redactor, &line);
+        writeln!(writer, "{sanitized}").map_err(|e| format!("写入脱敏日志失败：{e}"))?;
     }
     Ok(output)
+}
+
+/// 对单行日志（JSON 或纯文本）进行路径与敏感文本脱敏。
+pub fn redact_log_lines(lines: &[String]) -> Vec<String> {
+    let mut redactor = LogRedactor::default();
+    lines
+        .iter()
+        .map(|line| redact_log_line_with(&mut redactor, line))
+        .collect()
+}
+
+/// 对任意 JSON 值递归脱敏（用于诊断报告快照等场景）。
+pub fn redact_json_value(value: &mut Value) {
+    let mut redactor = LogRedactor::default();
+    redactor.redact_value(value, None);
+}
+
+fn redact_log_line_with(redactor: &mut LogRedactor, line: &str) -> String {
+    if let Ok(mut value) = serde_json::from_str::<Value>(line) {
+        redactor.redact_value(&mut value, None);
+        value.to_string()
+    } else {
+        redactor.redact_text(line)
+    }
 }
 
 #[derive(Default)]
@@ -103,7 +125,9 @@ impl LogRedactor {
                 }
             }
             Value::String(text) => {
-                *text = if key.is_some_and(is_private_location_key) {
+                *text = if key.is_some_and(is_sensitive_content_key) {
+                    format!("[已脱敏文本({}字)]", text.chars().count())
+                } else if key.is_some_and(is_private_location_key) {
                     self.redact_location_value(text, key.unwrap_or_default())
                 } else {
                     self.redact_text(text)
@@ -163,11 +187,31 @@ impl LogRedactor {
     }
 }
 
+fn is_sensitive_content_key(key: &str) -> bool {
+    let normalized = key.to_ascii_lowercase().replace(['_', '-'], "");
+    matches!(
+        normalized.as_str(),
+        "text"
+            | "headertext"
+            | "footertext"
+            | "overlaytext"
+            | "rawtext"
+            | "documenttext"
+            | "content"
+            | "body"
+            | "fieldvalue"
+            | "fieldvalues"
+    )
+}
+
 fn is_private_location_key(key: &str) -> bool {
     let normalized = key.to_ascii_lowercase().replace(['_', '-'], "");
     normalized.contains("path")
         || normalized.contains("filename")
         || normalized == "file"
+        || normalized == "dir"
+        || normalized == "directory"
+        || normalized == "folder"
         || normalized.starts_with("input")
         || normalized.starts_with("output")
         || normalized.starts_with("source")
@@ -345,11 +389,17 @@ fn write_result(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("创建日志目录失败：{e}"))?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
         .open(&path)
         .map_err(|e| format!("打开日志文件失败：{e}"))?;
+    let _ = crate::util::fs::set_private_permissions(&path);
     file.write_all(&payload)
         .map_err(|e| format!("写入日志失败：{e}"))
 }
@@ -393,6 +443,27 @@ mod tests {
             parsed_count += 1;
         }
         assert!(parsed_count >= 200);
+    }
+
+    #[test]
+    fn redactor_strips_sensitive_header_footer_text_and_user_directories() {
+        let raw_line = json!({
+            "target": "pdf.header_footer",
+            "message": "failed on /Users/alice/Cases/secret_dir/file.docsytpl",
+            "context": {
+                "file": "张三诉李四证据1.pdf",
+                "header": { "text": "（2026）京01民初8888号 绝密商业合同" },
+                "dir": "/Users/alice/PrivateCases"
+            }
+        })
+        .to_string();
+        let redacted = redact_log_lines(&[raw_line]);
+        let joined = &redacted[0];
+        assert!(!joined.contains("绝密商业合同"));
+        assert!(!joined.contains("京01民初8888号"));
+        assert!(!joined.contains("张三诉李四"));
+        assert!(!joined.contains("/Users/alice"));
+        assert!(!joined.contains("file.docsytpl"));
     }
 
     #[test]

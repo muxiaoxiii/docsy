@@ -555,20 +555,20 @@ fn process_job(
         serde_json::json!({
             "file": &file_name,
             "header": args.header.as_ref().map(|config| serde_json::json!({
-                "text": &config.text,
+                "textChars": config.text.chars().count(),
                 "region": config.region,
                 "pageStart": config.page_start,
                 "pageEnd": config.page_end,
             })),
             "footer": args.footer.as_ref().map(|config| serde_json::json!({
-                "text": &config.text,
+                "textChars": config.text.chars().count(),
                 "region": config.region,
                 "pageStart": config.page_start,
                 "pageEnd": config.page_end,
             })),
             "extraCount": extra_overlays.len(),
             "extra": extra_overlays.iter().take(8).map(|config| serde_json::json!({
-                "text": &config.text,
+                "textChars": config.text.chars().count(),
                 "region": config.region,
                 "pageStart": config.page_start,
                 "pageEnd": config.page_end,

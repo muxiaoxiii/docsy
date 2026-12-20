@@ -249,13 +249,15 @@ fn fetch_extension_sha256(
         .map(|b| vec![format!("{b}/SHA256SUMS.txt"), format!("{b}/supports/SHA256SUMS.txt")])
         .unwrap_or_default();
     let gh_sums = format!("{GITHUB_RELEASE_DOWNLOAD_BASE}/v{version}/SHA256SUMS.txt");
+    // Only fetch integrity checksums from trusted direct GitHub or embedded private mirror,
+    // never from untrusted community GitHub proxies.
     let mut sum_urls = Vec::new();
     if preferred_source.eq_ignore_ascii_case("github") {
-        sum_urls.extend(build_github_download_urls(&gh_sums, true));
+        sum_urls.push(gh_sums);
         sum_urls.extend(mirror_sums);
     } else {
         sum_urls.extend(mirror_sums);
-        sum_urls.extend(build_github_download_urls(&gh_sums, true));
+        sum_urls.push(gh_sums);
     }
 
     for url in sum_urls {
@@ -315,9 +317,12 @@ pub fn install_extension(id: &str, preferred_source: Option<&str>) -> Result<Ext
         last_err.unwrap_or_else(|| anyhow::anyhow!("无法下载扩展包 {asset_name}，请检查网络或改用本地导入"))
     })?;
 
-    if let Some(sha) = expected_sha.as_deref() {
-        verify_sha256_file_if_present(archive.path(), sha)?;
-    }
+    let sha = expected_sha.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+        anyhow::anyhow!(
+            "无法从官方源获取 {asset_name} 的 SHA-256 校验摘要，已中止自动安装（请稍后重试或改用本地导入）"
+        )
+    })?;
+    verify_sha256_file_if_present(archive.path(), sha)?;
 
     let resolved_source = if used_url.contains("github.com") {
         "github"

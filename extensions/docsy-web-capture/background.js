@@ -199,6 +199,32 @@ async function downloadPdfBytes(pdfBytes, filename, saveAs = false) {
   return downloadId
 }
 
+function isDisallowedPrivateHost(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return true
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true
+  }
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])]
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 192 && b === 168) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+  }
+  return false
+}
+
 async function downsampleRemoteImage(url, targetWidth, targetHeight, quality) {
   let parsed
   try {
@@ -209,12 +235,17 @@ async function downsampleRemoteImage(url, targetWidth, targetHeight, quality) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return { ok: false, error: '仅支持 HTTP(S) 图片' }
   }
+  if (isDisallowedPrivateHost(parsed.hostname)) {
+    return { ok: false, error: '禁止降采样内网或本机地址图片' }
+  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 2500)
   let bitmap = null
   try {
-    const resp = await fetch(parsed.href, { signal: controller.signal, credentials: 'include' })
+    // Never send user cookies/credentials when fetching cross-origin images that
+    // will be written back into the host page DOM (prevents SOP pixel leakage).
+    const resp = await fetch(parsed.href, { signal: controller.signal, credentials: 'omit' })
     clearTimeout(timer)
     if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
     const blob = await resp.blob()
