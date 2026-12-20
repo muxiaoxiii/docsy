@@ -1141,9 +1141,18 @@ fn apply_overlay_in_memory(base_pdf_bytes: &[u8], overlay_bytes: &[u8]) -> Resul
 
     // 复制非 Page/Catalog/Pages 的对象（字体、流、编码字典等）
     for (&id, obj) in &overlay_doc.objects {
-        if !overlay_pages.contains(&id) {
-            base_doc.objects.insert(id, obj.clone());
+        if overlay_pages.contains(&id) {
+            continue;
         }
+        if let Ok(dict) = obj.as_dict() {
+            if matches!(
+                dict.get(b"Type").ok().and_then(|t| t.as_name().ok()),
+                Some(b"Catalog" | b"Pages" | b"Page")
+            ) {
+                continue;
+            }
+        }
+        base_doc.objects.insert(id, obj.clone());
     }
 
     let base_pages: Vec<lopdf::ObjectId> = base_doc.get_pages().into_values().collect();

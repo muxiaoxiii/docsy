@@ -573,7 +573,9 @@ fn detect_blank_pages_native(input: &Path) -> Result<BTreeSet<u32>> {
                 decode_failed = true;
                 break;
             };
-            let Ok(decoded) = stream.decoded() else {
+            // Use strict decoding so damaged/corrupt content streams never decode to an empty slice
+            // and get misclassified as blank pages.
+            let Ok(decoded) = stream.decoded_strict() else {
                 decode_failed = true;
                 break;
             };

@@ -494,7 +494,7 @@ fn apply_merge_if_requested(
     let merge_res = super::backend::dispatch_merge(&req).map_err(|err| anyhow::anyhow!("{err}"))?;
     let output = merge_res.output_path.to_string_lossy().to_string();
 
-    let merge_bookmarks = collect_merge_bookmarks(items, results);
+    let merge_bookmarks = collect_merge_bookmarks(items, results, merge.duplex_separate);
     let remove_existing = items
         .first()
         .map(|j| j.bookmark_remove_existing)
@@ -505,7 +505,7 @@ fn apply_merge_if_requested(
     }
 
     let removed = if merge.output_mode == "merge_only" {
-        remove_intermediate_outputs(results, &merge.output_path)
+        remove_intermediate_outputs(results, &output)
     } else {
         0
     };
@@ -520,11 +520,13 @@ fn apply_merge_if_requested(
 fn collect_merge_bookmarks(
     items: &[header_footer::HeaderFooterJob],
     results: &[header_footer::HeaderFooterResult],
+    duplex_separate: bool,
 ) -> Vec<header_footer::BookmarkConfig> {
     let mut bookmarks = Vec::new();
     let mut page_offset: u32 = 0;
+    let total = items.len().min(results.len());
 
-    for (item, result) in items.iter().zip(results.iter()) {
+    for (idx, (item, result)) in items.iter().zip(results.iter()).enumerate() {
         for bm in &item.bookmarks {
             if bm.enabled && !bm.label.is_empty() {
                 let mut adjusted = bm.clone();
@@ -533,6 +535,10 @@ fn collect_merge_bookmarks(
             }
         }
         page_offset += result.pages;
+        // Account for the blank separator page inserted after odd-page files in duplex mode.
+        if duplex_separate && idx + 1 < total && result.pages % 2 == 1 {
+            page_offset += 1;
+        }
     }
 
     bookmarks

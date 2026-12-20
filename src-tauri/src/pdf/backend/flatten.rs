@@ -768,13 +768,30 @@ fn register_page_xobjects(
     if entries.is_empty() {
         return Ok(());
     }
-    let page_obj = doc.get(page);
-    let mut res = page_obj
-        .as_dict()
-        .and_then(|d| d.get(b"Resources"))
-        .and_then(|r| doc.dict(r))
-        .unwrap_or_default();
-    drop(page_obj);
+    // Walk /Parent chain when the page itself inherits /Resources so we never shadow inherited fonts/XObjects.
+    let mut res = {
+        let mut cursor = Some(page);
+        let mut found = None;
+        let mut hops = 0usize;
+        while let Some(node_ref) = cursor {
+            if hops >= 64 {
+                break;
+            }
+            hops += 1;
+            let node_obj = doc.get(node_ref);
+            let Some(d) = node_obj.as_dict() else {
+                break;
+            };
+            if let Some(r_obj) = d.get(b"Resources") {
+                if let Some(r_dict) = doc.dict(r_obj) {
+                    found = Some(r_dict);
+                    break;
+                }
+            }
+            cursor = d.reference(b"Parent");
+        }
+        found.unwrap_or_default()
+    };
 
     let mut xobj = res
         .get(b"XObject")
@@ -796,7 +813,50 @@ fn add_compressed_stream(doc: &mut Document, raw: &[u8]) -> ObjRef {
     doc.add(Object::Stream(Stream::flate(Dict::new(), raw)))
 }
 
-/// 从 `/Catalog -> /AcroForm -> /Fields` 中清理已压平或移除的 Widget 及其空的父字段。
+/// 递归清理任意深度的 `/Fields -> /Kids` 树，返回节点是否仍应保留。
+fn prune_field_tree(
+    doc: &mut Document,
+    field_ref: ObjRef,
+    removed_widgets: &HashSet<ObjRef>,
+    visited: &mut HashSet<ObjRef>,
+) -> bool {
+    if removed_widgets.contains(&field_ref) {
+        return false;
+    }
+    if !visited.insert(field_ref) {
+        return true;
+    }
+    let Some(field_dict) = doc.get(field_ref).as_dict().cloned() else {
+        return true;
+    };
+    let Some(kids) = field_dict
+        .get(b"Kids")
+        .map(|k| doc.resolve(k))
+        .and_then(|k| k.as_array().cloned())
+    else {
+        return true;
+    };
+    let mut kept_kids = Vec::with_capacity(kids.len());
+    for kid in kids {
+        match kid.as_ref() {
+            Some(kid_ref) => {
+                if prune_field_tree(doc, kid_ref, removed_widgets, visited) {
+                    kept_kids.push(kid);
+                }
+            }
+            None => kept_kids.push(kid),
+        }
+    }
+    if kept_kids.is_empty() {
+        return false;
+    }
+    let _ = doc.update_dict(field_ref, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(kept_kids));
+    });
+    true
+}
+
+/// 从 `/Catalog -> /AcroForm -> /Fields` 中递归清理已压平或移除的 Widget 及其空的祖先字段。
 fn cleanup_acroform_fields(
     doc: &mut Document,
     removed_widgets: &HashSet<ObjRef>,
@@ -824,39 +884,16 @@ fn cleanup_acroform_fields(
         return Ok(());
     };
 
+    let mut visited = HashSet::new();
     let mut kept_fields = Vec::new();
     for field_item in fields {
         let Some(field_ref) = field_item.as_ref() else {
             kept_fields.push(field_item);
             continue;
         };
-        if removed_widgets.contains(&field_ref) {
-            continue;
+        if prune_field_tree(doc, field_ref, removed_widgets, &mut visited) {
+            kept_fields.push(field_item);
         }
-        // 检查父级字段的 /Kids
-        if let Some(field_dict) = doc.get(field_ref).as_dict().cloned() {
-            if let Some(kids) = field_dict
-                .get(b"Kids")
-                .map(|k| doc.resolve(k))
-                .and_then(|k| k.as_array().cloned())
-            {
-                let kept_kids: Vec<Object> = kids
-                    .into_iter()
-                    .filter(|k| {
-                        k.as_ref()
-                            .map(|kr| !removed_widgets.contains(&kr))
-                            .unwrap_or(true)
-                    })
-                    .collect();
-                if kept_kids.is_empty() {
-                    continue;
-                }
-                let _ = doc.update_dict(field_ref, |d| {
-                    d.set(b"Kids".to_vec(), Object::Array(kept_kids));
-                });
-            }
-        }
-        kept_fields.push(field_item);
     }
 
     match acro_obj {

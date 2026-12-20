@@ -275,10 +275,12 @@ pub(super) fn field_and_widget(doc: &Document, d: &Dict) -> (Dict, Dict) {
 
 /// Add top-level fields to the destination's `/AcroForm /Fields` (creating the form if needed).
 pub(super) fn register_fields(dst: &mut Document, src: &Document, fields: &[ObjRef]) -> Result<(), OrganizeError> {
-    let src_need_appearances = src
+    let src_acro = src
         .root()
         .and_then(|r| src.get(r).as_dict().cloned())
-        .and_then(|c| c.get(b"AcroForm").and_then(|a| src.dict(a)))
+        .and_then(|c| c.get(b"AcroForm").and_then(|a| src.dict(a)));
+    let src_need_appearances = src_acro
+        .as_ref()
         .and_then(|af| af.get(b"NeedAppearances").cloned())
         .is_some_and(|v| matches!(&*src.resolve(&v), Object::Bool(true)));
     if fields.is_empty() && !src_need_appearances {
@@ -291,6 +293,28 @@ pub(super) fn register_fields(dst: &mut Document, src: &Document, fields: &[ObjR
         Some(Object::Dict(d)) => (None, d.clone()),
         _ => (None, Dict::new()),
     };
+    if let Some(ref src_af) = src_acro {
+        // Preserve scalar default appearance / alignment when destination doesn't already specify them.
+        for key in [b"DA".as_slice(), b"Q".as_slice()] {
+            if !form.contains(key) {
+                if let Some(val) = src_af.get(key) {
+                    let resolved = src.resolve(val);
+                    if !matches!(resolved.as_ref(), Object::Ref(_) | Object::Stream(_)) {
+                        form.set(key.to_vec(), resolved.as_ref().clone());
+                    }
+                }
+            }
+        }
+        // Deep-copy /DR (default resources) when destination AcroForm lacks /DR so form fields keep fonts.
+        if !form.contains(b"DR") {
+            if let Some(src_dr) = src_af.get(b"DR") {
+                let mut dr_copier = super::copy::Copier::new(src, std::collections::HashMap::new(), std::collections::HashMap::new());
+                if let Ok(copied_dr) = dr_copier.copy_value(dst, src_dr, None) {
+                    form.set(b"DR".to_vec(), copied_dr);
+                }
+            }
+        }
+    }
     let mut list = form.get(b"Fields").map(|f| dst.resolve(f)).and_then(|f| f.as_array().cloned()).unwrap_or_default();
     let mut listed: HashSet<ObjRef> = list.iter().filter_map(Object::as_ref).collect();
     for f in fields {

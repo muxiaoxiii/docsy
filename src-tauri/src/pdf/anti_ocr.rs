@@ -211,13 +211,12 @@ pub fn remove_anti_copy(input: &Path, output: &Path) -> Result<usize> {
                 }
             }
 
-            // If no backup for this font, just clean up our markers
+            // If no backup for this font, do NOT silently delete the CMap and report restored += 1.
+            // Without an original backup, deleting ToUnicode permanently destroys text extraction.
             if let Some(cmap_bytes) = get_tounicode_cmap(&doc, font_id) {
                 let cmap_text = String::from_utf8_lossy(&cmap_bytes);
                 if is_already_protected(&cmap_text) {
-                    // Can't restore original, remove corrupted CMap
-                    remove_tounicode_cmap(&mut doc, font_id);
-                    restored += 1;
+                    anyhow::bail!("未找到字体 {:?} 的原始 ToUnicode 备份，无法安全恢复文本层（已拒绝破坏性清除）", font_id);
                 }
             }
         }
@@ -312,7 +311,16 @@ fn get_backup_meta(doc: &Document) -> Option<BackupData> {
         Object::String(bytes, _) => bytes.clone(),
         _ => return None,
     };
-    let json = String::from_utf8_lossy(&json_bytes);
+    let decoded = if json_bytes.starts_with(&[0xFE, 0xFF]) && json_bytes.len() % 2 == 0 {
+        let units: Vec<u16> = json_bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16(&units).ok()?
+    } else {
+        String::from_utf8_lossy(&json_bytes).into_owned()
+    };
+    let json = decoded.strip_prefix("u:").unwrap_or(&decoded);
     serde_json::from_str(&json).ok()
 }
 
@@ -436,11 +444,39 @@ fn scramble_cmap(original: &str) -> String {
     result.push_str(&format!("{}\n", MARKER));
     result.push_str("% Original CMap replaced with garbled mappings\n");
 
+    let mut in_codespacerange = false;
+    let mut in_bf_section = false;
     for line in original.lines() {
-        if is_structural_line(line) {
+        let trimmed = line.trim();
+        if trimmed.contains("begincodespacerange") {
+            in_codespacerange = true;
             result.push_str(line);
             result.push('\n');
-        } else if line.contains("<") && line.contains(">") {
+            continue;
+        }
+        if trimmed.contains("endcodespacerange") {
+            in_codespacerange = false;
+            result.push_str(line);
+            result.push('\n');
+            continue;
+        }
+        if trimmed.contains("beginbfchar") || trimmed.contains("beginbfrange") {
+            in_bf_section = true;
+            result.push_str(line);
+            result.push('\n');
+            continue;
+        }
+        if trimmed.contains("endbfchar") || trimmed.contains("endbfrange") {
+            in_bf_section = false;
+            result.push_str(line);
+            result.push('\n');
+            continue;
+        }
+
+        if in_codespacerange || !in_bf_section || is_structural_line(line) {
+            result.push_str(line);
+            result.push('\n');
+        } else if line.contains('<') && line.contains('>') {
             result.push_str(&scramble_mapping_line(line));
             result.push('\n');
         } else {

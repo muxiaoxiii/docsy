@@ -68,36 +68,42 @@ pub(crate) fn count_signature_objects_pdfcraft(doc: &pdfcraft_cos::Document) -> 
         let Some(dict) = obj.as_dict() else {
             continue;
         };
-        if pdfcraft_dict_is_signature(dict) {
+        if pdfcraft_dict_is_signature(doc, dict) {
             count += 1;
         }
     }
     count
 }
 
-fn pdfcraft_dict_is_signature(dict: &pdfcraft_cos::Dict) -> bool {
-    if dict
-        .name(b"Type")
-        .is_some_and(|v| v.eq_ignore_ascii_case(b"sig"))
+fn pdfcraft_name_eq_ci(doc: &pdfcraft_cos::Document, dict: &pdfcraft_cos::Dict, key: &[u8], expected: &[u8]) -> bool {
+    dict.get(key)
+        .and_then(|v| doc.resolve(v).as_name().map(|n| n.eq_ignore_ascii_case(expected)))
+        .unwrap_or(false)
+}
+
+fn pdfcraft_dict_is_signature(doc: &pdfcraft_cos::Document, dict: &pdfcraft_cos::Dict) -> bool {
+    if pdfcraft_name_eq_ci(doc, dict, b"Type", b"sig")
+        || pdfcraft_name_eq_ci(doc, dict, b"Type", b"doctimestamp")
     {
         return true;
     }
-    if dict
-        .name(b"FT")
-        .is_some_and(|v| v.eq_ignore_ascii_case(b"sig"))
-    {
+    if pdfcraft_name_eq_ci(doc, dict, b"FT", b"sig") {
         return true;
     }
-    if dict
-        .name(b"Subtype")
-        .is_some_and(|v| v.eq_ignore_ascii_case(b"widget"))
-    {
-        if let Some(pdfcraft_cos::Object::Dict(v_dict)) = dict.get(b"V") {
-            if v_dict
-                .name(b"Type")
-                .is_some_and(|t| t.eq_ignore_ascii_case(b"sig"))
-            {
-                return true;
+    // ISO 32000-1 Table 252: /Type /Sig is optional in a signature dictionary; /ByteRange + /Contents identifies one.
+    if dict.contains(b"ByteRange") && dict.contains(b"Contents") {
+        return true;
+    }
+    if pdfcraft_name_eq_ci(doc, dict, b"Subtype", b"widget") {
+        if let Some(v_obj) = dict.get(b"V") {
+            let resolved = doc.resolve(v_obj);
+            if let Some(v_dict) = resolved.as_dict() {
+                if pdfcraft_name_eq_ci(doc, v_dict, b"Type", b"sig")
+                    || pdfcraft_name_eq_ci(doc, v_dict, b"Type", b"doctimestamp")
+                    || (v_dict.contains(b"ByteRange") && v_dict.contains(b"Contents"))
+                {
+                    return true;
+                }
             }
         }
     }
@@ -136,12 +142,16 @@ fn object_is_signature(dict: &serde_json::Map<String, Value>) -> bool {
             .and_then(Value::as_str)
             .map(|value| value.trim_start_matches('/').to_ascii_lowercase())
     };
-    // 显式签名字典
-    if name_of("/Type").as_deref() == Some("sig") {
+    // 显式签名字典或 DocTimeStamp
+    if matches!(name_of("/Type").as_deref(), Some("sig" | "doctimestamp")) {
         return true;
     }
     // 表单域类型为签名
     if name_of("/FT").as_deref() == Some("sig") {
+        return true;
+    }
+    // 省略可选 /Type /Sig 的规范签名字典
+    if dict.contains_key("/ByteRange") && dict.contains_key("/Contents") {
         return true;
     }
     // Widget 且带有签名值 /V（可能是字典或引用；对象表里 V 为 dict 时含 /Type /Sig）

@@ -520,6 +520,7 @@ fn filter_page_operations_with_cmaps(
     let mut state = TextState::default();
     let mut current_ctm = *ctm;
     let mut ctm_stack = Vec::new();
+    let mut text_line_matrix = IDENTITY_MATRIX;
 
     for operation in operations {
         match operation.operator.as_str() {
@@ -528,14 +529,40 @@ fn filter_page_operations_with_cmaps(
             "cm" => if let Some(matrix) = operands_to_matrix(&operation.operands) {
                 current_ctm = mat_mul(current_ctm, matrix);
             },
+            "BT" => text_line_matrix = IDENTITY_MATRIX,
+            "Tm" => {
+                if let Some(matrix) = operands_to_matrix(&operation.operands) {
+                    text_line_matrix = matrix;
+                }
+            }
+            "Td" | "TD" => {
+                if let (Some(tx), Some(ty)) = (
+                    number_operand(operation, 0),
+                    number_operand(operation, 1),
+                ) {
+                    text_line_matrix = mat_mul(
+                        text_line_matrix,
+                        [1.0, 0.0, 0.0, 1.0, f64::from(tx), f64::from(ty)],
+                    );
+                }
+            }
+            "T*" | "'" | "\"" => {
+                text_line_matrix = mat_mul(
+                    text_line_matrix,
+                    [1.0, 0.0, 0.0, 1.0, 0.0, f64::from(-state.leading)],
+                );
+            }
             _ => {}
         }
 
         update_text_state_before_show(&mut state, operation);
         let shown_text = shown_text_with_cmaps(operation, &state, font_cmaps);
-        // 文本位置先经 CTM 换算到页面坐标，再做 zone / bbox 比较；嵌套 Form
-        // （含 cm 变换）内的文本坐标是 Form 局部坐标，不换算永远匹配不上。
-        let (page_x, page_y) = transform_point(&current_ctm, state.x, state.y);
+        // Use the full 6-element text line matrix (preserving Tm scale/rotation) composed with CTM.
+        let (page_x, page_y) = transform_point(
+            &current_ctm,
+            text_line_matrix[4] as f32,
+            text_line_matrix[5] as f32,
+        );
         let page_state = TextState {
             x: page_x,
             y: page_y,
@@ -561,15 +588,23 @@ fn filter_page_operations_with_cmaps(
                 );
             }
         }
-        // bbox 匹配必须独立于文本解码结果。CID 字体没有可用 CMap，或一条
-        // TJ 中混入了不可解码字符时，仍可用检测阶段确认的显示范围做保守删除。
+        // Only allow bbox fallback when text could NOT be decoded reliably
+        // (either undecodable bytes, or current font has no ToUnicode CMap so raw bytes may be custom GIDs).
+        // Never blindly delete text decoded through a known ToUnicode CMap when its content does not match.
+        let reliably_decoded = shown_text.is_some()
+            && state
+                .font_name
+                .as_deref()
+                .is_some_and(|font_name| font_cmaps.contains_key(font_name));
         if remove_region.is_none()
+            && !reliably_decoded
             && matches!(operation.operator.as_str(), "Tj" | "TJ" | "'" | "\"")
         {
             let page_h = plan.page_box.max_y;
-            let header_by_bbox =
-                matches_any_target_by_bbox(&page_state, &plan.header_targets, page_h);
+            let header_by_bbox = is_in_header_zone(page_state.y, plan)
+                && matches_any_target_by_bbox(&page_state, &plan.header_targets, page_h);
             let footer_by_bbox = !header_by_bbox
+                && is_in_footer_zone(page_state.y, plan)
                 && matches_any_target_by_bbox(&page_state, &plan.footer_targets, page_h);
             if header_by_bbox {
                 remove_region = Some(TextRegion::Header);
@@ -584,8 +619,25 @@ fn filter_page_operations_with_cmaps(
             }
         }
         match remove_region {
-            Some(TextRegion::Header) => result.removed_header += 1,
-            Some(TextRegion::Footer) => result.removed_footer += 1,
+            Some(region) => {
+                match region {
+                    TextRegion::Header => result.removed_header += 1,
+                    TextRegion::Footer => result.removed_footer += 1,
+                }
+                // Preserve implicit line-move / spacing side effects of `'` and `"` operators
+                // so subsequent relative-positioned text lines do not shift upward.
+                if operation.operator == "'" {
+                    output.push(Operation::new("T*", Vec::new()));
+                } else if operation.operator == "\"" {
+                    if let Some(aw) = operation.operands.first().cloned() {
+                        output.push(Operation::new("Tw", vec![aw]));
+                    }
+                    if let Some(ac) = operation.operands.get(1).cloned() {
+                        output.push(Operation::new("Tc", vec![ac]));
+                    }
+                    output.push(Operation::new("T*", Vec::new()));
+                }
+            }
             None => output.push(operation.clone()),
         }
         update_text_state_after_show(&mut state, operation);
@@ -777,8 +829,8 @@ fn target_bbox_matches(state: &TextState, target: &PlainTextTarget, page_height:
     if bbox.page > 0 && (bbox.page < target.page_start || bbox.page > target.page_end) {
         return false;
     }
-    let x_padding = 18.0;
-    let y_padding = 18.0;
+    let x_padding = 12.0;
+    let y_padding = 8.0;
     // 使用 lopdf 的页面高度（page_height）而非 pdftotext 的 bbox.height
     // 避免 CropBox/MediaBox 不一致导致的坐标偏移
     let height = if page_height > 0.0 {

@@ -1306,7 +1306,14 @@ fn replacement_object_like(original: &Object, replacement: &str) -> Option<Objec
             *format,
         ));
     }
-    if replacement.is_ascii() {
+    // Hexadecimal strings or non-ASCII byte strings are commonly 2-byte CID/GID codes
+    // (Type0 / Identity-H fonts from Word/WPS/Chrome). Writing raw ASCII bytes into them
+    // produces garbled glyphs; return None so the caller cleanly rebuilds via overlay_pdf.
+    if *format == StringFormat::Literal
+        && !bytes.is_empty()
+        && bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+        && replacement.is_ascii()
+    {
         return Some(Object::String(replacement.as_bytes().to_vec(), *format));
     }
     None

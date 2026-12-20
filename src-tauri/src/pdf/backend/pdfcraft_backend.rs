@@ -257,6 +257,8 @@ impl PdfBackend for PdfCraftBackend {
             let path = Path::new(input);
             if crate::pdf::word_convert::is_word_file(path.to_str().unwrap_or("")) {
                 let temp_pdf = crate::util::fs::temp_named_path("docsy_pdfcraft_word", "pdf");
+                // Guard temp_pdf BEFORE conversion so partial output on failure/cancel is always cleaned up.
+                temp_converted_guards.push(crate::util::fs::TempPathGuard::new(temp_pdf.clone()));
                 let converted_str = crate::pdf::word_convert::convert_word_to_pdf_file(
                     input,
                     &temp_pdf,
@@ -266,7 +268,6 @@ impl PdfBackend for PdfCraftBackend {
                     backend: BackendType::PdfCraft,
                     message: format!("Word 转 PDF 失败: {e}"),
                 })?;
-                temp_converted_guards.push(crate::util::fs::TempPathGuard::new(temp_pdf));
                 resolved_inputs.push(PathBuf::from(converted_str));
             } else {
                 resolved_inputs.push(path.to_path_buf());
@@ -387,9 +388,12 @@ impl PdfBackend for PdfCraftBackend {
             }
         }
 
-        // 落实附件保留策略：Print 模式或明确不保留附件时，彻底移除内嵌附件
-        if !req.policy.preserve_attachments {
+        // 落实附件保留策略：Print 模式或明确不保留附件时，移除 /EmbeddedFiles 与 PDF 2.0/A-3 /AF
+        if !req.policy.preserve_attachments || req.policy.merge_policy == MergePolicy::Print {
             if let Some(root_ref) = final_doc.root() {
+                let _ = final_doc.update_dict(root_ref, |c| {
+                    c.remove(b"AF");
+                });
                 let names_ref = final_doc
                     .get(root_ref)
                     .as_dict()
@@ -568,7 +572,11 @@ impl PdfBackend for PdfCraftBackend {
                             }
                         }
                     }
-                    new_info.set(k.clone(), val_resolved.as_ref().clone());
+                    // Avoid copying unresolved ObjRefs inside nested Info values into extracted_doc
+                    // (which would create dangling references across object spaces).
+                    if !contains_pdfcraft_ref(val_resolved.as_ref()) {
+                        new_info.set(k.clone(), val_resolved.as_ref().clone());
+                    }
                 }
                 let info_ref = extracted_doc.add(new_info);
                 extracted_doc.trailer_mut().set(b"Info".to_vec(), pdfcraft_cos::Object::Ref(info_ref));
@@ -638,5 +646,15 @@ impl PdfBackend for PdfCraftBackend {
             warnings,
             fallback_reason: None,
         })
+    }
+}
+
+fn contains_pdfcraft_ref(obj: &pdfcraft_cos::Object) -> bool {
+    match obj {
+        pdfcraft_cos::Object::Ref(_) => true,
+        pdfcraft_cos::Object::Array(items) => items.iter().any(contains_pdfcraft_ref),
+        pdfcraft_cos::Object::Dict(dict) => dict.iter().any(|(_, v)| contains_pdfcraft_ref(v)),
+        pdfcraft_cos::Object::Stream(s) => s.dict.iter().any(|(_, v)| contains_pdfcraft_ref(v)),
+        _ => false,
     }
 }

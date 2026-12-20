@@ -70,6 +70,9 @@ fn delete_annotations_whole(
     let input = Path::new(input_path);
     let output = Path::new(output_path);
     let mut doc = Document::load(input).context("读取 PDF 失败")?;
+    if doc.is_encrypted() {
+        anyhow::bail!("受保护/加密的 PDF 无法直接清理批注，请先解密后再处理");
+    }
     let targets = AnnotationKinds::from_user_values(kinds);
     let pages = doc
         .get_pages()
@@ -293,7 +296,29 @@ fn strip_dictionary_references(
     for key in keys {
         dict.remove(&key);
     }
-    for (_, value) in dict.iter_mut() {
+    for (key, value) in dict.iter_mut() {
+        // NumberTree /Nums and NameTree /Names arrays store strict [key, value, ...] pairs.
+        // Removing only a referenced value would corrupt every subsequent pair in StructTreeRoot/ParentTree.
+        if (key == b"Nums" || key == b"Names") && matches!(value, Object::Array(_)) {
+            if let Object::Array(values) = value {
+                let mut paired = Vec::with_capacity(values.len());
+                let mut iter = std::mem::take(values).into_iter();
+                while let Some(k_obj) = iter.next() {
+                    if let Some(mut v_obj) = iter.next() {
+                        if matches!(v_obj, Object::Reference(id) if removed.contains(&id)) {
+                            continue;
+                        }
+                        strip_removed_references(&mut v_obj, removed, depth + 1)?;
+                        paired.push(k_obj);
+                        paired.push(v_obj);
+                    } else {
+                        paired.push(k_obj);
+                    }
+                }
+                *values = paired;
+            }
+            continue;
+        }
         strip_removed_references(value, removed, depth + 1)?;
     }
     Ok(())

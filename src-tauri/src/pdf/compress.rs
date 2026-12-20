@@ -298,7 +298,7 @@ fn scan_content_stream(
             "Q" => ctm = stack.pop().unwrap_or(base_ctm),
             "cm" => {
                 if let Some(m) = operands_to_matrix(&op.operands) {
-                    ctm = mat_mul(m, ctm);
+                    ctm = mat_mul(ctm, m);
                 }
             }
             "Do" => {
@@ -367,7 +367,7 @@ fn recurse_form_xobject(
         .and_then(|m| m.as_array().ok())
         .and_then(|arr| operands_to_matrix(arr))
         .unwrap_or(IDENTITY);
-    let form_ctm = mat_mul(form_matrix, ctm);
+    let form_ctm = mat_mul(ctm, form_matrix);
     let form_resources = stream
         .dict
         .get_deref(b"Resources", doc)
@@ -537,33 +537,54 @@ fn recompress_image(
 
         original_compressed_size = stream.content.len();
 
-        filter = dict.get(b"Filter").ok().and_then(|f| match f {
-            Object::Name(n) => Some(n.clone()),
-            _ => None,
-        });
+        let (parsed_filter, unsupported_filter_chain) = match dict.get_deref(b"Filter", doc).ok() {
+            None => (None, false),
+            Some(Object::Name(n)) => (Some(n.clone()), false),
+            Some(Object::Array(arr)) if arr.is_empty() => (None, false),
+            Some(Object::Array(arr)) if arr.len() == 1 => {
+                match arr[0].as_name().ok() {
+                    Some(n) => (Some(n.to_vec()), false),
+                    None => (None, true),
+                }
+            }
+            Some(_) => (None, true),
+        };
+        filter = parsed_filter;
         width = dict_u32(dict, b"Width").context("缺少 Width")?;
         height = dict_u32(dict, b"Height").context("缺少 Height")?;
-        let bpc = match dict.get(b"BitsPerComponent").ok() {
+        let bpc = match dict.get_deref(b"BitsPerComponent", doc).ok() {
             Some(Object::Integer(i)) => *i as u32,
             _ => 8,
         };
-        let image_mask = matches!(dict.get(b"ImageMask"), Ok(Object::Boolean(true)));
+        let image_mask = matches!(
+            dict.get_deref(b"ImageMask", doc).ok(),
+            Some(Object::Boolean(true))
+        );
         let has_smask = dict.get(b"SMask").is_ok();
+        let has_mask = dict.get(b"Mask").is_ok();
+        let has_custom_decode = dict.get(b"Decode").is_ok();
         // 仅接受 DeviceRGB / DeviceGray；ICCBased、DeviceCMYK、Indexed 等一律跳过
-        let (color_ok, gray) = match dict.get(b"ColorSpace").ok() {
+        let (color_ok, gray) = match dict.get_deref(b"ColorSpace", doc).ok() {
             Some(Object::Name(n)) if n == b"DeviceRGB" => (true, false),
             Some(Object::Name(n)) if n == b"DeviceGray" => (true, true),
             _ => (false, false),
         };
         is_gray = gray;
 
-        // These images can never be safely handled by the JPEG path. Do this
-        // metadata-only check before inflating Flate streams; scanned PDFs
-        // commonly contain many 1-bit masks and transparent overlays.
-        let supported_filter = filter.is_none()
-            || filter.as_deref() == Some(b"FlateDecode".as_slice())
-            || filter.as_deref() == Some(b"DCTDecode".as_slice());
-        if bpc == 1 || image_mask || has_smask || !color_ok || !supported_filter {
+        // Only 8-bpc unmasked DeviceRGB/DeviceGray images with no custom /Decode
+        // and a single FlateDecode/DCTDecode/uncompressed filter can be safely re-encoded.
+        let supported_filter = !unsupported_filter_chain
+            && (filter.is_none()
+                || filter.as_deref() == Some(b"FlateDecode".as_slice())
+                || filter.as_deref() == Some(b"DCTDecode".as_slice()));
+        if bpc != 8
+            || image_mask
+            || has_smask
+            || has_mask
+            || has_custom_decode
+            || !color_ok
+            || !supported_filter
+        {
             return Ok(());
         }
 

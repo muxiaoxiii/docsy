@@ -152,21 +152,27 @@ impl Pruner<'_> {
         let annots = self.doc.resolve(annots);
         for annot in annots.as_array().into_iter().flatten() {
             let annot = self.doc.resolve(annot);
-            if let Some(appearance) = annot.as_dict().and_then(|dict| dict.get(b"AP")) {
-                self.protect_glyph_object(appearance);
-                if let Some(appearances) = self.doc.resolve(appearance).as_dict() {
-                    for (_, entry) in appearances.iter() {
-                        let entry = self.doc.resolve(entry);
-                        match entry.as_ref() {
-                            Object::Stream(stream) => self.read_unscoped_appearance(stream, resources, owner),
-                            Object::Dict(states) => {
-                                for (_, state) in states.iter() {
-                                    if let Object::Stream(stream) = self.doc.resolve(state).as_ref() {
-                                        self.read_unscoped_appearance(stream, resources, owner);
+            if let Some(dict) = annot.as_dict() {
+                // Protect widget /MK icon streams (/I, /RI, /IX) from being pruned.
+                if let Some(mk) = dict.get(b"MK") {
+                    self.protect_glyph_object(mk);
+                }
+                if let Some(appearance) = dict.get(b"AP") {
+                    self.protect_glyph_object(appearance);
+                    if let Some(appearances) = self.doc.resolve(appearance).as_dict() {
+                        for (_, entry) in appearances.iter() {
+                            let entry = self.doc.resolve(entry);
+                            match entry.as_ref() {
+                                Object::Stream(stream) => self.read_unscoped_appearance(stream, resources, owner),
+                                Object::Dict(states) => {
+                                    for (_, state) in states.iter() {
+                                        if let Object::Stream(stream) = self.doc.resolve(state).as_ref() {
+                                            self.read_unscoped_appearance(stream, resources, owner);
+                                        }
                                     }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
                 }
@@ -236,7 +242,39 @@ impl Pruner<'_> {
         Some((self.doc.resolve(x).as_dict()?.clone(), key))
     }
 
-    fn protect_indirect_resources(&mut self, resources: &Dict) {
+    fn protect_indirect_resources(&mut self, resources: &Dict, owner: Owner) {
+        // Check for Tiling Patterns or ExtGState /SMask /G forms that omit their own /Resources
+        // and therefore inherit the calling page/form's resources.
+        if let Some(patterns) = resources.get(b"Pattern").map(|p| self.doc.resolve(p)) {
+            if let Some(pat_dict) = patterns.as_dict() {
+                for (_, pat) in pat_dict.iter() {
+                    if let Object::Stream(s) = self.doc.resolve(pat).as_ref() {
+                        if !s.dict.contains(b"Resources") {
+                            self.distrust(resources, owner);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(extgstate) = resources.get(b"ExtGState").map(|g| self.doc.resolve(g)) {
+            if let Some(gs_dict) = extgstate.as_dict() {
+                for (_, gs) in gs_dict.iter() {
+                    if let Some(d) = self.doc.resolve(gs).as_dict() {
+                        if let Some(smask) = d.get(b"SMask").map(|m| self.doc.resolve(m)) {
+                            if let Some(sm_dict) = smask.as_dict() {
+                                if let Some(g_obj) = sm_dict.get(b"G") {
+                                    if let Object::Stream(s) = self.doc.resolve(g_obj).as_ref() {
+                                        if !s.dict.contains(b"Resources") {
+                                            self.distrust(resources, owner);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for subkey in [b"Pattern".as_slice(), b"ExtGState".as_slice(), b"Shading".as_slice()] {
             if let Some(sub) = resources.get(subkey) {
                 self.protect_glyph_object(sub);
@@ -250,7 +288,7 @@ impl Pruner<'_> {
     /// Record every XObject name `data` draws with `Do`, descending into form XObjects.
     fn content(&mut self, data: &[u8], resources: &Dict, owner: Owner, depth: u8) {
         self.protect_type3_resources(resources, owner);
-        self.protect_indirect_resources(resources);
+        self.protect_indirect_resources(resources, owner);
         let xobjects = self.xobjects(resources, owner);
         let font_key = self.font_key(resources, owner);
         if xobjects.is_none() && font_key.is_none() { return; }
@@ -300,7 +338,7 @@ impl Pruner<'_> {
     /// resources are shared keeps what it draws from them too.
     fn unread(&mut self, resources: &Dict, owner: Owner, depth: u8) {
         self.protect_type3_resources(resources, owner);
-        self.protect_indirect_resources(resources);
+        self.protect_indirect_resources(resources, owner);
         self.distrust(resources, owner);
         let Some((xobjects, key)) = self.xobjects(resources, owner) else { return };
         self.unsure.insert(key);
@@ -321,10 +359,12 @@ impl Pruner<'_> {
     fn form(&mut self, xobjects: &Dict, name: &[u8], resources: &Dict, owner: Owner, depth: u8) {
         let Some(r) = xobjects.get(name).and_then(Object::as_ref) else { return };
         let Object::Stream(s) = &*self.doc.get(r) else { return };
-        // A `/Subtype` given by reference reads as no form here, as wherever the workspace tells
-        // forms from images (redaction, edit and Optimize among them): resolving it is a change
-        // across all of them.
-        if s.dict.name(b"Subtype") != Some(b"Form") {
+        let is_form = s
+            .dict
+            .get(b"Subtype")
+            .and_then(|v| self.doc.resolve(v).as_name().map(|n| n == b"Form"))
+            .unwrap_or(false);
+        if !is_form {
             return;
         }
         let (inner, inner_owner) = match s.dict.get(b"Resources") {
@@ -460,6 +500,19 @@ fn prune_resources(doc: &mut Document, trim_fonts: bool) -> Result<usize, Organi
         forms_seen: HashSet::new(),
         partly_read: HashSet::new(),
     };
+    // Protect /AcroForm /DR resources so shared XObjects/Fonts referenced by form fields are never pruned.
+    if let Some(root) = doc.root() {
+        if let Some(acro) = doc
+            .get(root)
+            .as_dict()
+            .and_then(|c| c.get(b"AcroForm"))
+            .map(|a| doc.resolve(a))
+        {
+            if let Some(dr) = acro.as_dict().and_then(|d| d.get(b"DR")) {
+                pruner.protect_glyph_object(dr);
+            }
+        }
+    }
     for (page, attrs) in &pages {
         let Some(res) = attrs.get(b"Resources") else { continue };
         let Some((res_dict, owner)) = resolve_resources(pruner.doc, res, *page) else { continue };
