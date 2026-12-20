@@ -29,6 +29,26 @@ describe('Markdown 剪贴板内容', () => {
     expect(html).not.toContain('<script>')
   })
 
+  it('拦截含控制字符或危险协议的链接，仅保留白名单协议', () => {
+    const { html } = markdownToClipboardPayload(
+      [
+        '[ctrl](<\u0001javascript:alert(1)>)',
+        '[js](javascript:alert(1))',
+        '[local](file:///etc/passwd)',
+        '[data](data:text/html,boom)',
+        '[ok](https://example.com/a)',
+        '[mail](mailto:test@example.com)',
+        '[anchor](#section-1)',
+      ].join(' '),
+    )
+    expect(html).not.toMatch(/href="[^"]*javascript:/i)
+    expect(html).not.toMatch(/href="[^"]*file:/i)
+    expect(html).not.toMatch(/href="[^"]*data:/i)
+    expect(html).toContain('href="https://example.com/a"')
+    expect(html).toContain('href="mailto:test@example.com"')
+    expect(html).toContain('href="#section-1"')
+  })
+
   it('表格在纯文本中按表头展开', () => {
     const { text } = markdownToClipboardPayload('| 字段 | 值 |\n| --- | --- |\n| 案号 | A-1 |')
     expect(text).toBe('字段：案号；值：A-1')

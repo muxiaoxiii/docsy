@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockRoute = { path: '/pdf-tools/split' }
@@ -12,48 +13,77 @@ vi.mock('vue-router', () => ({
 }))
 
 import WorkspaceEmptyState from './WorkspaceEmptyState.vue'
+import ModuleSceneStage from './ModuleSceneStage.vue'
+import SceneIllustrations from './SceneIllustrations.vue'
 
-describe('WorkspaceEmptyState 场景路由匹配与 SVG 资源完整性', () => {
+describe('WorkspaceEmptyState 场景路由匹配与场景组件渲染', () => {
   beforeEach(() => {
     mockRoute.path = '/pdf-tools/split'
   })
 
-  it('根据当前路由准确解析 pdf-split、pdf-extract 与长图处理场景', () => {
-    const splitState = WorkspaceEmptyState.setup(
-      { mascot: true, title: '等待添加文件', description: '', iconUrl: '', compact: false, state: 'empty', scene: '' },
-      { expose: vi.fn(), slots: {} },
-    )
+  it('根据当前路由准确解析 pdf-split、pdf-extract 与 pdf-long-slice 场景', () => {
+    const baseProps = {
+      mascot: true,
+      title: '等待添加文件',
+      description: '',
+      iconUrl: '',
+      compact: false,
+      state: 'empty',
+      scene: '',
+    }
+
+    const splitState = WorkspaceEmptyState.setup(baseProps, { expose: vi.fn(), slots: {} })
     expect(splitState.effectiveScene.value).toBe('pdf-split')
     expect(splitState.shouldUseScene.value).toBe(true)
 
     mockRoute.path = '/pdf-tools/extract'
-    const extractState = WorkspaceEmptyState.setup(
-      { mascot: true, title: '等待添加文件', description: '', iconUrl: '', compact: false, state: 'empty', scene: '' },
-      { expose: vi.fn(), slots: {} },
-    )
+    const extractState = WorkspaceEmptyState.setup(baseProps, { expose: vi.fn(), slots: {} })
     expect(extractState.effectiveScene.value).toBe('pdf-extract')
 
+    mockRoute.path = '/pdf-tools/long-slice'
+    const longSliceState = WorkspaceEmptyState.setup(baseProps, { expose: vi.fn(), slots: {} })
+    expect(longSliceState.effectiveScene.value).toBe('pdf-long-slice')
+
     const explicitState = WorkspaceEmptyState.setup(
-      {
-        mascot: true,
-        title: '等待添加文件',
-        description: '',
-        iconUrl: '',
-        compact: false,
-        state: 'empty',
-        scene: 'template',
-      },
+      { ...baseProps, scene: 'template' },
       { expose: vi.fn(), slots: {} },
     )
     expect(explicitState.effectiveScene.value).toBe('template')
+
+    const errorState = WorkspaceEmptyState.setup(
+      { ...baseProps, state: 'error' },
+      { expose: vi.fn(), slots: {} },
+    )
+    expect(errorState.shouldUseScene.value).toBe(false)
   })
 
-  it('ModuleSceneStage 与 SceneIllustrations 完整注册 pdf-split 与 pdf-extract', () => {
-    const stageSrc = readFileSync(new URL('./ModuleSceneStage.vue', import.meta.url), 'utf8')
-    const svgSrc = readFileSync(new URL('./SceneIllustrations.vue', import.meta.url), 'utf8')
-    expect(stageSrc).toContain("'pdf-split'")
-    expect(stageSrc).toContain("'pdf-extract'")
-    expect(svgSrc).toContain("scene === 'pdf-split'")
-    expect(svgSrc).toContain("scene === 'pdf-extract'")
+  it('ModuleSceneStage 与 SceneIllustrations 真实支持并渲染 pdf-split、pdf-extract 与 pdf-long-slice', async () => {
+    const validator = ModuleSceneStage.props.scene.validator
+    expect(validator('pdf-split')).toBe(true)
+    expect(validator('pdf-extract')).toBe(true)
+    expect(validator('pdf-long-slice')).toBe(true)
+    expect(validator('nonexistent-scene')).toBe(false)
+
+    const genericStage = ModuleSceneStage.setup(
+      { scene: 'generic', busy: false, processing: false, dragging: false, celebrating: false },
+      { expose: vi.fn(), slots: {}, emit: vi.fn() },
+    )
+    const genericBadge = genericStage.sceneMeta.value.sourceBadge
+
+    for (const scene of ['pdf-split', 'pdf-extract', 'pdf-long-slice']) {
+      const stage = ModuleSceneStage.setup(
+        { scene, busy: false, processing: false, dragging: false, celebrating: false },
+        { expose: vi.fn(), slots: {}, emit: vi.fn() },
+      )
+      expect(stage.resolvedScene.value).toBe(scene)
+      expect(stage.sceneMeta.value.sourceBadge).not.toBe(genericBadge)
+
+      for (const type of ['source', 'target']) {
+        const html = await renderToString(createSSRApp({ render: () => h(SceneIllustrations, { scene, type }) }))
+        expect(html).toContain(`scene--${scene}`)
+        expect(html).toContain('<svg')
+        expect(html).not.toContain('scene--generic')
+      }
+    }
   })
 })

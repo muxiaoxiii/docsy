@@ -799,4 +799,39 @@ mod tests {
         }
         assert_eq!(std::fs::read(input).unwrap(), original);
     }
+
+    #[test]
+    fn strip_removed_references_preserves_nums_and_names_key_value_pairs() {
+        use lopdf::dictionary;
+        let mut doc = Document::with_version("1.7");
+        let removed_id = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Highlight" });
+        let kept_id = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Stamp" });
+        let parent_tree = doc.add_object(dictionary! {
+            "Nums" => vec![
+                Object::Integer(0),
+                Object::Reference(removed_id),
+                Object::Integer(1),
+                Object::Reference(kept_id),
+            ],
+            "Names" => vec![
+                Object::string_literal("dead"),
+                Object::Reference(removed_id),
+                Object::string_literal("alive"),
+                Object::Reference(kept_id),
+            ],
+        });
+        let removed: BTreeSet<ObjectId> = [removed_id].into_iter().collect();
+        strip_removed_references(doc.objects.get_mut(&parent_tree).unwrap(), &removed, 0).unwrap();
+
+        let dict = doc.get_dictionary(parent_tree).unwrap();
+        let nums = dict.get(b"Nums").unwrap().as_array().unwrap();
+        assert_eq!(nums.len(), 2, "Nums must keep even key-value pairing");
+        assert_eq!(nums[0], Object::Integer(1));
+        assert_eq!(nums[1], Object::Reference(kept_id));
+
+        let names = dict.get(b"Names").unwrap().as_array().unwrap();
+        assert_eq!(names.len(), 2, "Names must keep even key-value pairing");
+        assert_eq!(names[0], Object::string_literal("alive"));
+        assert_eq!(names[1], Object::Reference(kept_id));
+    }
 }

@@ -518,7 +518,11 @@ fn scramble_mapping_line(line: &str) -> String {
         }
         let end = part.find('>').unwrap_or(part.len());
         let hex_val = &part[..end];
-        let rest = &part[end..];
+        let rest = if end < part.len() {
+            &part[end + 1..]
+        } else {
+            ""
+        };
 
         if i == parts.len() - 1 {
             let scrambled = scramble_hex(hex_val);
@@ -605,5 +609,40 @@ mod tests {
         assert!(process_copy(&input, &directory.join("restore.pdf"), None).is_err());
         assert!(!directory.join("restore.pdf").exists());
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn scramble_cmap_preserves_codespacerange_and_scrambles_bfchar() {
+        let cmap = "begincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n1 beginbfchar\n<0041> <0041>\nendbfchar\nendcmap\n";
+        let scrambled = scramble_cmap(cmap);
+        assert!(
+            scrambled.contains("<0000> <FFFF>"),
+            "codespacerange must remain untouched:\n{scrambled}"
+        );
+        assert!(
+            !scrambled.contains("<0041> <0041>"),
+            "bfchar mapping must be scrambled:\n{scrambled}"
+        );
+        assert!(scrambled.contains("<0041> <E"));
+    }
+
+    #[test]
+    fn get_backup_meta_decodes_utf16be_bom_info_string() {
+        let mut doc = Document::with_version("1.7");
+        let payload = r#"{"version":2,"cmaps":{"(1, 0)":"begincmap"}}"#;
+        let mut utf16_bytes = vec![0xFE, 0xFF];
+        for unit in payload.encode_utf16() {
+            utf16_bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        let info_id = doc.add_object(dictionary! {
+            BACKUP_KEY => Object::String(utf16_bytes, lopdf::StringFormat::Hexadecimal),
+        });
+        doc.trailer.set("Info", info_id);
+        let decoded = get_backup_meta(&doc).expect("UTF-16BE backup metadata should decode");
+        assert_eq!(decoded.version, 2);
+        assert_eq!(
+            decoded.cmaps.get("(1, 0)").map(String::as_str),
+            Some("begincmap")
+        );
     }
 }

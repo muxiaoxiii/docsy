@@ -1142,14 +1142,17 @@ mod tests {
             .arg("-")
             .output()
         {
-            if text_output.status.success() {
-                let extracted = String::from_utf8_lossy(&text_output.stdout);
-                assert!(
-                    extracted.contains("测试页眉3"),
-                    "processed PDF text missing inserted header: {}",
-                    extracted
-                );
-            }
+            assert!(
+                text_output.status.success(),
+                "pdftotext failed: {}",
+                String::from_utf8_lossy(&text_output.stderr)
+            );
+            let extracted = String::from_utf8_lossy(&text_output.stdout);
+            assert!(
+                extracted.contains("测试页眉3"),
+                "processed PDF text missing inserted header: {}",
+                extracted
+            );
         }
         let deleted_result = artifacts::delete_header_footer_artifacts_file(
             &result.output_path,
@@ -1166,10 +1169,13 @@ mod tests {
             .arg("-")
             .output()
         {
-            if text_output.status.success() {
-                let extracted = String::from_utf8_lossy(&text_output.stdout);
-                assert!(!extracted.contains("测试页眉3"));
-            }
+            assert!(
+                text_output.status.success(),
+                "pdftotext failed: {}",
+                String::from_utf8_lossy(&text_output.stderr)
+            );
+            let extracted = String::from_utf8_lossy(&text_output.stdout);
+            assert!(!extracted.contains("测试页眉3"));
         }
         let _ = fs::remove_file(input);
         let _ = fs::remove_file(result.output_path);
@@ -1361,11 +1367,14 @@ mod tests {
             .arg("-")
             .output()
         {
-            if text_output.status.success() {
-                let extracted = String::from_utf8_lossy(&text_output.stdout);
-                assert!(!extracted.contains("Legacy Header"));
-                assert!(extracted.contains("Updated Header"));
-            }
+            assert!(
+                text_output.status.success(),
+                "pdftotext failed: {}",
+                String::from_utf8_lossy(&text_output.stderr)
+            );
+            let extracted = String::from_utf8_lossy(&text_output.stdout);
+            assert!(!extracted.contains("Legacy Header"));
+            assert!(extracted.contains("Updated Header"));
         }
 
         let _ = fs::remove_file(input);

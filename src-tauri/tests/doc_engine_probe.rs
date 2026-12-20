@@ -45,13 +45,11 @@ fn convert_doc2x(doc: &PathBuf, out: &PathBuf) {
 }
 
 #[test]
+#[ignore = "manual local fixture probe: requires local test-pdf/无效授权委托书-模板.doc and bundled doc2x"]
 fn compare_engines_on_user_fixture() {
     let doc = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../test-pdf/无效授权委托书-模板.doc");
-    if !doc.is_file() {
-        eprintln!("skip: fixture missing at {}", doc.display());
-        return;
-    }
+    assert!(doc.is_file(), "fixture missing at {}", doc.display());
     let tmp = std::env::temp_dir();
     let oxide_out = tmp.join("docsy-probe-oxide.docx");
     let doc2x_out = tmp.join("docsy-probe-doc2x.docx");
@@ -64,19 +62,26 @@ fn compare_engines_on_user_fixture() {
     let oxide_marks = count_yellow(&oxide_out);
     let doc2x_marks = count_yellow(&doc2x_out);
     println!("oxide highlights={oxide_marks} doc2x highlights={doc2x_marks}");
-    // Also print yellow-specific via simple scan of document.xml
+    // Verify both outputs are valid non-empty OOXML packages containing word/document.xml
     for (label, path) in [("oxide", &oxide_out), ("doc2x", &doc2x_out)] {
         let bytes = std::fs::read(path).unwrap();
+        assert!(!bytes.is_empty(), "{label} output docx is empty");
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).unwrap();
         let mut xml = String::new();
-        if let Ok(mut f) = archive.by_name("word/document.xml") {
+        {
             use std::io::Read;
-            f.read_to_string(&mut xml).ok();
+            let mut f = archive
+                .by_name("word/document.xml")
+                .expect("word/document.xml missing");
+            f.read_to_string(&mut xml).unwrap();
         }
+        assert!(!xml.trim().is_empty(), "{label} document.xml is empty");
         let yellow = xml.matches("w:val=\"yellow\"").count() + xml.matches("w:val='yellow'").count();
         let any_hl = xml.matches("w:highlight").count();
         let shd = xml.matches("FFFF00").count() + xml.matches("ffff00").count();
         println!("{label}: document.xml yellow_val={yellow} highlight={any_hl} shd_FFFF00={shd}");
     }
+    let _ = std::fs::remove_file(&oxide_out);
+    let _ = std::fs::remove_file(&doc2x_out);
 }

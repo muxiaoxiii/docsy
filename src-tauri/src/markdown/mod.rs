@@ -1194,6 +1194,21 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn safe_export_url_rejects_encoded_traversal_and_unsafe_schemes() {
+        assert!(!safe_export_url("..%5c..%5csecret.txt", true));
+        assert!(!safe_export_url("%2fetc%2fpasswd", true));
+        assert!(!safe_export_url("assets/a%0ab.png", true));
+        assert!(!safe_export_url("foo%3abar", false));
+        assert!(!safe_export_url("javascript:alert(1)", false));
+        assert!(!safe_export_url("file:///etc/passwd", false));
+        assert!(safe_export_url("https://example.com/doc", false));
+        assert!(safe_export_url("mailto:user@example.com", false));
+        assert!(!safe_export_url("mailto:user@example.com", true));
+        assert!(safe_export_url("#section-1", false));
+        assert!(safe_export_url("images/figure-1.png", true));
+    }
 }
 
 fn media_warning(rich: &media::RichMarkdown, format: OfficeOutputFormat) -> Option<String> {

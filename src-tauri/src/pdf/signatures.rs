@@ -197,4 +197,47 @@ mod tests {
         });
         assert_eq!(count_signature_objects(&sample), 0);
     }
+
+    #[test]
+    fn counts_doctimestamp_and_byterange_signature_dicts_in_json_and_pdfcraft() {
+        use lopdf::dictionary;
+        let sample = json!({
+            "objects": {
+                "obj:1 0": { "value": { "/Type": "/DocTimeStamp", "/SubFilter": "/ETSI.RFC3161" } },
+                "obj:2 0": { "value": { "/ByteRange": [0, 10, 20, 30], "/Contents": "<deadbeef>" } },
+            }
+        });
+        assert_eq!(count_signature_objects(&sample), 2);
+
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        });
+        doc.objects.insert(
+            pages,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page.into()],
+                "Count" => 1,
+            }),
+        );
+        doc.add_object(dictionary! {
+            "Type" => "DocTimeStamp",
+            "SubFilter" => "ETSI.RFC3161",
+        });
+        doc.add_object(dictionary! {
+            "ByteRange" => vec![0.into(), 10.into(), 20.into(), 30.into()],
+            "Contents" => lopdf::Object::String(vec![0xde, 0xad], lopdf::StringFormat::Hexadecimal),
+        });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let parsed = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+        assert_eq!(count_signature_objects_pdfcraft(&parsed), 2);
+    }
 }

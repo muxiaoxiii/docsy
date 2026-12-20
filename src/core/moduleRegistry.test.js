@@ -1,37 +1,59 @@
 import { describe, it, expect } from 'vitest'
+import {
+  defaultMenuOrder,
+  getHomeCards,
+  getMenuItems,
+  getMenuModules,
+  getRoutes,
+  moduleRegistry,
+} from './moduleRegistry.js'
 
-// Test module registry logic without actual imports
 describe('Module Registry', () => {
-  const mockModules = [
-    { id: 'home', name: '首页', menuItems: [{ label: '首页', route: 'home' }] },
-    {
-      id: 'pdf-tools',
-      name: '文档工具',
-      menuItems: [{ label: '文档工具', route: 'pdf-tools' }],
-      homeCards: [{ title: '文档工具' }],
-    },
-    { id: 'settings', name: '设置', menuItems: [] },
-  ]
+  it('discovers real application modules sorted by order with unique ids', () => {
+    expect(moduleRegistry.length).toBeGreaterThanOrEqual(6)
+    const ids = moduleRegistry.map((m) => m.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).toContain('pdf-tools')
+    expect(ids).toContain('evidence-pdf')
+    expect(ids).toContain('markdown-convert')
 
-  it('should extract menu items from modules', () => {
-    const menuItems = mockModules
-      .filter((m) => m.menuItems)
-      .flatMap((m) => m.menuItems.map((item) => ({ ...item, moduleId: m.id })))
-
-    expect(menuItems).toHaveLength(2)
-    expect(menuItems[0].moduleId).toBe('home')
-    expect(menuItems[1].moduleId).toBe('pdf-tools')
+    for (let i = 1; i < moduleRegistry.length; i++) {
+      expect(moduleRegistry[i - 1].order ?? 1000).toBeLessThanOrEqual(moduleRegistry[i].order ?? 1000)
+    }
   })
 
-  it('should extract home cards from modules', () => {
-    const homeCards = mockModules.flatMap((m) => m.homeCards || [])
-    expect(homeCards).toHaveLength(1)
-    expect(homeCards[0].title).toBe('文档工具')
+  it('exposes routes for registered modules', () => {
+    const routes = getRoutes()
+    expect(routes.length).toBeGreaterThan(0)
+    for (const route of routes) {
+      expect(route.path).toBeTruthy()
+      expect(route.name || route.redirect).toBeTruthy()
+    }
   })
 
-  it('should find module by id', () => {
-    const found = mockModules.find((m) => m.id === 'pdf-tools')
-    expect(found).toBeDefined()
-    expect(found.name).toBe('文档工具')
+  it('orders and filters menu items according to settings', () => {
+    const defaultOrder = defaultMenuOrder()
+    expect(defaultOrder).toEqual(getMenuModules().map((m) => m.id))
+    expect(defaultOrder.length).toBeGreaterThan(2)
+
+    const reversedOrder = [...defaultOrder].reverse()
+    const orderedItems = getMenuItems({ menu_order: reversedOrder })
+    const firstOrderedModule = orderedItems[0]?.moduleId
+    expect(firstOrderedModule).toBe(reversedOrder[0])
+
+    const hiddenId = defaultOrder[0]
+    const visibleItems = getMenuItems({ menu_visibility: { [hiddenId]: false } })
+    expect(visibleItems.some((item) => item.moduleId === hiddenId)).toBe(false)
+    expect(visibleItems.length).toBeLessThan(getMenuItems().length)
+  })
+
+  it('filters home cards by module visibility and resolves icons', () => {
+    const allCards = getHomeCards()
+    expect(allCards.length).toBeGreaterThan(0)
+    const targetModuleId = allCards[0].moduleId
+    expect(allCards[0].icon).toBeDefined()
+
+    const filteredCards = getHomeCards({ menu_visibility: { [targetModuleId]: false } })
+    expect(filteredCards.some((card) => card.moduleId === targetModuleId)).toBe(false)
   })
 })

@@ -476,7 +476,7 @@ mod tests {
         let captured_bg = Arc::clone(&captured);
 
         std::thread::spawn(move || {
-            for stream in listener.incoming().take(4).flatten() {
+            for stream in listener.incoming().take(5).flatten() {
                 handle_connection(stream, port, &root, &|ev| {
                     captured_bg.lock().unwrap().push(ev.clone());
                 });
@@ -510,6 +510,15 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(evil.status().as_u16(), 403);
+
+        // 2b. Reject POST without Origin header (local script bypass)
+        let missing_origin = client
+            .post(format!("{base}/api/capture"))
+            .header("X-Docsy-Capture", "1")
+            .body(b"%PDF-1.4\ntest".to_vec())
+            .send()
+            .unwrap();
+        assert_eq!(missing_origin.status().as_u16(), 403);
 
         // 3. Reject non-PDF body
         let bad = client

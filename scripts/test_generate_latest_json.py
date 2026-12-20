@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import tempfile
 import unittest
@@ -46,10 +47,24 @@ class GenerateLatestJsonTests(unittest.TestCase):
             self.assertEqual(manifest["publishedAt"], "2026-12-08T12:00:00Z")
             self.assertEqual(len(manifest["assets"]), 2)
             by_name = {a["name"]: a for a in manifest["assets"]}
+            self.assertEqual(by_name["Docsy_aarch64.app.tar.gz"]["os"], "macos")
             self.assertEqual(by_name["Docsy_aarch64.app.tar.gz"]["arch"], "aarch64")
             self.assertEqual(by_name["Docsy_aarch64.app.tar.gz"]["size"], len(b"tar-payload"))
-            self.assertEqual(len(by_name["Docsy_aarch64.app.tar.gz"]["sha256"]), 64)
+            self.assertEqual(
+                by_name["Docsy_aarch64.app.tar.gz"]["sha256"],
+                hashlib.sha256(b"tar-payload").hexdigest(),
+            )
+            self.assertEqual(
+                by_name["Docsy_aarch64.app.tar.gz"]["url"],
+                "Docsy_aarch64.app.tar.gz",
+            )
+            self.assertEqual(by_name["Docsy_1.2.1_x86-setup.exe"]["os"], "windows")
             self.assertEqual(by_name["Docsy_1.2.1_x86-setup.exe"]["arch"], "x86")
+            self.assertEqual(
+                by_name["Docsy_1.2.1_x86-setup.exe"]["sha256"],
+                hashlib.sha256(b"win-x86-payload").hexdigest(),
+            )
+            self.assertEqual(manifest["releaseNotes"], "## 修复\n- 测试说明")
 
 
 if __name__ == "__main__":

@@ -715,4 +715,46 @@ mod tests {
         assert_eq!(merge.output_mode, "merge_only");
         assert!(merge.duplex_separate);
     }
+
+    #[test]
+    fn collect_merge_bookmarks_accounts_for_duplex_blank_pages() {
+        let make_job = |label: &str| -> header_footer::HeaderFooterJob {
+            serde_json::from_value(json!({
+                "inputPath": "",
+                "outputPath": "",
+                "bookmarks": [{
+                    "label": label,
+                    "pageIndex": 0,
+                    "enabled": true
+                }]
+            }))
+            .unwrap()
+        };
+        let make_res = |pages: u32| header_footer::HeaderFooterResult {
+            input_path: String::new(),
+            output_path: String::new(),
+            pages,
+            normalized: false,
+            cleaned: false,
+            semantic_removed: 0,
+            annotations_removed: None,
+            annotation_pages_touched: None,
+            warnings: Vec::new(),
+        };
+
+        let items = vec![make_job("证据一"), make_job("证据二"), make_job("证据三")];
+        let results = vec![make_res(3), make_res(2), make_res(1)];
+
+        let simplex = collect_merge_bookmarks(&items, &results, false);
+        assert_eq!(
+            simplex.iter().map(|b| b.page_index).collect::<Vec<_>>(),
+            vec![0, 3, 5]
+        );
+
+        let duplex = collect_merge_bookmarks(&items, &results, true);
+        assert_eq!(
+            duplex.iter().map(|b| b.page_index).collect::<Vec<_>>(),
+            vec![0, 4, 6]
+        );
+    }
 }
