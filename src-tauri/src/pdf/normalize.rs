@@ -271,7 +271,9 @@ fn content_rotation_matrix(width: f32, height: f32, rotation: &str) -> [f32; 6] 
 
 fn unrotate_matrix(source: &PageSize) -> [f32; 6] {
     match source.rotate.rem_euclid(360) {
-        90 => [0.0, 1.0, -1.0, 0.0, source.raw_height_pt, 0.0],
+        // ISO 32000-1 §7.7.3.3: /Rotate 90 rotates the page 90° clockwise;
+        // /Rotate 270 rotates 270° clockwise (90° counterclockwise).
+        90 => [0.0, -1.0, 1.0, 0.0, 0.0, source.raw_width_pt],
         180 => [
             -1.0,
             0.0,
@@ -280,7 +282,7 @@ fn unrotate_matrix(source: &PageSize) -> [f32; 6] {
             source.raw_width_pt,
             source.raw_height_pt,
         ],
-        270 => [0.0, -1.0, 1.0, 0.0, 0.0, source.raw_width_pt],
+        270 => [0.0, 1.0, -1.0, 0.0, source.raw_height_pt, 0.0],
         _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
     }
 }
@@ -769,6 +771,72 @@ mod tests {
             "cropped-out neighboring page leaked into the A4 margin"
         );
         assert_eq!(image.get_pixel(300, 420).0, [0, 0, 255]);
+    }
+
+    #[test]
+    fn normalization_unrotate_preserves_visual_orientation_for_rotate_90_and_270() {
+        assert!(
+            crate::external::PopplerTool::binary_path_for("pdftoppm").is_ok(),
+            "pdftoppm is required for visual orientation verification"
+        );
+        for rotate in [90_i64, 270_i64] {
+            let input = temp_named_path(&format!("docsy_normalize_rot_{rotate}"), "pdf");
+            let _input_guard = crate::util::fs::TempPathGuard::new(input.clone());
+            let mut doc = Document::with_version("1.7");
+            let pages = doc.new_object_id();
+            // Red box at raw bottom-left (0..180, 0..180), Blue box at raw top-right (220..400, 420..600)
+            let content = doc.add_object(Stream::new(
+                Dictionary::new(),
+                b"1 0 0 rg 0 0 180 180 re f 0 0 1 rg 220 420 180 180 re f".to_vec(),
+            ));
+            let page = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages, "Contents" => content,
+                "Resources" => Dictionary::new(),
+                "MediaBox" => vec![0.into(), 0.into(), 400.into(), 600.into()],
+                "Rotate" => rotate,
+            });
+            doc.objects.insert(
+                pages,
+                dictionary! {
+                    "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+                }
+                .into(),
+            );
+            let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            doc.trailer.set("Root", root);
+            doc.save(&input).unwrap();
+
+            // Render original rotated page as visual ground truth
+            let orig_png = crate::pdf::preview::render_pdf_page_to_png(&input, 1, 72).unwrap();
+            let _orig_guard = crate::util::fs::TempPathGuard::new(orig_png.clone());
+            let orig_img = ::image::open(orig_png).unwrap().to_rgb8();
+
+            let normalized =
+                normalize_pdf_to_a4(&input, 200, "landscape", "auto", 0.0).unwrap();
+            let _norm_guard = crate::util::fs::TempPathGuard::new(normalized.clone());
+            let norm_png =
+                crate::pdf::preview::render_pdf_page_to_png(&normalized, 1, 72).unwrap();
+            let _norm_png_guard = crate::util::fs::TempPathGuard::new(norm_png.clone());
+            let norm_img = ::image::open(norm_png).unwrap().to_rgb8();
+
+            // Helper: sample dominant red/blue corner inside the 600x400 centered content area
+            let (nw, nh) = norm_img.dimensions();
+            let (ow, oh) = orig_img.dimensions();
+            let orig_tl = orig_img.get_pixel(ow / 8, oh / 8).0;
+            let orig_br = orig_img.get_pixel(ow * 7 / 8, oh * 7 / 8).0;
+            // Content 600x400 centered inside A4 landscape 842x595 => x in [121..721], y in [97..497]
+            let norm_tl = norm_img.get_pixel(nw * 22 / 100, nh * 25 / 100).0;
+            let norm_br = norm_img.get_pixel(nw * 78 / 100, nh * 75 / 100).0;
+
+            assert_eq!(
+                norm_tl, orig_tl,
+                "Rotate {rotate}: top-left pixel mismatch (expected {orig_tl:?}, got {norm_tl:?})"
+            );
+            assert_eq!(
+                norm_br, orig_br,
+                "Rotate {rotate}: bottom-right pixel mismatch (expected {orig_br:?}, got {norm_br:?})"
+            );
+        }
     }
 
     #[test]
