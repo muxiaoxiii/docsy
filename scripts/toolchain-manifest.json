@@ -72,5 +72,21 @@
         }
       }
     }
+  },
+  "vendored": {
+    "pdfcraft": {
+      "version": "0.21.1",
+      "upstreamRepo": "storytold/pdfcraft",
+      "upstreamCommit": "b503b2e62dfeec5598f344e4e287d9c9cbdb34fa",
+      "path": "src-tauri/vendor/pdfcraft",
+      "notes": "Upstream v0.22+ extracted cos/crypt/filters/content into external craft-pdf; upgrading requires migrating Docsy's local patches in VENDOR.md."
+    },
+    "docsy-anydoc": {
+      "version": "0.2.5",
+      "upstreamRepo": "firecrawl/anydoc",
+      "upstreamCommit": "0a6a4fd29e5c0315972de348fa63de8e767f632e",
+      "path": "src-tauri/vendor/docsy-anydoc",
+      "notes": "Docsy fork of Firecrawl AnyDoc (PDF route removed; src/docsy.rs added)."
+    }
   }
 }

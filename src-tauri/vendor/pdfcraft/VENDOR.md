@@ -42,7 +42,11 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - Page import remaps references to selected pages and drops references to the source page and structure trees (`crates/organize/src/import/copy.rs`).
    - Lossless optimization uses the exported XObject pruner, recompresses Flate streams while retaining predictors, and rewrites trailer references when deduplicating resources (`crates/cos/src/object.rs`, `crates/organize/src/dedupe.rs`).
 
-*(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic).*
+7. **Hardened Resource Pruning & Form Field Registration (v1.5.0 Zero-Trust Audit)**:
+   - `crates/organize/src/prune.rs`: resolves indirect `/Subtype`, conservatively distrusts unscoped SMask/Tiling Pattern without `/Resources`, and protects `/AcroForm /DR` and Widget `/MK` icon XObjects.
+   - `crates/organize/src/import/fields.rs`: preserves `/DA`, `/Q`, and deep-copies `/DR` into merged AcroForms.
+
+*(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic. Upstream `v0.22+` extracted `cos`/`crypt`/`filters`/`content` into external `craft-pdf`, so future upgrades require migrating the local patches above onto `craft-pdf`.)*
 
 ## Docsy extraction regression checks
 
