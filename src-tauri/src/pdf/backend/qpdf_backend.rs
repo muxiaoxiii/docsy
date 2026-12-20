@@ -2,7 +2,7 @@ use super::policy::{BackendWarning, MergePolicy, PreflightDocument, PreflightSum
 use super::{BackendError, BackendType, ExtractRequest, ExtractResult, MergeRequest, MergeResult, PdfBackend};
 use std::path::Path;
 
-/// 基于成熟外部工具 qpdf 的生产默认后端。
+/// 基于外部 `qpdf` CLI 的回退/覆盖后端（默认由 `PdfCraftBackend` 优先处理，命中不支持特性或失败时回退至此）。
 pub struct QpdfBackend;
 
 impl QpdfBackend {

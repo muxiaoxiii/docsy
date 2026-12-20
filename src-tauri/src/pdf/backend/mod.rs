@@ -19,9 +19,9 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackendType {
-    /// 成熟稳定的 qpdf 生产默认后端。
+    /// 外部 `qpdf` 回退与覆盖后端（通过 `DOCSY_PDF_BACKEND=qpdf` 或预检回退触发）。
     Qpdf,
-    /// 纯 Rust pdfcraft 原生页面组织候选后端。
+    /// 默认纯 Rust `pdfcraft` 原生优先后端。
     PdfCraft,
 }
 

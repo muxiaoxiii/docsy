@@ -154,7 +154,7 @@ pub fn install_tool(name: &str) -> Result<String> {
     }
 
     let archive = download_with_fallback(&package.url, &package.mirrors, max_bytes)?;
-    verify_sha256_file_if_present(archive.path(), &package.sha256)?;
+    verify_sha256_file_required(archive.path(), &package.sha256)?;
     install_package_file(name, &platform, package, archive.path())
 }
 
@@ -988,7 +988,7 @@ fn fetch_remote_sha256(primary_url: &str, _mirrors: &[String]) -> Option<String>
     None
 }
 
-pub(crate) fn verify_sha256_file_if_present(path: &Path, expected: &str) -> Result<()> {
+pub(crate) fn verify_sha256_file_required(path: &Path, expected: &str) -> Result<()> {
     let expected = expected.trim();
     if expected.is_empty() {
         anyhow::bail!("无法获得工具包 SHA256，已停止自动安装。请稍后重试，或从官方渠道下载后使用本地工具包安装。");
@@ -1580,17 +1580,17 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
         let temp_file = std::env::temp_dir().join(format!("docsy_sha_test_{}", unique_suffix()));
         fs::write(&temp_file, b"hello docsy integrity test").unwrap();
 
-        // 空 SHA256 不应报错阻断用户安装
-        assert!(verify_sha256_file_if_present(&temp_file, "").is_err());
-        assert!(verify_sha256_file_if_present(&temp_file, "   ").is_err());
+        // 空或空白 SHA256 必须 fail-closed 拒绝安装，防止无校验落盘
+        assert!(verify_sha256_file_required(&temp_file, "").is_err());
+        assert!(verify_sha256_file_required(&temp_file, "   ").is_err());
 
         // 计算正确的 hash: echo -n "hello docsy integrity test" | shasum -a 256
         let mut hasher = Sha256::new();
         hasher.update(b"hello docsy integrity test");
         let correct_hash = hex_lower(&hasher.finalize());
 
-        assert!(verify_sha256_file_if_present(&temp_file, &correct_hash).is_ok());
-        assert!(verify_sha256_file_if_present(&temp_file, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        assert!(verify_sha256_file_required(&temp_file, &correct_hash).is_ok());
+        assert!(verify_sha256_file_required(&temp_file, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
 
         fs::remove_file(&temp_file).ok();
     }

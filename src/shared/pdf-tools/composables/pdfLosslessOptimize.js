@@ -1,6 +1,7 @@
 /**
- * PDF 无损体积优化：压缩页签的体积对比文案，以及证据导入时
- * 调用后端 optimize_pdf_lossless，有收益用优化副本，否则静默回退原路径。
+ * PDF 结构体积优化（不重编码图像像素）：压缩页签的体积对比文案，以及证据导入时
+ * 调用后端 optimize_pdf_lossless（重组对象流与清理未引用资源，不改动图像像素但会重写 PDF 结构）；
+ * 有体积收益时使用优化副本，否则回退原路径。
  */
 import { tauriCallQuiet } from '../../../core/tauriBridge.js'
 import { logError } from '../../../services/appLogger.js'

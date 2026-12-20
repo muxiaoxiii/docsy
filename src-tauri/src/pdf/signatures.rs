@@ -4,8 +4,8 @@ use std::path::Path;
 
 use crate::external::ExternalTool;
 
-/// 检测 PDF 是否含电子签名/签章 Widget。
-/// 仅读 qpdf 对象字典（不拉流数据），避免扫描件把图像载入内存。
+/// 检测 PDF 是否含电子签名/签章或 DocTimeStamp 对象。
+/// 优先使用 `pdfcraft_cos` 扫描文件对象表，无法解析时回退至 `qpdf --json-stream-data=none`。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignatureInspection {

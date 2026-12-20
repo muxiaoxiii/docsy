@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use super::managed::{
     app_data_dir, build_github_download_urls, configured_mirror_base_url, download_package,
     download_package_to_temp_file, extract_archive, make_executable, parse_sha256_from_text,
-    unique_suffix, validate_download_url, verify_sha256_file_if_present,
+    unique_suffix, validate_download_url, verify_sha256_file_required,
 };
 
 const MAX_EXTENSION_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -322,7 +322,7 @@ pub fn install_extension(id: &str, preferred_source: Option<&str>) -> Result<Ext
             "无法从官方源获取 {asset_name} 的 SHA-256 校验摘要，已中止自动安装（请稍后重试或改用本地导入）"
         )
     })?;
-    verify_sha256_file_if_present(archive.path(), sha)?;
+    verify_sha256_file_required(archive.path(), sha)?;
 
     let resolved_source = if used_url.contains("github.com") {
         "github"

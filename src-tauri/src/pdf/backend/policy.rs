@@ -166,7 +166,7 @@ impl PreflightSummary {
         self.documents.push(doc);
     }
 
-    /// 评估是否应由候选后端回退至生产默认后端。
+    /// 评估 `PdfCraft` 默认后端是否应回退至 `Qpdf` 外部回退后端。
     pub fn should_fallback_for_candidate(&self, policy: &OutputPolicy) -> Option<FallbackReason> {
         if self.any_encrypted && policy.refuse_on_encrypted {
             return Some(FallbackReason::UnsupportedEncryption);

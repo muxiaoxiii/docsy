@@ -1,8 +1,8 @@
 use serde::Serialize;
 
-/// 应用级错误类型，序列化后传递给前端展示。
+/// 应用级错误类型，序列化为 `{ kind, ... }` 结构后传递给前端。
 ///
-/// 前端根据 `kind` 字段区分错误类型并展示不同提示。
+/// 前端 `tauriBridge.js` 当前读取 `message` 字段用于展示，`kind` 供后续按类型分流。
 /// `#[non_exhaustive]` 保留后续新增变体的空间。
 #[derive(Debug, thiserror::Error, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]

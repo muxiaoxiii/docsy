@@ -1,3 +1,6 @@
+//! 可选 OpenCV C++ 增强桥接：通过 Sobel 边缘幅值 + `cv::phaseCorrelate` 估计相邻帧位移与相关性。
+//! 仅在 `docsy_opencv` cfg 启用时编译（macOS 与 Windows x64 构建默认启用；Windows x86 自动回退纯 Rust 实现）。
+
 #[derive(Debug, Clone, Copy)]
 pub struct OpenCvMatch {
     pub confidence: f64,
