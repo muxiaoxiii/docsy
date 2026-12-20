@@ -76,13 +76,24 @@
   "vendored": {
     "pdfcraft": {
       "version": "0.21.1",
+      "policy": "selective-backport",
       "upstreamRepo": "storytold/pdfcraft",
       "upstreamCommit": "b503b2e62dfeec5598f344e4e287d9c9cbdb34fa",
+      "backportedCommits": [
+        "b06bedefa",
+        "50ed2e55d",
+        "2d980e2cb"
+      ],
+      "watchedCallSurface": [
+        "pdfcraft_cos::{Document::open, write_full, scan_objects, reachable_objects, remove_encryption}",
+        "pdfcraft_organize::{walk, page_count, Combiner, extract_pages, prune_unused_xobjects, dedupe_resources, add_bookmark, bookmarks, info}"
+      ],
       "path": "src-tauri/vendor/pdfcraft",
-      "notes": "Upstream v0.22+ extracted cos/crypt/filters/content into external craft-pdf; upgrading requires migrating Docsy's local patches in VENDOR.md."
+      "notes": "Pinned at v0.21.1 with targeted bugfix backports; do not follow major craft-pdf restructure blindly."
     },
     "docsy-anydoc": {
       "version": "0.2.5",
+      "policy": "selective-backport",
       "upstreamRepo": "firecrawl/anydoc",
       "upstreamCommit": "0a6a4fd29e5c0315972de348fa63de8e767f632e",
       "path": "src-tauri/vendor/docsy-anydoc",

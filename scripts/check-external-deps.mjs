@@ -106,10 +106,22 @@ function latestStableGitTag(repo) {
 
 if (process.argv.includes('--online')) {
   const gitChecks = [
-    { name: 'qpdf', current: manifest.tools.qpdf.version, repo: manifest.tools.qpdf.upstreamRepo },
-    { name: 'poppler', current: manifest.tools.poppler.version, repo: manifest.tools.poppler.upstreamRepo },
-    { name: 'pdfcraft (vendor)', current: manifest.vendored.pdfcraft.version, repo: manifest.vendored.pdfcraft.upstreamRepo },
-    { name: 'docsy-anydoc (vendor)', current: manifest.vendored['docsy-anydoc'].version, repo: manifest.vendored['docsy-anydoc'].upstreamRepo },
+    { name: 'qpdf', current: manifest.tools.qpdf.version, repo: manifest.tools.qpdf.upstreamRepo, policy: 'track' },
+    { name: 'poppler', current: manifest.tools.poppler.version, repo: manifest.tools.poppler.upstreamRepo, policy: 'track' },
+    {
+      name: 'pdfcraft (vendor)',
+      current: manifest.vendored.pdfcraft.version,
+      repo: manifest.vendored.pdfcraft.upstreamRepo,
+      policy: manifest.vendored.pdfcraft.policy || 'track',
+      backports: manifest.vendored.pdfcraft.backportedCommits || [],
+    },
+    {
+      name: 'docsy-anydoc (vendor)',
+      current: manifest.vendored['docsy-anydoc'].version,
+      repo: manifest.vendored['docsy-anydoc'].upstreamRepo,
+      policy: manifest.vendored['docsy-anydoc'].policy || 'track',
+      backports: manifest.vendored['docsy-anydoc'].backportedCommits || [],
+    },
   ]
   for (const c of gitChecks) {
     try {
@@ -118,7 +130,15 @@ if (process.argv.includes('--online')) {
         console.log(`[online] ${c.name}: no stable tags found`)
         continue
       }
-      const status = latest === c.current ? 'UP-TO-DATE' : `UPDATE AVAILABLE (${c.current} -> ${latest})`
+      let status
+      if (latest === c.current) {
+        status = 'UP-TO-DATE'
+      } else if (c.policy === 'selective-backport') {
+        const bp = c.backports?.length ? `, backports: ${c.backports.join(',')}` : ''
+        status = `SELECTIVE-BACKPORT (pinned ${c.current}${bp}; upstream latest ${latest} — review only watched call surface)`
+      } else {
+        status = `UPDATE AVAILABLE (${c.current} -> ${latest})`
+      }
       console.log(`[online] ${c.name}: ${status}`)
     } catch (err) {
       console.log(`[online] ${c.name}: check failed (${err?.message || err})`)

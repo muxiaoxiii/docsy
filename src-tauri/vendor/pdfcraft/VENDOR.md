@@ -46,7 +46,14 @@ This directory contains vendored crates from `storytold/pdfcraft`.
    - `crates/organize/src/prune.rs`: resolves indirect `/Subtype`, conservatively distrusts unscoped SMask/Tiling Pattern without `/Resources`, and protects `/AcroForm /DR` and Widget `/MK` icon XObjects.
    - `crates/organize/src/import/fields.rs`: preserves `/DA`, `/Q`, and deep-copies `/DR` into merged AcroForms.
 
-*(Note: `v0.21.1` includes upstream fixes for shared `cos` stream-clone caching, bounded `xref`-stream chains, and form `NeedAppearances` / `unread` resource handling; Docsy also backports commits `b06bedefa` and `50ed2e55d` on `vendor/hayro-syntax` so lone `+`/`-` sign tokens in dictionaries/arrays never panic. Upstream `v0.22+` extracted `cos`/`crypt`/`filters`/`content` into external `craft-pdf`, so future upgrades require migrating the local patches above onto `craft-pdf`.)*
+8. **Selective Upstream Bugfix Backport (`2d980e2cb`, #8009)**:
+   - `crates/organize/src/outline.rs`: `outline_root` verifies the referenced `/Outlines` object is actually a `Dict`, so malformed catalogs pointing `/Outlines` at `null`/array/free entries create a fresh outline root instead of failing `add_bookmark`.
+
+## Selective Upstream Follow Policy
+
+Docsy pins `storytold/pdfcraft` at `v0.21.1` (plus targeted backports `b06bedefa`, `50ed2e55d`, `2d980e2cb`) and **does not** track major upstream restructures (e.g. `v0.22+` extraction into external `storytold/craft-libs` `craft-pdf`).
+- Only monitor and selectively backport bug/security fixes that affect Docsy's actual call surface (`cos` open/write/crypt, `organize` `walk`/`page_count`/`Combiner`/`extract_pages`/`prune_unused_xobjects`/`dedupe_resources`/`add_bookmark`/`bookmarks`/`info`, `filters`, `hayro-syntax`).
+- Do not upgrade to a new major/restructured upstream snapshot unless a concrete Docsy-relevant bug requires it or Docsy explicitly adopts new upstream capabilities.
 
 ## Docsy extraction regression checks
 

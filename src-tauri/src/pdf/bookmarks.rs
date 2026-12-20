@@ -588,4 +588,40 @@ mod tests {
         let _ = std::fs::remove_file(&plain_path);
         let _ = std::fs::remove_file(&enc_path);
     }
+
+    #[test]
+    fn apply_bookmarks_native_handles_non_dict_outlines_root() {
+        for stray in [lopdf::Object::Null, lopdf::Object::Array(vec![1.into(), 2.into()])] {
+            let path = temp_named_path("docsy_bookmark_stray_outlines", "pdf");
+            create_simple_test_pdf(&path);
+            let mut doc = lopdf::Document::load(&path).unwrap();
+            let stray_id = doc.add_object(stray);
+            let root_id = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+            doc.get_dictionary_mut(root_id)
+                .unwrap()
+                .set("Outlines", lopdf::Object::Reference(stray_id));
+            doc.save(&path).unwrap();
+
+            apply_bookmarks_native(
+                &path,
+                &[&BookmarkConfig {
+                    enabled: true,
+                    label: "证据一".to_string(),
+                    page_index: 0,
+                }],
+            )
+            .expect("adding bookmark with non-dict /Outlines must succeed");
+
+            let reopened = pdfcraft_cos::Document::open(std::sync::Arc::new(
+                std::fs::read(&path).unwrap(),
+            ))
+            .unwrap();
+            let titles: Vec<_> = pdfcraft_organize::bookmarks(&reopened)
+                .into_iter()
+                .map(|b| b.title)
+                .collect();
+            assert_eq!(titles, vec!["证据一"]);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
