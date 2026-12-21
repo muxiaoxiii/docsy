@@ -3,10 +3,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 
-function loadDotEnvFile(filePath) {
+export function loadDotEnvFile(filePath) {
   const map = {}
   if (!fs.existsSync(filePath)) return map
   const raw = fs.readFileSync(filePath, 'utf8')
@@ -25,15 +26,18 @@ function loadDotEnvFile(filePath) {
   return map
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const flags = {
     skipBuild: false,
     noUpload: false,
     withDmg: true,
+    mergeManifest: true,
     supports: false,
     withExtensions: false,
     files: [],
     channel: '',
+    arch: '',
+    installer: '',
     uploadUrl: '',
     adminKey: '',
     notes: '',
@@ -45,11 +49,15 @@ function parseArgs(argv) {
     else if (a === '--no-upload') flags.noUpload = true
     else if (a === '--no-dmg') flags.withDmg = false
     else if (a === '--with-dmg') flags.withDmg = true
+    else if (a === '--merge-manifest') flags.mergeManifest = true
+    else if (a === '--no-merge-manifest') flags.mergeManifest = false
     else if (a === '--supports') flags.supports = true
     else if (a === '--extensions') flags.withExtensions = true
     else if (a === '--files' && argv[i + 1]) {
       flags.files.push(...argv[++i].split(',').map((s) => s.trim()).filter(Boolean))
     } else if ((a === '--channel' || a === '--subdir') && argv[i + 1]) flags.channel = argv[++i]
+    else if (a === '--arch' && argv[i + 1]) flags.arch = argv[++i]
+    else if (a === '--installer' && argv[i + 1]) flags.installer = argv[++i]
     else if (a === '--upload-url' && argv[i + 1]) flags.uploadUrl = argv[++i]
     else if (a === '--admin-key' && argv[i + 1]) flags.adminKey = argv[++i]
     else if (a === '--notes' && argv[i + 1]) flags.notes = argv[++i]
@@ -58,12 +66,42 @@ function parseArgs(argv) {
   return flags
 }
 
-function isValidChannelPath(channel) {
+export function isValidChannelPath(channel) {
   if (!channel || channel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) return false
   return /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(channel)
 }
 
-function sha256File(filePath) {
+export function resolveTargetSpec(platform = process.platform, rawArch = process.arch) {
+  const normArch = String(rawArch || '').trim().toLowerCase()
+  if (platform === 'darwin') {
+    const isArm = normArch === 'arm64' || normArch === 'aarch64'
+    return {
+      osName: 'macos',
+      platformKey: isArm ? 'darwin-aarch64' : 'darwin-x86_64',
+      archToken: isArm ? 'aarch64' : 'x64',
+      archStd: isArm ? 'aarch64' : 'x86_64',
+      extPlatform: isArm ? 'macos-aarch64' : 'macos-x64',
+      rustTarget: isArm ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin',
+      cliBinName: 'docsy-cli',
+    }
+  }
+  if (platform === 'win32') {
+    const isX86 = normArch === 'ia32' || normArch === 'x86' || normArch === 'i686'
+    return {
+      osName: 'windows',
+      platformKey: isX86 ? 'windows-x86' : 'windows-x86_64',
+      archToken: isX86 ? 'x86' : 'x64',
+      archStd: isX86 ? 'x86' : 'x86_64',
+      extPlatform: isX86 ? 'windows-x86' : 'windows-x64',
+      rustTarget: isX86 ? 'i686-pc-windows-msvc' : 'x86_64-pc-windows-msvc',
+      npmBuildScript: isX86 ? 'tauri:build:windows:x86' : 'tauri:build:windows',
+      cliBinName: 'docsy-cli.exe',
+    }
+  }
+  throw new Error(`publish-local-release.mjs 目前仅支持 macOS 与 Windows，当前平台: ${platform}`)
+}
+
+export function sha256File(filePath) {
   const hash = crypto.createHash('sha256')
   const fd = fs.openSync(filePath, 'r')
   const buf = Buffer.allocUnsafe(1024 * 1024)
@@ -78,7 +116,7 @@ function sha256File(filePath) {
   return hash.digest('hex')
 }
 
-function formatBuildStamp(now = new Date()) {
+export function formatBuildStamp(now = new Date()) {
   const pad = (n) => String(n).padStart(2, '0')
   return (
     `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
@@ -97,27 +135,50 @@ function getLatestCommitSummary() {
   }
 }
 
-function curlUploadFile({ uploadUrl, adminKey, channel, filePath }) {
+function runInherited(bin, args, { cwd = ROOT, env = process.env, useShellOnWin = false } = {}) {
+  const res = spawnSync(bin, args, {
+    cwd,
+    env,
+    stdio: 'inherit',
+    shell: useShellOnWin && process.platform === 'win32',
+  })
+  if (res.error) throw res.error
+  if (res.status !== 0) {
+    throw new Error(`命令执行失败 (${bin} ${args.join(' ')}): exit=${res.status}`)
+  }
+}
+
+export function buildUploadCurlArgs({ uploadUrl, channel, filePath, mergeManifest = false }) {
+  const args = [
+    '-sS',
+    '--config',
+    '-',
+    '-w',
+    '\n__HTTP_CODE__:%{http_code}',
+    '-F',
+    `channel=${channel}`,
+  ]
+  if (mergeManifest) {
+    args.push('-F', 'merge_manifest=1')
+  }
+  args.push('-F', `file=@${filePath}`, uploadUrl)
+  return args
+}
+
+function curlUploadFile({ uploadUrl, adminKey, channel, filePath, mergeManifest = false }) {
+  const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl'
   const escapedHeader = `header = "X-Admin-Key: ${adminKey.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
   const res = spawnSync(
-    'curl',
-    [
-      '-sS',
-      '--config',
-      '-',
-      '-w',
-      '\n__HTTP_CODE__:%{http_code}',
-      '-F',
-      `channel=${channel}`,
-      '-F',
-      `file=@${filePath}`,
-      uploadUrl,
-    ],
+    curlBin,
+    buildUploadCurlArgs({ uploadUrl, channel, filePath, mergeManifest }),
     {
       input: escapedHeader,
       encoding: 'utf8',
     },
   )
+  if (res.error) {
+    throw new Error(`调用 ${curlBin} 失败: ${res.error.message}`)
+  }
   const rawOut = res.stdout || ''
   const codeMatch = rawOut.match(/\n__HTTP_CODE__:(\d{3})\s*$/)
   const httpCode = codeMatch ? Number(codeMatch[1]) : 0
@@ -130,16 +191,232 @@ function curlUploadFile({ uploadUrl, adminKey, channel, filePath }) {
   return body
 }
 
-function main() {
-  if (process.platform !== 'darwin') {
-    throw new Error('publish-local-release.mjs 目前仅支持在 macOS 上打包 .app/.dmg')
+export function findWindowsNsisInstaller({ rootDir = ROOT, version, target, explicitInstaller = '' }) {
+  if (explicitInstaller) {
+    const resolved = path.resolve(rootDir, explicitInstaller)
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`指定的 Windows 安装包不存在: ${resolved}`)
+    }
+    return resolved
   }
 
+  const candidateDirs = [
+    path.join(rootDir, 'src-tauri', 'target', target.rustTarget, 'release', 'bundle', 'nsis'),
+    path.join(rootDir, 'src-tauri', 'target', 'release', 'bundle', 'nsis'),
+  ]
+  const matches = []
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.toLowerCase().endsWith('.exe')) continue
+      const full = path.join(dir, name)
+      const stat = fs.statSync(full)
+      if (!stat.isFile()) continue
+      const low = name.toLowerCase()
+      const archMatch =
+        target.archToken === 'x86'
+          ? (low.includes('x86') && !low.includes('x86_64')) || low.includes('i686')
+          : low.includes('x64') || low.includes('x86_64')
+      const verMatch = version ? low.includes(version.toLowerCase()) : false
+      const score = (archMatch ? 4 : 0) + (verMatch ? 2 : 0) + (low.includes('setup') ? 1 : 0)
+      matches.push({ full, score, mtimeMs: stat.mtimeMs })
+    }
+  }
+  if (!matches.length) {
+    throw new Error(
+      `未找到已编译的 Windows NSIS 安装包（已检查 ${candidateDirs.join(' 与 ')}），请去掉 --skip-build 或使用 --installer 指定路径`,
+    )
+  }
+  matches.sort((a, b) => b.score - a.score || b.mtimeMs - a.mtimeMs)
+  return matches[0].full
+}
+
+export function buildPlatformManifest({
+  channel,
+  version,
+  buildId,
+  notes,
+  publishedAt,
+  publicBase,
+  primaryAsset,
+  assets,
+  platformKey,
+}) {
+  const displayVersion = `${version}-test.${buildId}`
+  return {
+    channel,
+    version,
+    buildId,
+    displayVersion,
+    releaseName: `Docsy v${displayVersion}`,
+    releaseNotes: notes,
+    publishedAt,
+    releaseUrl: publicBase
+      ? `${publicBase}/${channel}/${primaryAsset.name}`
+      : 'https://docsy.muxiaoxi.top',
+    assets,
+    platforms: {
+      [platformKey]: {
+        name: primaryAsset.name,
+        url: primaryAsset.url,
+        size: primaryAsset.size,
+        sha256: primaryAsset.sha256,
+      },
+    },
+  }
+}
+
+function buildMacArtifacts({ flags, version, target, outDir }) {
+  if (!flags.skipBuild) {
+    console.log('[release:local] 开始编译 macOS Release 包 (--bundles app)...')
+    runInherited('npm', ['run', 'tauri', 'build', '--', '--bundles', 'app'], { useShellOnWin: true })
+  }
+
+  const builtAppPath = flags.installer
+    ? path.resolve(ROOT, flags.installer)
+    : path.join(ROOT, 'src-tauri/target/release/bundle/macos/Docsy.app')
+  const hasInfo = fs.existsSync(path.join(builtAppPath, 'Contents/Info.plist'))
+  const hasBin =
+    fs.existsSync(path.join(builtAppPath, 'Contents/MacOS/docsy')) ||
+    fs.existsSync(path.join(builtAppPath, 'Contents/MacOS/Docsy'))
+  if (!hasInfo || !hasBin) {
+    throw new Error(`未找到已编译的 Docsy.app (${builtAppPath})，请去掉 --skip-build 后重试`)
+  }
+
+  const tarName = `Docsy_${target.archToken}.app.tar.gz`
+  const dmgName = `Docsy_${version}_${target.archToken}.dmg`
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'docsy-local-stage-'))
+  const stagedApp = path.join(stageDir, 'Docsy.app')
+
+  try {
+    execFileSync('/usr/bin/ditto', [builtAppPath, stagedApp], { stdio: 'inherit' })
+    execFileSync('/usr/bin/xattr', ['-cr', stagedApp], { stdio: 'inherit' })
+    execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', stagedApp], {
+      stdio: 'inherit',
+    })
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', stagedApp], {
+      stdio: 'inherit',
+    })
+
+    const tarOutPath = path.join(outDir, tarName)
+    execFileSync('/usr/bin/tar', ['-czf', tarOutPath, '-C', stageDir, 'Docsy.app'], {
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
+      stdio: 'inherit',
+    })
+    fs.chmodSync(tarOutPath, 0o644)
+
+    const tarStat = fs.statSync(tarOutPath)
+    const tarSha = sha256File(tarOutPath)
+    const uploadFiles = [tarOutPath]
+    const primaryAsset = {
+      name: tarName,
+      url: tarName,
+      os: target.osName,
+      arch: target.archStd,
+      size: tarStat.size,
+      sha256: tarSha,
+    }
+    const assets = [primaryAsset]
+
+    let dmgOutPath = ''
+    let dmgStat = null
+    let dmgSha = ''
+    if (flags.withDmg) {
+      dmgOutPath = path.join(outDir, dmgName)
+      const dmgStage = fs.mkdtempSync(path.join(os.tmpdir(), 'docsy-dmg-stage-'))
+      try {
+        execFileSync('/usr/bin/ditto', [stagedApp, path.join(dmgStage, 'Docsy.app')], {
+          stdio: 'inherit',
+        })
+        fs.symlinkSync('/Applications', path.join(dmgStage, 'Applications'))
+        if (fs.existsSync(dmgOutPath)) fs.unlinkSync(dmgOutPath)
+        execFileSync(
+          '/usr/bin/hdiutil',
+          ['create', '-volname', 'Docsy', '-srcfolder', dmgStage, '-ov', '-format', 'UDZO', dmgOutPath],
+          { stdio: 'inherit' },
+        )
+        fs.chmodSync(dmgOutPath, 0o644)
+        dmgStat = fs.statSync(dmgOutPath)
+        dmgSha = sha256File(dmgOutPath)
+        uploadFiles.push(dmgOutPath)
+        assets.push({
+          name: dmgName,
+          url: dmgName,
+          os: target.osName,
+          arch: target.archStd,
+          size: dmgStat.size,
+          sha256: dmgSha,
+        })
+      } finally {
+        fs.rmSync(dmgStage, { recursive: true, force: true })
+      }
+    }
+
+    return {
+      primaryAsset,
+      releaseLinkAsset: dmgOutPath ? assets[1] : primaryAsset,
+      assets,
+      uploadFiles,
+      summaryLines: [
+        `热更新包 (tar.gz) : ${tarName} (${(tarStat.size / 1_048_576).toFixed(2)} MB)`,
+        `SHA-256           : ${tarSha}`,
+        ...(dmgOutPath && dmgStat
+          ? [`首次安装包 (.dmg) : ${dmgName} (${(dmgStat.size / 1_048_576).toFixed(2)} MB)`]
+          : []),
+      ],
+    }
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true })
+  }
+}
+
+function buildWindowsArtifacts({ flags, version, target, outDir }) {
+  if (!flags.skipBuild) {
+    console.log(`[release:local] 开始编译 Windows (${target.archToken}) NSIS 安装包 (${target.npmBuildScript})...`)
+    runInherited('npm', ['run', target.npmBuildScript], { useShellOnWin: true })
+  }
+
+  const builtExePath = findWindowsNsisInstaller({
+    rootDir: ROOT,
+    version,
+    target,
+    explicitInstaller: flags.installer,
+  })
+  const exeName = `Docsy_${version}_${target.archToken}-setup.exe`
+  const exeOutPath = path.join(outDir, exeName)
+  fs.copyFileSync(builtExePath, exeOutPath)
+
+  const exeStat = fs.statSync(exeOutPath)
+  const exeSha = sha256File(exeOutPath)
+  const primaryAsset = {
+    name: exeName,
+    url: exeName,
+    os: target.osName,
+    arch: target.archStd,
+    size: exeStat.size,
+    sha256: exeSha,
+  }
+
+  return {
+    primaryAsset,
+    releaseLinkAsset: primaryAsset,
+    assets: [primaryAsset],
+    uploadFiles: [exeOutPath],
+    summaryLines: [
+      `Windows 安装包    : ${exeName} (${(exeStat.size / 1_048_576).toFixed(2)} MB)`,
+      `SHA-256           : ${exeSha}`,
+    ],
+  }
+}
+
+export function main() {
   const localEnv = loadDotEnvFile(path.join(ROOT, '.env.local'))
   const getCfg = (flagVal, envName, fallback = '') =>
     (flagVal || process.env[envName] || localEnv[envName] || fallback).trim()
 
   const flags = parseArgs(process.argv.slice(2))
+  const target = resolveTargetSpec(process.platform, flags.arch || process.arch)
+
   const defaultChannel = flags.supports ? 'docsy/supports' : 'docsy-test'
   const channel = (getCfg(flags.channel, 'DOCSY_TEST_CHANNEL', defaultChannel) || defaultChannel).replace(
     /^\/+|\/+$/g,
@@ -151,10 +428,7 @@ function main() {
 
   const uploadUrl = getCfg(flags.uploadUrl, 'DOCSY_RELEASE_UPLOAD_URL', '')
   const adminKey = getCfg(flags.adminKey, 'DOCSY_RELEASE_ADMIN_KEY', '')
-  const publicBase = getCfg(flags.publicBase, 'DOCSY_TEST_PUBLIC_BASE', '').replace(
-    /\/+$/,
-    '',
-  )
+  const publicBase = getCfg(flags.publicBase, 'DOCSY_TEST_PUBLIC_BASE', '').replace(/\/+$/, '')
 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
   const version = pkg.version
@@ -166,21 +440,24 @@ function main() {
 
     if (flags.withExtensions) {
       if (!flags.skipBuild) {
-        execFileSync(
-          'cargo',
-          ['build', '--release', '--locked', '--manifest-path', 'src-tauri/Cargo.toml', '--bin', 'docsy-cli'],
-          { cwd: ROOT, stdio: 'inherit' },
-        )
+        runInherited('cargo', [
+          'build',
+          '--release',
+          '--locked',
+          '--manifest-path',
+          'src-tauri/Cargo.toml',
+          '--bin',
+          'docsy-cli',
+        ])
       }
-      const cliBin = path.join(ROOT, 'src-tauri/target/release/docsy-cli')
-      const archLabel = process.arch === 'arm64' ? 'macos-aarch64' : 'macos-x64'
-      const packArgs = ['scripts/package-extensions.mjs', '--platform', archLabel, '--out-dir', outDir]
+      const cliBin = path.join(ROOT, 'src-tauri/target/release', target.cliBinName)
+      const packArgs = ['scripts/package-extensions.mjs', '--platform', target.extPlatform, '--out-dir', outDir]
       if (fs.existsSync(cliBin)) {
         packArgs.push('--cli-bin', cliBin)
       } else {
         packArgs.push('--skip-cli')
       }
-      execFileSync('node', packArgs, { cwd: ROOT, stdio: 'inherit' })
+      runInherited(process.execPath, packArgs)
       for (const name of fs.readdirSync(outDir)) {
         if (name.startsWith('docsy-cli_') || name.startsWith('docsy-web-capture_')) {
           supportFiles.push(path.join(outDir, name))
@@ -208,164 +485,92 @@ function main() {
     return
   }
 
-  if (!flags.skipBuild) {
-    console.log('[release:local] 开始编译 Release 包 (--bundles app)...')
-    execFileSync('npm', ['run', 'tauri', 'build', '--', '--bundles', 'app'], {
-      cwd: ROOT,
-      stdio: 'inherit',
-    })
-  }
-
-  const builtAppPath = path.join(ROOT, 'src-tauri/target/release/bundle/macos/Docsy.app')
-  const hasInfo = fs.existsSync(path.join(builtAppPath, 'Contents/Info.plist'))
-  const hasBin =
-    fs.existsSync(path.join(builtAppPath, 'Contents/MacOS/docsy')) ||
-    fs.existsSync(path.join(builtAppPath, 'Contents/MacOS/Docsy'))
-  if (!hasInfo || !hasBin) {
-    throw new Error(`未找到已编译的 Docsy.app (${builtAppPath})，请去掉 --skip-build 后重试`)
-  }
-
-  const archToken = process.arch === 'arm64' ? 'aarch64' : 'x64'
-  const archStd = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-  const tarName = `Docsy_${archToken}.app.tar.gz`
-  const dmgName = `Docsy_${version}_${archToken}.dmg`
-
-  const outDir = path.join(ROOT, 'dist-release', channel)
+  const outDir = path.join(ROOT, 'dist-release', channel.replace(/\//g, '-'))
   fs.mkdirSync(outDir, { recursive: true })
 
-  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'docsy-local-stage-'))
-  const stagedApp = path.join(stageDir, 'Docsy.app')
-  try {
-    execFileSync('/usr/bin/ditto', [builtAppPath, stagedApp], { stdio: 'inherit' })
-    execFileSync('/usr/bin/xattr', ['-cr', stagedApp], { stdio: 'inherit' })
-    execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', stagedApp], {
-      stdio: 'inherit',
-    })
-    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', stagedApp], {
-      stdio: 'inherit',
-    })
+  const built =
+    process.platform === 'darwin'
+      ? buildMacArtifacts({ flags, version, target, outDir })
+      : buildWindowsArtifacts({ flags, version, target, outDir })
 
-    const tarOutPath = path.join(outDir, tarName)
-    execFileSync('/usr/bin/tar', ['-czf', tarOutPath, '-C', stageDir, 'Docsy.app'], {
-      env: { ...process.env, COPYFILE_DISABLE: '1' },
-      stdio: 'inherit',
-    })
-    fs.chmodSync(tarOutPath, 0o644)
-
-    const tarStat = fs.statSync(tarOutPath)
-    const tarSha = sha256File(tarOutPath)
-
-    let dmgOutPath = ''
-    let dmgStat = null
-    let dmgSha = ''
-    if (flags.withDmg) {
-      dmgOutPath = path.join(outDir, dmgName)
-      const dmgStage = fs.mkdtempSync(path.join(os.tmpdir(), 'docsy-dmg-stage-'))
-      try {
-        execFileSync('/usr/bin/ditto', [stagedApp, path.join(dmgStage, 'Docsy.app')], {
-          stdio: 'inherit',
-        })
-        fs.symlinkSync('/Applications', path.join(dmgStage, 'Applications'))
-        if (fs.existsSync(dmgOutPath)) fs.unlinkSync(dmgOutPath)
-        execFileSync(
-          '/usr/bin/hdiutil',
-          ['create', '-volname', 'Docsy', '-srcfolder', dmgStage, '-ov', '-format', 'UDZO', dmgOutPath],
-          { stdio: 'inherit' },
-        )
-        fs.chmodSync(dmgOutPath, 0o644)
-        dmgStat = fs.statSync(dmgOutPath)
-        dmgSha = sha256File(dmgOutPath)
-      } finally {
-        fs.rmSync(dmgStage, { recursive: true, force: true })
-      }
-    }
-
-    const now = new Date()
-    const buildId = formatBuildStamp(now)
-    const displayVersion = `${version}-test.${buildId}`
-    const commitSummary = getLatestCommitSummary()
-    const notes =
-      flags.notes ||
-      [
-        `Docsy 本地通道构建 ${buildId}（基准版本 v${version}）`,
-        commitSummary ? `最新提交：${commitSummary}` : '',
-        `架构：darwin-${archStd} · SHA-256：${tarSha.slice(0, 12)}…`,
-      ]
-        .filter(Boolean)
-        .join('\n')
-
-    const assets = [
-      {
-        name: tarName,
-        url: tarName,
-        os: 'macos',
-        arch: archStd,
-        size: tarStat.size,
-        sha256: tarSha,
-      },
+  const now = new Date()
+  const buildId = formatBuildStamp(now)
+  const commitSummary = getLatestCommitSummary()
+  const notes =
+    flags.notes ||
+    [
+      `Docsy 本地通道构建 ${buildId}（基准版本 v${version}）`,
+      commitSummary ? `最新提交：${commitSummary}` : '',
+      `架构：${target.platformKey} · SHA-256：${built.primaryAsset.sha256.slice(0, 12)}…`,
     ]
-    if (dmgOutPath && dmgStat) {
-      assets.push({
-        name: dmgName,
-        url: dmgName,
-        os: 'macos',
-        arch: archStd,
-        size: dmgStat.size,
-        sha256: dmgSha,
-      })
-    }
+      .filter(Boolean)
+      .join('\n')
 
-    const manifest = {
-      channel,
-      version,
-      buildId,
-      displayVersion,
-      releaseName: `Docsy v${displayVersion}`,
-      releaseNotes: notes,
-      publishedAt: now.toISOString(),
-      releaseUrl: publicBase
-        ? dmgOutPath
-          ? `${publicBase}/${channel}/${dmgName}`
-          : `${publicBase}/${channel}/latest.json`
-        : 'https://docsy.muxiaoxi.top',
-      assets,
-    }
-
-    const manifestPath = path.join(outDir, 'latest.json')
-    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
-    fs.chmodSync(manifestPath, 0o644)
-
-    let uploadedRemote = false
-    if (!flags.noUpload && uploadUrl && adminKey) {
-      console.log(`[release:local] 上传更新包至 ${uploadUrl} (channel=${channel})...`)
-      curlUploadFile({ uploadUrl, adminKey, channel, filePath: tarOutPath })
-      if (dmgOutPath) {
-        curlUploadFile({ uploadUrl, adminKey, channel, filePath: dmgOutPath })
-      }
-      curlUploadFile({ uploadUrl, adminKey, channel, filePath: manifestPath })
-      uploadedRemote = true
-    } else if (!flags.noUpload) {
-      console.log('[release:local] 未配置 DOCSY_RELEASE_ADMIN_KEY，仅生成本地 dist-release 产物（跳过远端上传）。')
-    }
-
-    console.log('')
-    console.log('=== Docsy 本地通道打包完成 ===')
-    console.log(`通道目录 (channel): ${channel}`)
-    console.log(`构建标识 (buildId): ${buildId}`)
-    console.log(`热更新包 (tar.gz) : ${tarName} (${(tarStat.size / 1_048_576).toFixed(2)} MB)`)
-    console.log(`SHA-256           : ${tarSha}`)
-    if (dmgOutPath && dmgStat) {
-      console.log(`首次安装包 (.dmg) : ${dmgName} (${(dmgStat.size / 1_048_576).toFixed(2)} MB)`)
-    }
-    console.log(`本地产出目录      : ${outDir}`)
-    if (publicBase) {
-      console.log(`更新源目录        : ${publicBase}/${channel}`)
-      console.log(`清单直链          : ${publicBase}/${channel}/latest.json`)
-    }
-    console.log(`远端推送状态      : ${uploadedRemote ? '已推送至远端存储' : '仅本地产出'}`)
-  } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true })
+  const manifest = buildPlatformManifest({
+    channel,
+    version,
+    buildId,
+    notes,
+    publishedAt: now.toISOString(),
+    publicBase,
+    primaryAsset: built.primaryAsset,
+    assets: built.assets,
+    platformKey: target.platformKey,
+  })
+  if (publicBase && built.releaseLinkAsset) {
+    manifest.releaseUrl = `${publicBase}/${channel}/${built.releaseLinkAsset.name}`
   }
+
+  const manifestPath = path.join(outDir, 'latest.json')
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  if (process.platform !== 'win32') {
+    fs.chmodSync(manifestPath, 0o644)
+  }
+
+  let uploadedRemote = false
+  if (!flags.noUpload && uploadUrl && adminKey) {
+    console.log(
+      `[release:local] 上传 ${target.platformKey} 更新包至 ${uploadUrl} (channel=${channel}, merge_manifest=${flags.mergeManifest ? '1' : '0'})...`,
+    )
+    for (const filePath of built.uploadFiles) {
+      curlUploadFile({ uploadUrl, adminKey, channel, filePath })
+    }
+    curlUploadFile({
+      uploadUrl,
+      adminKey,
+      channel,
+      filePath: manifestPath,
+      mergeManifest: flags.mergeManifest,
+    })
+    uploadedRemote = true
+  } else if (!flags.noUpload) {
+    console.log('[release:local] 未配置 DOCSY_RELEASE_ADMIN_KEY，仅生成本地 dist-release 产物（跳过远端上传）。')
+  }
+
+  console.log('')
+  console.log('=== Docsy 本地通道打包完成 ===')
+  console.log(`目标平台          : ${target.platformKey}`)
+  console.log(`通道目录 (channel): ${channel}`)
+  console.log(`构建标识 (buildId): ${buildId}`)
+  for (const line of built.summaryLines) {
+    console.log(line)
+  }
+  console.log(`本地产出目录      : ${outDir}`)
+  if (publicBase) {
+    console.log(`更新源目录        : ${publicBase}/${channel}`)
+    console.log(`清单直链          : ${publicBase}/${channel}/latest.json`)
+  }
+  console.log(
+    `远端推送状态      : ${
+      uploadedRemote
+        ? `已推送至远端存储（${flags.mergeManifest ? '按平台合并 latest.json' : '覆盖 latest.json'}）`
+        : '仅本地产出'
+    }`,
+  )
 }
 
-main()
+const isEntrypoint =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isEntrypoint) {
+  main()
+}
