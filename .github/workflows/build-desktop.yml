@@ -379,6 +379,27 @@ jobs:
             release-assets/SHA256SUMS.txt
             release-assets/BUILD-MANIFEST.json
 
+      # Trigger private mirror pull immediately after GitHub Release is live (best-effort so NAS outage never breaks release).
+      - name: Trigger private mirror sync
+        env:
+          SYNC_URL: ${{ secrets.DOCSY_RELEASE_SYNC_URL }}
+          SYNC_KEY: ${{ secrets.DOCSY_RELEASE_ADMIN_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${SYNC_URL:-}" || -z "${SYNC_KEY:-}" ]]; then
+            echo "Private mirror sync secrets not configured; skipping."
+            exit 0
+          fi
+          if ! curl --fail --silent --show-error --max-time 25 --retry 2 \
+            -X POST \
+            -H "X-Admin-Key: ${SYNC_KEY}" \
+            "${SYNC_URL}" >/dev/null; then
+            echo "::warning::Private mirror sync trigger failed; GitHub Release is unaffected."
+          else
+            echo "Private mirror sync triggered successfully."
+          fi
+
       # workflow_run reads the repository default branch. Dispatch main explicitly
       # so site publication stays current even while the default branch is legacy.
       - name: Refresh website after publication
