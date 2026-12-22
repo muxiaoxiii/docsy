@@ -6,13 +6,14 @@ describe('tool finder', () => {
   const cards = getHomeCards()
   it('offers distinct destinations and all settings sections', () => {
     const results = searchTools(cards, '')
-    expect(new Set(results.map((item) => JSON.stringify(item.to))).size).toBe(26)
+    expect(new Set(results.map((item) => JSON.stringify(item.to))).size).toBe(27)
     expect(results.filter((item) => item.to.name === 'settings').map((item) => item.to.query.section)).toEqual(
       settingsSections.map((item) => item.key),
     )
   })
   it.each([
     ['PDF压缩', 'pdf-tools', 'compress'],
+    ['去水印', 'pdf-tools', 'watermark'],
     ['证据 页码', 'evidence-pdf', 'merge'],
     ['excel 批量', 'template', 'render'],
     ['PPTX', 'markdown-convert', undefined],

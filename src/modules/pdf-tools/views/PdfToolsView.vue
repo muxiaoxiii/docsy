@@ -219,6 +219,10 @@
         <PdfCropWorkspace ref="cropWorkspace" />
       </el-tab-pane>
 
+      <el-tab-pane label="PDF 去水印" name="watermark" lazy>
+        <PdfWatermarkWorkspace ref="watermarkWorkspace" />
+      </el-tab-pane>
+
       <el-tab-pane label="提取 PDF 页面" name="extract" lazy>
         <ToolWorkspaceShell
           title="提取 PDF 页面"
@@ -1341,6 +1345,7 @@
 import ImagePdfImportDialog from '../../../shared/pdf-tools/components/ImagePdfImportDialog.vue'
 import BatchSplitDialog from '../../../shared/pdf-tools/components/BatchSplitDialog.vue'
 import PdfCropWorkspace from '../components/PdfCropWorkspace.vue'
+import PdfWatermarkWorkspace from '../components/PdfWatermarkWorkspace.vue'
 import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
 import IncomingFilesNotice from '../../../shared/components/IncomingFilesNotice.vue'
@@ -1407,8 +1412,9 @@ import {
 
 const tabPosition = useResponsiveTabs()
 
-const PDF_TABS = new Set(['unlock', 'merge', 'crop', 'extract', 'compress', 'split', 'anti-ocr', 'long-slice'])
+const PDF_TABS = new Set(['unlock', 'merge', 'crop', 'watermark', 'extract', 'compress', 'split', 'anti-ocr', 'long-slice'])
 const cropWorkspace = ref(null)
+const watermarkWorkspace = ref(null)
 const currentInstance = getCurrentInstance()
 const route = currentInstance ? useRoute() : null
 const router = currentInstance ? useRouter() : null
@@ -2970,6 +2976,7 @@ async function handleDroppedPdfPaths(paths) {
     if (activeTab.value === 'extract') await loadExtractFile(path)
     if (activeTab.value === 'split') await loadSplitFile(path)
     if (activeTab.value === 'crop') await cropWorkspace.value?.loadFile(path)
+    if (activeTab.value === 'watermark') await watermarkWorkspace.value?.loadFile(path)
   }
 }
 
@@ -3237,7 +3244,9 @@ const incoming = useIncomingFiles(
           ? splitFile.value
           : tab === 'crop'
             ? cropWorkspace.value?.getPath()
-            : ''
+            : tab === 'watermark'
+              ? watermarkWorkspace.value?.getPath()
+              : ''
     if (previousPath && previousPath !== paths[0]) {
       const label = FILE_TRANSFER_TARGETS.find((item) => item.id === target)?.label || '目标工具'
       try {
@@ -3253,6 +3262,7 @@ const incoming = useIncomingFiles(
     activeTab.value = tab
     await nextTick()
     if (tab === 'crop' && !cropWorkspace.value) await nextTick()
+    if (tab === 'watermark' && !watermarkWorkspace.value) await nextTick()
     if (previousPath === paths[0]) return true
     if (tab === 'merge') {
       await addMergeFiles(paths)
@@ -3261,6 +3271,7 @@ const incoming = useIncomingFiles(
       )
     }
     if (tab === 'crop') return (await cropWorkspace.value?.loadFile(paths[0])) === true
+    if (tab === 'watermark') return (await watermarkWorkspace.value?.loadFile(paths[0])) === true
     if (tab === 'extract') return loadExtractFile(paths[0])
     if (tab === 'split') return loadSplitFile(paths[0])
     if (tab === 'compress') {
@@ -3291,7 +3302,8 @@ const incoming = useIncomingFiles(
       antiOcrProcessing.value ||
       antiOcrInspecting.value ||
       longSliceProcessing.value ||
-      cropWorkspace.value?.isBusy(),
+      cropWorkspace.value?.isBusy() ||
+      watermarkWorkspace.value?.isBusy(),
   },
 )
 

@@ -14,6 +14,13 @@ export const FILE_TRANSFER_TARGETS = Object.freeze([
     single: true,
   },
   {
+    id: 'pdf-watermark',
+    label: 'PDF 去水印',
+    route: { name: 'pdf-tools', params: { tab: 'watermark' } },
+    extensions: PDF,
+    single: true,
+  },
+  {
     id: 'pdf-extract',
     label: '提取 PDF 页面',
     route: { name: 'pdf-tools', params: { tab: 'extract' } },

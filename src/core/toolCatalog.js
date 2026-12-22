@@ -3,6 +3,7 @@ const groups = {
     ['unlock', 'PDF 解锁', '密码 解密'],
     ['merge', 'PDF 合并', '拼接'],
     ['crop', '裁剪 PDF 页面', '裁边'],
+    ['watermark', 'PDF 去水印', '水印 识别 去除 移除'],
     ['extract', '提取 PDF 页面', '抽页'],
     ['compress', 'PDF 压缩', '瘦身'],
     ['split', 'PDF 拆分', '分割'],

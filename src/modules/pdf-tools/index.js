@@ -2,7 +2,7 @@ export default {
   id: 'pdf-tools',
   name: '文档工具',
   icon: 'Files',
-  description: 'PDF 解锁、合并、拆分、长图分页',
+  description: 'PDF 解锁、合并、去水印、拆分、长图分页',
   category: 'pdf',
   order: 30,
   defaultVisible: true,

@@ -9,6 +9,35 @@ pub async fn crop_pdf_pages(args: crate::pdf::crop::CropArgs) -> Result<String, 
     run_blocking(move || crate::pdf::crop::crop_pdf_pages(&args)).await
 }
 
+#[tauri::command]
+pub async fn detect_pdf_watermarks(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    args: crate::pdf::watermark::WatermarkDetectArgs,
+) -> Result<crate::pdf::watermark::WatermarkDetectResult, String> {
+    run_managed(&manager, "detect_pdf_watermarks", None, move |_token| {
+        crate::pdf::watermark::detect_pdf_watermarks(&args)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_pdf_watermark_removal(
+    args: crate::pdf::watermark::WatermarkPreviewArgs,
+) -> Result<crate::pdf::watermark::WatermarkPreviewResult, String> {
+    run_blocking(move || crate::pdf::watermark::preview_pdf_watermark_removal(&args)).await
+}
+
+#[tauri::command]
+pub async fn remove_pdf_watermarks(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    args: crate::pdf::watermark::WatermarkRemoveArgs,
+) -> Result<crate::pdf::watermark::WatermarkRemoveResult, String> {
+    run_managed(&manager, "remove_pdf_watermarks", None, move |_token| {
+        crate::pdf::watermark::remove_pdf_watermarks(&args)
+    })
+    .await
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildEvidenceGroupPdfsArgs {
