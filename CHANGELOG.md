@@ -2,6 +2,14 @@
 
 本文件记录 Docsy 每个版本的核心变更。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [1.5.1] - 2026-12-22
+
+### PDF 水印深度识别移除与安装包瘦身
+
+- **PDF 水印识别与无损移除**：新增「PDF 去水印」工作台，支持「标准检测」（Watermark 批注、`/Artifact /Watermark`、Acrobat 水印表单与 OCG 图层）与「深度检测」（直接解析页面 Content Stream，基于内容/蒙版哈希、ToUnicode 文本、透明度 `/ca`/`/CA`、位置、旋转角与跨页频次聚类，不依赖资源名或对象编号）；支持文字与带透明蒙版缩略图的图片水印按项独立移除、指定页码范围、局部扫描图片页提示以及原文/移除效果/左右对比实时预览，全程指令级无损清理并保留正文可搜索性、排版、书签与超链接。
+- **桌面安装包瘦身优化**：将 `docsy-cli` 二进制从桌面主包中解耦（改由 `cli-bin` 特性独立构建供扩展下载），并在 `src-tauri/Cargo.toml` 开启 `[profile.release]` 的 `strip = true`、`lto = "thin"` 与 `codegen-units = 1`，macOS 安装包压缩体积减少约 25%。
+- **发布同步与跨平台本地推送**：GitHub Release 完成后自动触发私有镜像同步；本地发布脚本 `scripts/publish-local-release.mjs` 补齐 Windows 单平台构建推送，并默认启用 `merge_manifest=1` 按平台增量合并 `latest.json`。
+
 ## [1.5.0] - 2026-12-20
 
 ### 安全加固、PDF 内容完整性与工程质量升级
