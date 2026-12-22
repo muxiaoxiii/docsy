@@ -278,10 +278,10 @@ jobs:
           set -euo pipefail
           rm -rf dist-release && mkdir -p dist-release
           if [[ "${{ runner.os }}" == "Windows" ]] && [ -n "${{ matrix.rust-target }}" ]; then
-            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target "${{ matrix.rust-target }}" --bin docsy-cli
+            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target "${{ matrix.rust-target }}" --features cli-bin --bin docsy-cli
             CLI_BIN="src-tauri/target/${{ matrix.rust-target }}/release/docsy-cli.exe"
           else
-            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin docsy-cli
+            cargo build --release --locked --manifest-path src-tauri/Cargo.toml --features cli-bin --bin docsy-cli
             CLI_BIN="src-tauri/target/release/docsy-cli"
           fi
           if [ "${{ matrix.platform }}" = "macos-aarch64" ]; then

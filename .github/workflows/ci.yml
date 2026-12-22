@@ -106,7 +106,9 @@ jobs:
 
       - name: Run Docsy Rust tests
         working-directory: src-tauri
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          cargo check --locked --features cli-bin --bin docsy-cli
 
       - name: Run docsy-anydoc vendor tests
         working-directory: src-tauri/vendor/docsy-anydoc

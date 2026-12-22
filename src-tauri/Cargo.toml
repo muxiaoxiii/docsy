@@ -57,6 +57,23 @@ pdfcraft-organize = { path = "vendor/pdfcraft/crates/organize" }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+cli-bin = []
+
+[[bin]]
+name = "docsy"
+path = "src/main.rs"
+
+[[bin]]
+name = "docsy-cli"
+path = "src/bin/docsy-cli.rs"
+required-features = ["cli-bin"]
+
+# Strip symbols and enable thin LTO in release builds to reduce desktop installer size
+# without affecting runtime functionality.
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
 
 # Image decoding and resizing dominate video-frame analysis and preview time.
 # Keep application code debuggable while running these mature codecs at the

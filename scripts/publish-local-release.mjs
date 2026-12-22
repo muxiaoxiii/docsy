@@ -446,6 +446,8 @@ export function main() {
           '--locked',
           '--manifest-path',
           'src-tauri/Cargo.toml',
+          '--features',
+          'cli-bin',
           '--bin',
           'docsy-cli',
         ])
