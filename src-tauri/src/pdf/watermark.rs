@@ -76,6 +76,7 @@ pub struct WatermarkCandidate {
     pub page_count: usize,
     pub total_pages: u32,
     pub occurrence_count: usize,
+    pub pages: Vec<u32>,
     pub sample_pages: Vec<u32>,
     pub page_ranges: String,
     pub score: u8,
@@ -96,6 +97,8 @@ pub struct WatermarkDetectResult {
     pub total_pages: u32,
     pub pages_analyzed: u32,
     pub candidates: Vec<WatermarkCandidate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scanned_pages: Vec<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_only_warning: Option<String>,
     pub has_digital_signatures: bool,
@@ -403,6 +406,7 @@ struct GraphicsState {
     blend_mode: String,
     font_name: Option<String>,
     font_size: f64,
+    text_render_mode: i64,
     q_stream_id: Option<ObjectId>,
     q_op_index: Option<usize>,
     /// 该 `q` 作用域内目前遇到的绘制事件计数（用于判断 `q ... cm /X Do Q` 是否独占）
@@ -422,6 +426,7 @@ impl Default for GraphicsState {
             blend_mode: "Normal".to_string(),
             font_name: None,
             font_size: 0.0,
+            text_render_mode: 0,
             q_stream_id: None,
             q_op_index: None,
             draw_count_in_scope: 0,
@@ -447,6 +452,15 @@ struct MarkedContentFrame {
     is_header_footer_artifact: bool,
     ocg_name: Option<String>,
     is_watermark_ocg: bool,
+    /// 在该 BDC..EMC 内部实际采集到的真实绘制几何与文本（用于准确包围盒与预览内容）
+    collected_texts: Vec<String>,
+    collected_bbox: Option<[f32; 4]>,
+    collected_font_size: Option<f32>,
+    collected_rotation_deg: Option<f32>,
+    collected_opacity: f32,
+    collected_image_id: Option<ObjectId>,
+    collected_width_pt: f32,
+    collected_height_pt: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -454,6 +468,7 @@ struct PageAnalysisContext {
     page_num: u32,
     page_id: ObjectId,
     media_box: [f64; 4], // [x0, y0, x1, y1]
+    rotation: i64,
     stream_ids: Vec<ObjectId>,
     ext_gstates: HashMap<String, ExtGStateProps>,
     fonts: HashMap<String, ObjectId>,
@@ -487,6 +502,7 @@ struct DocumentAnalysis {
     total_pages: u32,
     pages_analyzed: u32,
     clusters: Vec<AnalyzedCluster>,
+    scanned_pages: Vec<u32>,
     scan_only_warning: Option<String>,
     warnings: Vec<String>,
 }
@@ -514,6 +530,7 @@ pub fn detect_pdf_watermarks(args: &WatermarkDetectArgs) -> Result<WatermarkDete
         total_pages: analysis.total_pages,
         pages_analyzed: analysis.pages_analyzed,
         candidates: analysis.clusters.into_iter().map(|c| c.candidate).collect(),
+        scanned_pages: analysis.scanned_pages,
         scan_only_warning: analysis.scan_only_warning,
         has_digital_signatures,
         warnings,
@@ -775,7 +792,7 @@ fn analyze_document(
 
     let mut cache = AnalysisCache::new();
     let mut all_observations: Vec<Observation> = Vec::new();
-    let mut scan_like_pages = 0u32;
+    let mut scanned_pages_set = BTreeSet::new();
     let mut warnings = Vec::new();
 
     for page_num in 1..=limit {
@@ -783,7 +800,7 @@ fn analyze_document(
         match extract_page_observations(doc, page_num, mode, &mut cache) {
             Ok(res) => {
                 if res.looks_like_full_page_scan {
-                    scan_like_pages += 1;
+                    scanned_pages_set.insert(page_num);
                 }
                 all_observations.extend(res.observations);
             }
@@ -804,23 +821,24 @@ fn analyze_document(
         generate_thumbnails,
     );
 
-    // 扫描件不可分离水印提示：当大部分页面均为单张全页栅格图且未发现可分离水印时给出明确提示
-    let scan_only_warning = if limit >= 1
-        && (scan_like_pages as f32 / limit as f32) >= 0.7
-        && clusters.is_empty()
-    {
-        Some(
-            "该文档主要为扫描图片页面，未检测到可分离的对象级水印。若画面中存在已烧录进扫描图的水印，无法通过无损指令移除，请使用专用图像去噪或手动裁剪处理。"
-                .to_string(),
-        )
-    } else if limit >= 1
-        && (scan_like_pages as f32 / limit as f32) >= 0.7
-        && !clusters.is_empty()
-    {
-        Some(
-            "部分页面为扫描图片：已检出的独立覆盖水印可无损移除，但若扫描底图内部还烧录有不可分离水印，则不会被触动。"
-                .to_string(),
-        )
+    let scanned_pages: Vec<u32> = scanned_pages_set.iter().copied().collect();
+    let scan_ratio = scanned_pages.len() as f32 / limit.max(1) as f32;
+    let scan_range_text = format_page_ranges(&scanned_pages_set);
+
+    let scan_only_warning = if !scanned_pages.is_empty() && clusters.is_empty() && scan_ratio >= 0.5 {
+        Some(format!(
+            "该文档主要为扫描图片页面（第 {scan_range_text} 页，共 {} 页），未检测到可分离的对象级水印。若画面中存在已烧录进扫描图的水印，无法通过无损指令移除。",
+            scanned_pages.len()
+        ))
+    } else if !scanned_pages.is_empty() && !clusters.is_empty() {
+        Some(format!(
+            "第 {scan_range_text} 页（共 {} 页）为扫描图片页，其中烧录在图像底图里的印记无法通过无损对象级移除；其余页面检出的独立水印可正常无损清除。",
+            scanned_pages.len()
+        ))
+    } else if !scanned_pages.is_empty() && clusters.is_empty() {
+        Some(format!(
+            "未检测到可分离的对象级水印；其中第 {scan_range_text} 页为扫描图片页，若含烧录水印无法无损分离。"
+        ))
     } else {
         None
     };
@@ -829,6 +847,7 @@ fn analyze_document(
         total_pages,
         pages_analyzed: limit,
         clusters,
+        scanned_pages,
         scan_only_warning,
         warnings,
     })
@@ -846,6 +865,7 @@ fn extract_page_observations(
     };
     let page_dict = doc.get_dictionary(page_id).context("读取页面字典失败")?;
     let media_box = resolve_page_box(doc, page_id).unwrap_or([0.0, 0.0, 595.0, 842.0]);
+    let rotation = resolve_page_rotation(doc, page_id);
     let page_w = (media_box[2] - media_box[0]).abs().max(1.0);
     let page_h = (media_box[3] - media_box[1]).abs().max(1.0);
 
@@ -860,6 +880,7 @@ fn extract_page_observations(
         page_num,
         page_id,
         media_box,
+        rotation,
         stream_ids,
         ext_gstates,
         fonts,
@@ -997,30 +1018,59 @@ fn extract_page_observations(
                         if frame.stream_id == stream_id
                             && (frame.is_watermark_artifact || frame.is_watermark_ocg)
                         {
-                            // 标准 Artifact 水印或 OCG 水印：直接记录整块 BDC..EMC
+                            // 标准 Artifact 水印或 OCG 水印：使用块内真实采集的包围盒、文本、旋转与缩略图
+                            let combined_text = frame.collected_texts.join(" ").trim().to_string();
                             let (kind, reason, text) = if frame.is_watermark_ocg {
                                 let label = frame.ocg_name.clone().unwrap_or_else(|| "Watermark".to_string());
+                                let preview = if !combined_text.is_empty() {
+                                    Some(truncate_chars(&combined_text, 96))
+                                } else {
+                                    Some(label.clone())
+                                };
                                 (
                                     ObsKind::Ocg,
                                     format!("标准可选内容图层（OCG: {label}）"),
-                                    Some(label),
+                                    preview,
+                                )
+                            } else if frame.collected_image_id.is_some() && combined_text.is_empty() {
+                                (
+                                    ObsKind::Image,
+                                    "标准 Artifact 图片水印（/Subtype /Watermark）".to_string(),
+                                    None,
                                 )
                             } else {
                                 (
                                     ObsKind::Text,
                                     "标准 Artifact 水印标记（/Subtype /Watermark）".to_string(),
-                                    None,
+                                    if combined_text.is_empty() {
+                                        None
+                                    } else {
+                                        Some(truncate_chars(&combined_text, 96))
+                                    },
                                 )
                             };
+                            let text_pattern = normalize_standard_watermark_pattern(&combined_text);
                             let sig = sha256_hex(
                                 format!(
-                                    "std:{}:{}:{}",
+                                    "std:{}:{}:{}:{}",
                                     frame.tag,
                                     frame.ocg_name.as_deref().unwrap_or(""),
+                                    text_pattern,
                                     normalize_ops_signature(&ops[frame.start_op..=op_idx])
                                 )
                                 .as_bytes(),
                             );
+                            let bbox_norm = frame.collected_bbox.unwrap_or([0.05, 0.05, 0.95, 0.95]);
+                            let width_pt = if frame.collected_width_pt > 0.0 {
+                                frame.collected_width_pt
+                            } else {
+                                ((bbox_norm[2] - bbox_norm[0]) as f64 * page_w) as f32
+                            };
+                            let height_pt = if frame.collected_height_pt > 0.0 {
+                                frame.collected_height_pt
+                            } else {
+                                ((bbox_norm[3] - bbox_norm[1]) as f64 * page_h) as f32
+                            };
                             observations.push(Observation {
                                 page_num,
                                 kind,
@@ -1030,14 +1080,14 @@ fn extract_page_observations(
                                 content_key: format!("std:{sig}"),
                                 base_content_key: format!("std:{sig}"),
                                 preview_text: text,
-                                image_object_id: None,
+                                image_object_id: frame.collected_image_id,
                                 has_smask: false,
-                                bbox_norm: [0.05, 0.05, 0.95, 0.95],
-                                width_pt: page_w as f32 * 0.8,
-                                height_pt: page_h as f32 * 0.2,
-                                font_size: None,
-                                rotation_deg: 0.0,
-                                opacity: gstate.fill_alpha.min(gstate.stroke_alpha),
+                                bbox_norm,
+                                width_pt,
+                                height_pt,
+                                font_size: frame.collected_font_size,
+                                rotation_deg: frame.collected_rotation_deg.unwrap_or(0.0),
+                                opacity: frame.collected_opacity.min(gstate.fill_alpha.min(gstate.stroke_alpha)),
                                 blend_mode: gstate.blend_mode.clone(),
                                 targets: vec![RemovalTarget::StreamOps {
                                     stream_id,
@@ -1047,6 +1097,11 @@ fn extract_page_observations(
                                 }],
                             });
                         }
+                    }
+                }
+                "Tr" => {
+                    if let Some(m) = op.operands.first().and_then(|o| o.as_i64().ok()) {
+                        gstate.text_render_mode = m;
                     }
                 }
                 "BT" => {
@@ -1066,12 +1121,13 @@ fn extract_page_observations(
                 }
                 "ET" if in_text => {
                     in_text = false;
-                    gstate.draw_count_in_scope += if text_had_show { 1 } else { 0 };
+                    let is_invisible_ocr = gstate.text_render_mode == 3;
+                    gstate.draw_count_in_scope += if text_had_show && !is_invisible_ocr { 1 } else { 0 };
                     let in_std_mc = mc_stack.iter().any(|f| f.is_watermark_artifact || f.is_watermark_ocg);
-                    if text_had_show && !in_std_mc {
+                    if text_had_show && !in_std_mc && !is_invisible_ocr {
                         non_watermark_text_ops += 1;
                     }
-                    if mode == DetectMode::Deep && text_had_show && !in_std_mc {
+                    if text_had_show && !is_invisible_ocr {
                         let decoded = text_chunks.join("").trim().to_string();
                         if !decoded.is_empty() || !text_raw_bytes.is_empty() {
                             let eff_m = mul_matrix(
@@ -1085,64 +1141,93 @@ fn extract_page_observations(
                                 as f32;
                             let rot_deg = eff_m[1].atan2(eff_m[0]).to_degrees() as f32;
 
-                            // 估算文本包围盒（基于字号和字符数，按旋转角变换）
-                            let char_count = decoded.chars().count().max(text_raw_bytes.len() / 2).max(1) as f64;
-                            let est_w = (eff_font_size as f64 * 0.62 * char_count).clamp(eff_font_size as f64, page_w);
-                            let est_h = (eff_font_size as f64 * 1.25).clamp(4.0, page_h);
+                            // 按中英文字符宽度与页面对角线长度精确估算文本包围盒（支持横向、斜向及 90°/-90° 竖排）
+                            let max_span = page_w.hypot(page_h);
+                            let est_w = estimate_text_advance_pt(&decoded, text_raw_bytes.len(), eff_font_size as f64)
+                                .clamp(eff_font_size as f64, max_span);
+                            let est_h = (eff_font_size as f64 * 1.25).clamp(5.0, max_span);
                             let rad = (rot_deg as f64).to_radians();
                             let (cos_r, sin_r) = (rad.cos(), rad.sin());
+                            let desc = eff_font_size as f64 * 0.22;
+                            let asc = eff_font_size as f64 * 0.98;
                             let corners = [
-                                (eff_m[4], eff_m[5]),
-                                (eff_m[4] + est_w * cos_r, eff_m[5] + est_w * sin_r),
-                                (eff_m[4] - est_h * sin_r, eff_m[5] + est_h * cos_r),
+                                (eff_m[4] + desc * sin_r, eff_m[5] - desc * cos_r),
+                                (eff_m[4] + est_w * cos_r + desc * sin_r, eff_m[5] + est_w * sin_r - desc * cos_r),
+                                (eff_m[4] - asc * sin_r, eff_m[5] + asc * cos_r),
                                 (
-                                    eff_m[4] + est_w * cos_r - est_h * sin_r,
-                                    eff_m[5] + est_w * sin_r + est_h * cos_r,
+                                    eff_m[4] + est_w * cos_r - asc * sin_r,
+                                    eff_m[5] + est_w * sin_r + asc * cos_r,
                                 ),
                             ];
-                            let bbox_norm = corners_to_norm_bbox(&corners, media_box);
-                            let in_hf = mc_stack.iter().any(|f| f.is_header_footer_artifact);
+                            let bbox_norm = corners_to_norm_bbox_rotated(&corners, media_box, ctx.rotation);
 
-                            let norm_text = normalize_watermark_text(&decoded);
-                            let base_key = if !norm_text.is_empty() {
-                                format!("txt:{}", sha256_hex(norm_text.as_bytes()))
-                            } else {
-                                let mut h = Sha256::new();
-                                h.update(text_base_font.as_bytes());
-                                h.update(b":");
-                                h.update(&text_raw_bytes);
-                                format!("rawtxt:{}", hex_prefix(&h.finalize(), 16))
-                            };
+                            // 若位于标准 Watermark BDC..EMC 内，将真实几何与文本回填到外层帧
+                            if in_std_mc {
+                                for frame in mc_stack.iter_mut().rev() {
+                                    if frame.is_watermark_artifact || frame.is_watermark_ocg {
+                                        if !decoded.is_empty() {
+                                            frame.collected_texts.push(decoded.clone());
+                                        }
+                                        frame.collected_bbox = Some(match frame.collected_bbox {
+                                            Some(prev) => union_bbox(prev, bbox_norm),
+                                            None => bbox_norm,
+                                        });
+                                        if frame.collected_font_size.is_none() {
+                                            frame.collected_font_size = Some(eff_font_size);
+                                        }
+                                        if frame.collected_rotation_deg.is_none() {
+                                            frame.collected_rotation_deg = Some(normalize_angle_deg(rot_deg));
+                                        }
+                                        frame.collected_opacity = frame.collected_opacity.min(text_opacity);
+                                        frame.collected_width_pt = frame.collected_width_pt.max(est_w as f32);
+                                        frame.collected_height_pt = frame.collected_height_pt.max(est_h as f32);
+                                        break;
+                                    }
+                                }
+                            } else if mode == DetectMode::Deep {
+                                let in_hf = mc_stack.iter().any(|f| f.is_header_footer_artifact);
 
-                            observations.push(Observation {
-                                page_num,
-                                kind: ObsKind::Text,
-                                is_standard: false,
-                                standard_reason: None,
-                                in_header_footer_artifact: in_hf,
-                                content_key: base_key.clone(),
-                                base_content_key: base_key,
-                                preview_text: if decoded.is_empty() {
-                                    Some(format!("[字体 {} 文本]", text_base_font))
+                                let norm_text = normalize_watermark_text(&decoded);
+                                let base_key = if !norm_text.is_empty() {
+                                    format!("txt:{}", sha256_hex(norm_text.as_bytes()))
                                 } else {
-                                    Some(truncate_chars(&decoded, 80))
-                                },
-                                image_object_id: None,
-                                has_smask: false,
-                                bbox_norm,
-                                width_pt: est_w as f32,
-                                height_pt: est_h as f32,
-                                font_size: Some(eff_font_size),
-                                rotation_deg: normalize_angle_deg(rot_deg),
-                                opacity: text_opacity,
-                                blend_mode: text_blend.clone(),
-                                targets: vec![RemovalTarget::StreamOps {
-                                    stream_id,
-                                    start_op: text_start_op,
-                                    end_op: op_idx,
-                                    safe_draw_only_if_unbalanced: false,
-                                }],
-                            });
+                                    let mut h = Sha256::new();
+                                    h.update(text_base_font.as_bytes());
+                                    h.update(b":");
+                                    h.update(&text_raw_bytes);
+                                    format!("rawtxt:{}", hex_prefix(&h.finalize(), 16))
+                                };
+
+                                observations.push(Observation {
+                                    page_num,
+                                    kind: ObsKind::Text,
+                                    is_standard: false,
+                                    standard_reason: None,
+                                    in_header_footer_artifact: in_hf,
+                                    content_key: base_key.clone(),
+                                    base_content_key: base_key,
+                                    preview_text: if decoded.is_empty() {
+                                        Some(format!("[字体 {} 文本]", text_base_font))
+                                    } else {
+                                        Some(truncate_chars(&decoded, 96))
+                                    },
+                                    image_object_id: None,
+                                    has_smask: false,
+                                    bbox_norm,
+                                    width_pt: est_w as f32,
+                                    height_pt: est_h as f32,
+                                    font_size: Some(eff_font_size),
+                                    rotation_deg: normalize_angle_deg(rot_deg),
+                                    opacity: text_opacity,
+                                    blend_mode: text_blend.clone(),
+                                    targets: vec![RemovalTarget::StreamOps {
+                                        stream_id,
+                                        start_op: text_start_op,
+                                        end_op: op_idx,
+                                        safe_draw_only_if_unbalanced: false,
+                                    }],
+                                });
+                            }
                         }
                     }
                 }
@@ -1237,7 +1322,7 @@ fn extract_page_observations(
                             transform_point(gstate.ctm, 1.0, 1.0),
                             transform_point(gstate.ctm, 0.0, 1.0),
                         ];
-                        let bbox_norm = corners_to_norm_bbox(&corners, media_box);
+                        let bbox_norm = corners_to_norm_bbox_rotated(&corners, media_box, ctx.rotation);
                         let w_pt = gstate.ctm[0].hypot(gstate.ctm[1]) as f32;
                         let h_pt = gstate.ctm[2].hypot(gstate.ctm[3]) as f32;
                         let rot_deg = normalize_angle_deg(gstate.ctm[1].atan2(gstate.ctm[0]).to_degrees() as f32);
@@ -1253,7 +1338,23 @@ fn extract_page_observations(
                         }
 
                         gstate.draw_count_in_scope += 1;
-                        if mode == DetectMode::Deep && !in_std_mc {
+                        if in_std_mc {
+                            for frame in mc_stack.iter_mut().rev() {
+                                if frame.is_watermark_artifact || frame.is_watermark_ocg {
+                                    frame.collected_bbox = Some(match frame.collected_bbox {
+                                        Some(prev) => union_bbox(prev, bbox_norm),
+                                        None => bbox_norm,
+                                    });
+                                    if frame.collected_image_id.is_none() {
+                                        frame.collected_image_id = Some(fp.object_id);
+                                    }
+                                    frame.collected_opacity = frame.collected_opacity.min(opacity);
+                                    frame.collected_width_pt = frame.collected_width_pt.max(w_pt);
+                                    frame.collected_height_pt = frame.collected_height_pt.max(h_pt);
+                                    break;
+                                }
+                            }
+                        } else if mode == DetectMode::Deep {
                             let obs_idx = observations.len();
                             let key = format!("img:{}", fp.content_hash);
                             observations.push(Observation {
@@ -1295,7 +1396,7 @@ fn extract_page_observations(
                             transform_point(combined, fb[2], fb[3]),
                             transform_point(combined, fb[0], fb[3]),
                         ];
-                        let bbox_norm = corners_to_norm_bbox(&corners, media_box);
+                        let bbox_norm = corners_to_norm_bbox_rotated(&corners, media_box, ctx.rotation);
                         let w_pt = ((fb[2] - fb[0]).abs() * combined[0].hypot(combined[1])) as f32;
                         let h_pt = ((fb[3] - fb[1]).abs() * combined[2].hypot(combined[3])) as f32;
                         let rot_deg = normalize_angle_deg(combined[1].atan2(combined[0]).to_degrees() as f32);
@@ -1382,7 +1483,7 @@ fn extract_page_observations(
                     {
                         if let Some(p_start) = start {
                             let opacity = gstate.fill_alpha.min(gstate.stroke_alpha);
-                            let bbox_norm = corners_to_norm_bbox(&path_points, media_box);
+                            let bbox_norm = corners_to_norm_bbox_rotated(&path_points, media_box, ctx.rotation);
                             let w_pt = ((bbox_norm[2] - bbox_norm[0]) as f64 * page_w) as f32;
                             let h_pt = ((bbox_norm[3] - bbox_norm[1]) as f64 * page_h) as f32;
                             // 只收集具有非平凡几何形态或半透明特征的矢量图形，跳过普通细横线/页框
@@ -1506,7 +1607,7 @@ fn extract_annotation_observations(
             (rect[2], rect[3]),
             (rect[0], rect[3]),
         ];
-        let bbox_norm = corners_to_norm_bbox(&corners, ctx.media_box);
+        let bbox_norm = corners_to_norm_bbox_rotated(&corners, ctx.media_box, ctx.rotation);
         let w_pt = (rect[2] - rect[0]).abs() as f32;
         let h_pt = (rect[3] - rect[1]).abs() as f32;
         let contents = dict
@@ -1884,6 +1985,7 @@ fn cluster_and_score_observations(
         } else {
             describe_position(avg_bbox)
         };
+        let pages: Vec<u32> = distinct_pages.iter().copied().collect();
         let sample_pages: Vec<u32> = distinct_pages.iter().copied().take(8).collect();
         let page_ranges = format_page_ranges(&distinct_pages);
 
@@ -1904,6 +2006,7 @@ fn cluster_and_score_observations(
             page_count,
             total_pages,
             occurrence_count,
+            pages,
             sample_pages,
             page_ranges,
             score: final_score,
@@ -2392,6 +2495,14 @@ fn build_marked_content_frame(
         is_header_footer_artifact,
         ocg_name,
         is_watermark_ocg,
+        collected_texts: Vec::new(),
+        collected_bbox: None,
+        collected_font_size: None,
+        collected_rotation_deg: None,
+        collected_opacity: 1.0,
+        collected_image_id: None,
+        collected_width_pt: 0.0,
+        collected_height_pt: 0.0,
     }
 }
 
@@ -3136,6 +3247,80 @@ fn mul_matrix(m1: [f64; 6], m2: [f64; 6]) -> [f64; 6] {
 
 fn transform_point(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// 将 PDF 坐标点集（左下角原点）按页面 `/Rotate` 转换为前端预览归一化包围盒（左上角原点，0..1）
+fn corners_to_norm_bbox_rotated(pts: &[(f64, f64)], media_box: [f64; 4], rotation: i64) -> [f32; 4] {
+    let raw = corners_to_norm_bbox(pts, media_box);
+    match rotation.rem_euclid(360) {
+        90 => [1.0 - raw[3], raw[0], 1.0 - raw[1], raw[2]],
+        180 => [1.0 - raw[2], 1.0 - raw[3], 1.0 - raw[0], 1.0 - raw[1]],
+        270 => [raw[1], 1.0 - raw[2], raw[3], 1.0 - raw[0]],
+        _ => raw,
+    }
+}
+
+fn resolve_page_rotation(doc: &Document, page_id: ObjectId) -> i64 {
+    let mut current = Some(page_id);
+    let mut visited = HashSet::new();
+    while let Some(id) = current {
+        if !visited.insert(id) {
+            break;
+        }
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if let Ok(obj) = dict.get(b"Rotate") {
+            if let Some(v) = resolve_number(doc, obj) {
+                return (v.round() as i64).rem_euclid(360);
+            }
+        }
+        current = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
+    }
+    0
+}
+
+fn union_bbox(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn estimate_text_advance_pt(decoded: &str, raw_len: usize, font_size: f64) -> f64 {
+    if decoded.is_empty() {
+        return (raw_len.max(2) as f64 * 0.5) * font_size * 0.6;
+    }
+    let units: f64 = decoded
+        .chars()
+        .map(|ch| {
+            if ch.is_whitespace() {
+                0.28
+            } else if matches!(ch, 'i' | 'l' | 'I' | '1' | '.' | ',' | ':' | ';' | '|' | '!' | '\'' | '/') {
+                0.30
+            } else if ch.is_ascii() {
+                0.50
+            } else {
+                1.0
+            }
+        })
+        .sum();
+    units * font_size
+}
+
+/// 标准化标准水印文本用于跨章聚类（将变动数字如章节 ID 折叠为 `#`）
+fn normalize_standard_watermark_pattern(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_digits = false;
+    for ch in text.trim().chars() {
+        if ch.is_ascii_digit() {
+            if !in_digits {
+                out.push('#');
+                in_digits = true;
+            }
+        } else {
+            in_digits = false;
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 /// 将 PDF 坐标点集（左下角原点）转换为前端预览归一化包围盒（左上角原点，0..1）
@@ -3936,5 +4121,101 @@ mod tests {
         println!("=== PIXEL DIFF p10: body_diff={body_diff}, bottom_diff={bottom_diff} ===");
         assert_eq!(body_diff, 0, "body region must be 100% visually unchanged");
         assert!(bottom_diff > 100, "watermark region must be visibly cleaned");
+    }
+
+    #[test]
+    fn verifies_second_real_sample_pdf_when_env_provided() {
+        let Ok(sample_path) = std::env::var("DOCSY_WATERMARK_SAMPLE_PDF_2") else {
+            return;
+        };
+        let t0 = std::time::Instant::now();
+        let det = detect_pdf_watermarks(&WatermarkDetectArgs {
+            input_path: sample_path.clone(),
+            mode: "deep".to_string(),
+            max_pages: None,
+        })
+        .unwrap();
+        println!(
+            "=== SAMPLE 2 DETECT ({} pages, {} ms, scanned={:?}) ===",
+            det.total_pages,
+            t0.elapsed().as_millis(),
+            det.scanned_pages
+        );
+        println!("scan_only_warning={:?}", det.scan_only_warning);
+        for c in &det.candidates {
+            println!(
+                "  [{}] kind={} src={} score={} risk={} sel={} pages={}/{} ranges={} pos={} bbox={:?} rot={} fs={:?} text={:?}",
+                c.id,
+                c.kind,
+                c.source,
+                c.score,
+                c.risk_level,
+                c.default_selected,
+                c.page_count,
+                c.total_pages,
+                c.page_ranges,
+                c.position_label,
+                c.bbox_norm,
+                c.rotation_deg,
+                c.font_size,
+                c.preview_text
+            );
+        }
+        assert_eq!(det.scanned_pages, vec![1, 2, 3, 4, 5, 6]);
+        assert!(det.scan_only_warning.is_some());
+        let wm = det
+            .candidates
+            .iter()
+            .find(|c| c.default_selected)
+            .expect("should detect right-margin OUP watermark");
+        assert_eq!(wm.page_count, 552);
+        assert_eq!(wm.position_label, "右侧中部");
+        assert!(wm.bbox_norm[0] > 0.90, "watermark must lie on right margin, got {:?}", wm.bbox_norm);
+        assert!(
+            wm.preview_text
+                .as_deref()
+                .is_some_and(|t| t.contains("Downloaded from academic.oup.com")),
+            "expected decoded OUP watermark text, got {:?}",
+            wm.preview_text
+        );
+
+        // Verify surgical removal on page 7: left 90% body untouched, right 10% cleaned!
+        let out = temp_named_path("amlaw_cleaned", "pdf");
+        let _g = TempPathGuard::new(out.clone());
+        let rem = remove_pdf_watermarks(&WatermarkRemoveArgs {
+            input_path: sample_path.clone(),
+            output_path: Some(out.to_string_lossy().to_string()),
+            output_dir: None,
+            mode: "deep".to_string(),
+            candidate_ids: vec![wm.id.clone()],
+            pages: None,
+        })
+        .unwrap();
+        assert_eq!(rem.pages_modified, 552);
+
+        let orig_png = render_pdf_page_to_png(Path::new(&sample_path), 7, 120).unwrap();
+        let clean_png = render_pdf_page_to_png(&out, 7, 120).unwrap();
+        let _gp1 = TempPathGuard::new(orig_png.clone());
+        let _gp2 = TempPathGuard::new(clean_png.clone());
+        let img_a = image::open(&orig_png).unwrap().to_rgb8();
+        let img_b = image::open(&clean_png).unwrap().to_rgb8();
+        let (w, h) = img_a.dimensions();
+        let split_x = (w as f32 * 0.90) as u32;
+        let mut body_diff = 0u64;
+        let mut right_diff = 0u64;
+        for y in 0..h {
+            for x in 0..w {
+                if img_a.get_pixel(x, y) != img_b.get_pixel(x, y) {
+                    if x < split_x {
+                        body_diff += 1;
+                    } else {
+                        right_diff += 1;
+                    }
+                }
+            }
+        }
+        println!("=== SAMPLE 2 PIXEL DIFF p7: body_diff={body_diff}, right_diff={right_diff} ===");
+        assert_eq!(body_diff, 0, "body text must be 100% visually unchanged");
+        assert!(right_diff > 100, "right-margin watermark must be removed");
     }
 }

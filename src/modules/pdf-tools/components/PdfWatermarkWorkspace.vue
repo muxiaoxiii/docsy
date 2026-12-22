@@ -1,7 +1,7 @@
 <template>
   <ToolWorkspaceShell
     title="PDF 水印识别与移除"
-    description="支持标准水印检测与内容流深度检测，精准定位跨页重复文字、图片、表单、矢量与半透明水印，按对象指令级无损移除并保留正文排版与可搜索性。"
+    description="支持标准水印检测与内容流深度检测，精准识别跨页重复文字、图片、表单与半透明水印，按指令级无损移除并保留正文排版与可搜索性。"
     :hide-toolbar="!file"
   >
     <template #toolbar>
@@ -34,7 +34,7 @@
       class="wm-empty"
       scene="pdf-watermark"
       title="选择需要检测水印的 PDF"
-      description="自动识别标准水印及直接嵌入页面内容流的非标准文字、图片和半透明水印，支持前后对比预览与按项选择移除。"
+      description="支持标准水印及直接嵌入页面内容流的非标准文字、图片和半透明水印，可逐项勾选并在移除前对比预览。"
     >
       <template #actions>
         <el-button type="primary" plain @click="selectFile">选择 PDF 文件</el-button>
@@ -42,69 +42,71 @@
     </WorkspaceEmptyState>
 
     <div v-else class="wm-workspace">
-      <div class="wm-sidebar">
-        <div class="wm-file-bar">
-          <div class="wm-file-name" :title="file">{{ fileName(file) }}</div>
-          <el-tag v-if="totalPages > 0" size="small" type="info">{{ totalPages }} 页</el-tag>
-        </div>
-
-        <div class="wm-mode-row">
-          <el-radio-group v-model="detectMode" size="small" :disabled="detecting || busy" @change="runDetect">
-            <el-radio-button value="deep">深度检测</el-radio-button>
-            <el-radio-button value="standard">标准检测</el-radio-button>
-          </el-radio-group>
-          <el-button size="small" :loading="detecting" :disabled="busy" @click="runDetect">重新检测</el-button>
-        </div>
-
-        <el-alert
-          v-if="scanOnlyWarning"
-          type="warning"
-          :closable="false"
-          show-icon
-          class="wm-alert"
-          :title="scanOnlyWarning"
-        />
-        <el-alert
-          v-if="hasDigitalSignatures"
-          type="warning"
-          :closable="false"
-          show-icon
-          class="wm-alert"
-          title="原文件包含电子签名/签章，移除水印后的输出副本中签名将失效（原文件不会被修改）。"
-        />
-        <el-alert
-          v-if="detectError"
-          type="error"
-          :closable="false"
-          show-icon
-          class="wm-alert"
-          :title="detectError"
-        />
-
-        <div class="wm-list-header">
-          <strong v-if="detecting">正在分析页面内容流…</strong>
-          <strong v-else>检测到 {{ candidates.length }} 个疑似水印</strong>
-          <div v-if="candidates.length" class="wm-list-tools">
-            <el-button link size="small" :disabled="busy" @click="selectAllCandidates">全选</el-button>
-            <el-button link size="small" :disabled="busy" @click="clearSelectedCandidates">清空</el-button>
+      <aside class="wm-sidebar">
+        <div class="wm-doc-header">
+          <div class="wm-doc-title-row">
+            <span class="wm-file-name" :title="file">{{ fileName(file) }}</span>
+            <span v-if="totalPages > 0" class="wm-page-badge">{{ totalPages }} 页</span>
+          </div>
+          <div class="wm-mode-row">
+            <div class="wm-segmented" role="radiogroup" aria-label="检测模式">
+              <button
+                type="button"
+                class="wm-seg-btn"
+                :class="{ 'is-active': detectMode === 'deep' }"
+                :disabled="detecting || busy"
+                @click="setDetectMode('deep')"
+              >
+                深度检测
+              </button>
+              <button
+                type="button"
+                class="wm-seg-btn"
+                :class="{ 'is-active': detectMode === 'standard' }"
+                :disabled="detecting || busy"
+                @click="setDetectMode('standard')"
+              >
+                标准检测
+              </button>
+            </div>
+            <el-button size="small" plain :loading="detecting" :disabled="busy" @click="runDetect">
+              重新检测
+            </el-button>
           </div>
         </div>
 
-        <div v-if="detecting" class="wm-detecting-box">
+        <div v-if="detectError" class="wm-notice is-error">{{ detectError }}</div>
+        <div v-if="scanOnlyWarning" class="wm-notice is-warning">{{ scanOnlyWarning }}</div>
+        <div v-if="hasDigitalSignatures" class="wm-notice is-warning">
+          原文件包含电子签名/签章，移除水印后输出副本的签名将失效（原文件保持不变）。
+        </div>
+
+        <div class="wm-list-header">
+          <span class="wm-list-title">
+            <template v-if="detecting">正在分析页面内容流…</template>
+            <template v-else>检测到 <strong>{{ candidates.length }}</strong> 个疑似水印</template>
+          </span>
+          <div v-if="candidates.length && !detecting" class="wm-list-tools">
+            <button type="button" class="wm-text-btn" :disabled="busy" @click="selectAllCandidates">全选</button>
+            <span class="wm-dot-sep">·</span>
+            <button type="button" class="wm-text-btn" :disabled="busy" @click="clearSelectedCandidates">清空</button>
+          </div>
+        </div>
+
+        <div v-if="detecting" class="wm-state-box">
           <el-skeleton :rows="4" animated />
         </div>
 
-        <div v-else-if="!candidates.length" class="wm-empty-candidates">
-          <div>当前模式下未检测到可分离的疑似水印。</div>
-          <el-button
+        <div v-else-if="!candidates.length" class="wm-state-box">
+          <div class="wm-state-text">当前模式下未检测到可分离的对象级水印。</div>
+          <button
             v-if="detectMode === 'standard'"
-            type="primary"
-            link
-            size="small"
+            type="button"
+            class="wm-link-btn"
             @click="switchToDeepMode"
           >
-            切换到「深度检测」扫描内容流中的非标准水印
-          </el-button>
+            切换到「深度检测」扫描内容流中的非标准水印 →
+          </button>
         </div>
 
         <div v-else class="wm-candidate-list">
@@ -128,43 +130,43 @@
               >
                 <span class="wm-card-title">{{ item.title }}</span>
               </el-checkbox>
-              <div class="wm-card-badges">
-                <el-tag size="small" :type="item.source === 'standard' ? 'success' : 'primary'" effect="plain">
+              <div class="wm-card-pills">
+                <span class="wm-pill" :class="item.source === 'standard' ? 'is-standard' : 'is-deep'">
                   {{ item.source === 'standard' ? '标准' : '深度' }}
-                </el-tag>
-                <el-tag v-if="item.riskLevel === 'high'" size="small" type="danger" effect="plain">防误删提示</el-tag>
-                <el-tag v-else-if="item.riskLevel === 'medium'" size="small" type="warning" effect="plain">
-                  请预览确认
-                </el-tag>
+                </span>
+                <span v-if="item.riskLevel === 'high'" class="wm-pill is-danger">防误删</span>
+                <span v-else-if="item.riskLevel === 'medium'" class="wm-pill is-warn">需确认</span>
               </div>
             </div>
 
             <div v-if="item.thumbnailDataUrl" class="wm-thumb-wrap">
               <img :src="item.thumbnailDataUrl" :alt="item.title" class="wm-thumb-img" />
             </div>
-            <div v-if="item.previewText && !item.thumbnailDataUrl" class="wm-preview-text" :title="item.previewText">
+            <div v-else-if="item.previewText" class="wm-preview-text" :title="item.previewText">
               {{ item.previewText }}
             </div>
 
             <div class="wm-card-meta">
               <span>{{ item.positionLabel }}</span>
-              <span v-if="item.opacity !== null && item.opacity !== undefined">
-                · 不透明度 {{ Math.round(item.opacity * 100) }}%
+              <span v-if="item.opacity !== null && item.opacity !== undefined && item.opacity < 0.99">
+                不透明度 {{ Math.round(item.opacity * 100) }}%
               </span>
-              <span>· {{ item.pageCount }}/{{ item.totalPages }} 页</span>
-              <span v-if="item.fontSize">· {{ item.fontSize }}pt</span>
-              <span v-if="Math.abs(item.rotationDeg || 0) >= 1">· {{ Math.round(item.rotationDeg) }}°</span>
+              <span>{{ item.pageCount }}/{{ item.totalPages }} 页</span>
+              <span v-if="item.fontSize">{{ item.fontSize }}pt</span>
+              <span v-if="Math.abs(item.rotationDeg || 0) >= 1">{{ Math.round(item.rotationDeg) }}°</span>
             </div>
 
+            <div v-if="item.pageRanges && item.pageCount < item.totalPages" class="wm-card-sub">
+              分布页码：第 {{ item.pageRanges }} 页
+            </div>
             <div v-if="item.overlapHint" class="wm-overlap-hint">{{ item.overlapHint }}</div>
-            <div v-else-if="item.reasons?.length" class="wm-reasons">{{ item.reasons.slice(0, 3).join(' · ') }}</div>
           </div>
         </div>
 
-        <div class="wm-scope-card">
+        <div class="wm-scope-footer">
           <div class="wm-scope-row">
-            <span>应用范围</span>
-            <el-select v-model="scope" size="small" :disabled="busy" style="width: 130px">
+            <span class="wm-scope-label">应用范围</span>
+            <el-select v-model="scope" size="small" :disabled="busy" style="width: 112px">
               <el-option label="全部页" value="all" />
               <el-option label="当前页" value="current" />
               <el-option label="指定页码" value="custom" />
@@ -174,14 +176,14 @@
               v-model="pageText"
               size="small"
               :disabled="busy"
-              placeholder="例如 1-50, 100"
+              placeholder="如 7-558"
               style="flex: 1"
             />
           </div>
         </div>
-      </div>
+      </aside>
 
-      <div class="wm-preview-pane">
+      <section class="wm-preview-pane">
         <div class="wm-preview-bar">
           <div class="wm-page-nav">
             <el-button-group size="small">
@@ -194,57 +196,88 @@
               :min="1"
               :max="totalPages || 1"
               controls-position="right"
-              style="width: 96px"
+              style="width: 88px"
             />
-            <span class="wm-page-total">/ {{ totalPages }} 页</span>
+            <span class="wm-page-total">/ {{ totalPages }}</span>
+            <span v-if="pageStatusText" class="wm-page-status" :class="pageStatusClass">
+              {{ pageStatusText }}
+            </span>
           </div>
 
-          <el-radio-group v-model="previewMode" size="small">
-            <el-radio-button value="original">原文预览</el-radio-button>
-            <el-radio-button value="removed" :disabled="!selectedIds.length">移除效果预览</el-radio-button>
-            <el-radio-button value="compare" :disabled="!selectedIds.length">前后对比</el-radio-button>
-          </el-radio-group>
+          <div class="wm-segmented" role="radiogroup" aria-label="预览模式">
+            <button
+              type="button"
+              class="wm-seg-btn"
+              :class="{ 'is-active': previewMode === 'original' }"
+              @click="previewMode = 'original'"
+            >
+              原文预览
+            </button>
+            <button
+              type="button"
+              class="wm-seg-btn"
+              :class="{ 'is-active': previewMode === 'removed' }"
+              :disabled="!selectedIds.length"
+              @click="previewMode = 'removed'"
+            >
+              移除效果
+            </button>
+            <button
+              type="button"
+              class="wm-seg-btn"
+              :class="{ 'is-active': previewMode === 'compare' }"
+              :disabled="!selectedIds.length"
+              @click="previewMode = 'compare'"
+            >
+              左右对比
+            </button>
+          </div>
         </div>
 
-        <div class="wm-preview-stage" :class="{ 'is-compare': previewMode === 'compare' }">
-          <div v-if="previewMode === 'original' || previewMode === 'compare'" class="wm-preview-col">
-            <div v-if="previewMode === 'compare'" class="wm-col-label">原文（第 {{ page }} 页）</div>
-            <PdfJsPreview :file-path="file" :page="page" compact>
-              <template #default>
-                <div class="wm-overlay-layer">
-                  <div
-                    v-for="box in activeOverlayBoxes"
-                    :key="box.id"
-                    class="wm-highlight-box"
-                    :class="{ 'is-focused': box.id === focusedId }"
-                    :style="box.style"
-                  >
-                    <span class="wm-highlight-tag">{{ box.label }}</span>
-                  </div>
+        <div class="wm-preview-scroll">
+          <div class="wm-preview-stage" :class="{ 'is-compare': previewMode === 'compare' }">
+            <div v-if="previewMode === 'original' || previewMode === 'compare'" class="wm-preview-col">
+              <div v-if="previewMode === 'compare'" class="wm-col-label">原文 · 第 {{ page }} 页</div>
+              <div class="wm-paper-shell">
+                <PdfJsPreview :file-path="file" :page="page" compact>
+                  <template #default>
+                    <div class="wm-overlay-layer">
+                      <div
+                        v-for="box in activeOverlayBoxes"
+                        :key="box.id"
+                        class="wm-highlight-box"
+                        :class="{ 'is-focused': box.id === focusedId }"
+                        :style="box.style"
+                      />
+                    </div>
+                  </template>
+                </PdfJsPreview>
+              </div>
+            </div>
+
+            <div v-if="previewMode === 'removed' || previewMode === 'compare'" class="wm-preview-col">
+              <div v-if="previewMode === 'compare'" class="wm-col-label">
+                移除后效果
+                <span v-if="removedPreviewCount > 0" class="wm-col-sub">已移除 {{ removedPreviewCount }} 处</span>
+                <span v-else-if="!removedPreviewLoading && removedPreviewUrl" class="wm-col-muted">本页无变化</span>
+              </div>
+              <div class="wm-paper-shell wm-rendered-shell">
+                <div v-if="removedPreviewLoading" class="wm-rendered-status">正在生成真实移除预览…</div>
+                <div v-else-if="removedPreviewError" class="wm-rendered-status is-error">
+                  {{ removedPreviewError }}
                 </div>
-              </template>
-            </PdfJsPreview>
-          </div>
-
-          <div v-if="previewMode === 'removed' || previewMode === 'compare'" class="wm-preview-col">
-            <div v-if="previewMode === 'compare'" class="wm-col-label">
-              移除效果预览
-              <span v-if="removedPreviewCount > 0" class="wm-col-sub">（本页移除 {{ removedPreviewCount }} 处）</span>
-            </div>
-            <div class="wm-rendered-box">
-              <div v-if="removedPreviewLoading" class="wm-rendered-status">正在生成真实移除预览…</div>
-              <div v-else-if="removedPreviewError" class="wm-rendered-status is-error">{{ removedPreviewError }}</div>
-              <img
-                v-else-if="removedPreviewUrl"
-                :src="removedPreviewUrl"
-                alt="移除效果预览"
-                class="wm-rendered-img"
-              />
-              <div v-else class="wm-rendered-status">请先勾选至少一个候选水印以预览移除效果</div>
+                <img
+                  v-else-if="removedPreviewUrl"
+                  :src="removedPreviewUrl"
+                  alt="移除效果预览"
+                  class="wm-rendered-img"
+                />
+                <div v-else class="wm-rendered-status">请先在左侧勾选需要移除的候选项</div>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <template #actions>
@@ -253,7 +286,7 @@
         :disabled="!selectedIds.length || busy || detecting"
         @click="previewMode = previewMode === 'removed' ? 'original' : 'removed'"
       >
-        {{ previewMode === 'removed' ? '原文预览' : '移除效果预览' }}
+        {{ previewMode === 'removed' ? '返回原文预览' : '移除效果预览' }}
       </el-button>
       <el-button
         type="primary"
@@ -296,6 +329,7 @@ const busy = ref(false)
 const candidates = ref([])
 const selectedIds = ref([])
 const focusedId = ref('')
+const scannedPages = ref([])
 const scanOnlyWarning = ref('')
 const hasDigitalSignatures = ref(false)
 const scope = ref('all')
@@ -310,25 +344,66 @@ const removedPreviewError = ref('')
 let detectToken = 0
 let previewToken = 0
 
+function candidatePresentOnPage(item, pageNum) {
+  if (Array.isArray(item.pages) && item.pages.length > 0) {
+    return item.pages.includes(pageNum)
+  }
+  if (Array.isArray(item.samplePages) && item.samplePages.length > 0) {
+    return item.pageCount === item.totalPages || item.samplePages.includes(pageNum)
+  }
+  return true
+}
+
 const activeOverlayBoxes = computed(() =>
   candidates.value
-    .filter((item) => selectedIds.value.includes(item.id) || item.id === focusedId.value)
+    .filter(
+      (item) =>
+        (selectedIds.value.includes(item.id) || item.id === focusedId.value) &&
+        candidatePresentOnPage(item, page.value),
+    )
     .map((item) => {
       const [x0, y0, x1, y1] = item.bboxNorm || [0, 0, 0, 0]
-      const w = Math.max(0.02, x1 - x0)
-      const h = Math.max(0.02, y1 - y0)
+      const padX = 0.004
+      const padY = 0.004
+      const left = Math.max(0, x0 - padX)
+      const top = Math.max(0, y0 - padY)
+      const right = Math.min(1, x1 + padX)
+      const bottom = Math.min(1, y1 + padY)
+      const w = Math.max(0.018, right - left)
+      const h = Math.max(0.014, bottom - top)
       return {
         id: item.id,
-        label: item.title,
         style: {
-          left: `${Math.min(0.98, Math.max(0, x0)) * 100}%`,
-          top: `${Math.min(0.98, Math.max(0, y0)) * 100}%`,
-          width: `${Math.min(1 - x0, w) * 100}%`,
-          height: `${Math.min(1 - y0, h) * 100}%`,
+          left: `${left * 100}%`,
+          top: `${top * 100}%`,
+          width: `${Math.min(1 - left, w) * 100}%`,
+          height: `${Math.min(1 - top, h) * 100}%`,
         },
       }
     }),
 )
+
+const isCurrentPageScanned = computed(() => scannedPages.value.includes(page.value))
+
+const selectedOnCurrentPage = computed(() =>
+  candidates.value.filter(
+    (item) => selectedIds.value.includes(item.id) && candidatePresentOnPage(item, page.value),
+  ).length,
+)
+
+const pageStatusText = computed(() => {
+  if (!totalPages.value || detecting.value) return ''
+  if (isCurrentPageScanned.value && selectedOnCurrentPage.value === 0) return '扫描图片页（不可分离）'
+  if (selectedOnCurrentPage.value > 0) return `本页含 ${selectedOnCurrentPage.value} 处所选水印`
+  if (selectedIds.value.length > 0) return '本页无所选水印'
+  return ''
+})
+
+const pageStatusClass = computed(() => {
+  if (isCurrentPageScanned.value && selectedOnCurrentPage.value === 0) return 'is-warn'
+  if (selectedOnCurrentPage.value > 0) return 'is-hit'
+  return 'is-muted'
+})
 
 async function loadFile(path) {
   if (!path) return false
@@ -338,6 +413,7 @@ async function loadFile(path) {
   candidates.value = []
   selectedIds.value = []
   focusedId.value = ''
+  scannedPages.value = []
   scanOnlyWarning.value = ''
   hasDigitalSignatures.value = false
   page.value = 1
@@ -346,6 +422,12 @@ async function loadFile(path) {
   removedPreviewUrl.value = ''
   await runDetect()
   return true
+}
+
+async function setDetectMode(mode) {
+  if (detectMode.value === mode || detecting.value || busy.value) return
+  detectMode.value = mode
+  await runDetect()
 }
 
 async function runDetect() {
@@ -366,6 +448,7 @@ async function runDetect() {
       detectError.value = userFacingError(res.error, '水印检测失败')
       candidates.value = []
       selectedIds.value = []
+      scannedPages.value = []
       return
     }
     const data = res.data || {}
@@ -374,6 +457,7 @@ async function runDetect() {
     candidates.value = Array.isArray(data.candidates) ? data.candidates : []
     selectedIds.value = candidates.value.filter((c) => c.defaultSelected).map((c) => c.id)
     focusedId.value = candidates.value[0]?.id || ''
+    scannedPages.value = Array.isArray(data.scannedPages) ? data.scannedPages : []
     scanOnlyWarning.value = data.scanOnlyWarning || ''
     hasDigitalSignatures.value = Boolean(data.hasDigitalSignatures)
     if (candidates.value[0]?.samplePages?.length) {
@@ -454,6 +538,7 @@ function clearFile() {
   candidates.value = []
   selectedIds.value = []
   focusedId.value = ''
+  scannedPages.value = []
   detectError.value = ''
   scanOnlyWarning.value = ''
   hasDigitalSignatures.value = false
@@ -471,7 +556,7 @@ function toggleCandidate(id, checked) {
 
 function focusCandidate(item) {
   focusedId.value = item.id
-  if (item.samplePages?.length && !item.samplePages.includes(page.value)) {
+  if (!candidatePresentOnPage(item, page.value) && item.samplePages?.length) {
     page.value = item.samplePages[0]
   }
 }
@@ -494,7 +579,7 @@ function resolveTargetPages() {
   if (scope.value === 'current') return [page.value]
   const pages = parsePageSelection(pageText.value, totalPages.value)
   if (!pages.length) {
-    ElMessage.warning('请输入有效的页码范围，例如 1-50, 100')
+    ElMessage.warning('请输入有效的页码范围，例如 7-558')
     return undefined
   }
   return pages
@@ -561,22 +646,36 @@ defineExpose({
 
 <style scoped>
 .wm-workspace {
-  display: grid;
-  grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
-  gap: 16px;
+  display: flex;
+  gap: 18px;
+  height: 100%;
   min-height: 0;
-  flex: 1;
+  padding-top: 12px;
 }
 
 .wm-sidebar {
+  flex: 0 0 364px;
+  min-width: 300px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  overflow: hidden;
+  padding: 14px;
+  background: var(--docsy-surface-elevated);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  box-shadow: var(--docsy-shadow-soft);
 }
 
-.wm-file-bar {
+.wm-doc-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--docsy-border-subtle);
+}
+
+.wm-doc-title-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -584,16 +683,31 @@ defineExpose({
 }
 
 .wm-file-name {
+  font-size: 13.5px;
   font-weight: 600;
+  color: var(--docsy-text-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.wm-page-badge {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--docsy-surface-muted);
+  color: var(--docsy-text-muted);
+}
+
 .wm-directory {
-  max-width: 240px;
+  max-width: min(360px, 40vw);
+  color: var(--docsy-text-muted);
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wm-mode-row {
@@ -603,33 +717,133 @@ defineExpose({
   gap: 8px;
 }
 
-.wm-alert {
+.wm-segmented {
+  display: inline-flex;
+  padding: 2px;
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
+  gap: 2px;
+}
+
+.wm-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--docsy-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.wm-seg-btn:hover:not(:disabled) {
+  color: var(--docsy-text-strong);
+}
+
+.wm-seg-btn.is-active {
+  background: var(--docsy-surface-elevated);
+  color: var(--docsy-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(48, 41, 32, 0.08);
+}
+
+.wm-seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wm-notice {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
   flex-shrink: 0;
+}
+
+.wm-notice.is-warning {
+  background: var(--docsy-conflict-yellow-bg);
+  border: 1px solid var(--docsy-conflict-yellow-border);
+  color: var(--docsy-conflict-yellow-fg);
+}
+
+.wm-notice.is-error {
+  background: var(--docsy-danger-soft);
+  border: 1px solid var(--docsy-danger-border);
+  color: var(--docsy-danger);
 }
 
 .wm-list-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 13px;
+  font-size: 12.5px;
+  color: var(--docsy-text-muted);
+}
+
+.wm-list-title strong {
+  color: var(--docsy-text-strong);
+  font-weight: 600;
 }
 
 .wm-list-tools {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
 }
 
-.wm-detecting-box,
-.wm-empty-candidates {
-  padding: 16px;
-  border: 1px dashed var(--el-border-color);
-  border-radius: 8px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+.wm-text-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: var(--docsy-primary);
+  cursor: pointer;
+}
+
+.wm-text-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.wm-text-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wm-dot-sep {
+  color: var(--docsy-border-strong);
+}
+
+.wm-state-box {
+  padding: 18px 14px;
+  border: 1px dashed var(--docsy-border-strong);
+  border-radius: var(--docsy-radius);
+  background: var(--docsy-surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  align-items: flex-start;
+}
+
+.wm-state-text {
+  font-size: 12.5px;
+  color: var(--docsy-text-muted);
+  line-height: 1.5;
+}
+
+.wm-link-btn {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--docsy-primary);
+  cursor: pointer;
+}
+
+.wm-link-btn:hover {
+  text-decoration: underline;
 }
 
 .wm-candidate-list {
@@ -639,36 +853,37 @@ defineExpose({
   overflow-y: auto;
   min-height: 0;
   flex: 1;
-  padding-right: 4px;
+  padding-right: 2px;
 }
 
 .wm-candidate-card {
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
   padding: 10px 12px;
-  background: var(--el-bg-color);
+  background: var(--docsy-surface);
   cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .wm-candidate-card:hover {
-  border-color: var(--el-color-primary-light-5);
+  border-color: var(--docsy-border-strong);
+  background: var(--docsy-surface-elevated);
 }
 
 .wm-candidate-card.is-selected {
-  border-color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
+  border-color: color-mix(in srgb, var(--docsy-primary) 55%, var(--docsy-border-subtle));
+  background: color-mix(in srgb, var(--docsy-primary-soft) 52%, var(--docsy-surface-elevated));
 }
 
 .wm-candidate-card.is-focused {
-  box-shadow: 0 0 0 1px var(--el-color-primary);
+  box-shadow: 0 0 0 1.5px var(--docsy-primary);
 }
 
 .wm-candidate-card.is-risk-high {
-  border-left: 3px solid var(--el-color-danger);
+  border-left: 3px solid var(--docsy-danger);
 }
 
 .wm-card-top {
@@ -681,84 +896,127 @@ defineExpose({
 .wm-card-title {
   font-weight: 600;
   font-size: 13px;
+  color: var(--docsy-text-strong);
 }
 
-.wm-card-badges {
+.wm-card-pills {
   display: flex;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.wm-pill {
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.wm-pill.is-standard {
+  background: var(--docsy-success-soft);
+  color: var(--docsy-success);
+}
+
+.wm-pill.is-deep {
+  background: var(--docsy-info-soft);
+  color: var(--docsy-info);
+}
+
+.wm-pill.is-warn {
+  background: var(--docsy-conflict-yellow-bg);
+  color: var(--docsy-conflict-yellow-fg);
+}
+
+.wm-pill.is-danger {
+  background: var(--docsy-danger-soft);
+  color: var(--docsy-danger);
 }
 
 .wm-thumb-wrap {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px;
+  padding: 8px 10px;
   border-radius: 6px;
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--docsy-border-subtle);
+  background-color: #faf8f4;
   background-image:
-    linear-gradient(45deg, rgba(128, 128, 128, 0.14) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(128, 128, 128, 0.14) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.14) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.14) 75%);
+    linear-gradient(45deg, rgba(48, 41, 32, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(48, 41, 32, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(48, 41, 32, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(48, 41, 32, 0.06) 75%);
   background-size: 12px 12px;
   background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
 
 .wm-thumb-img {
   max-width: 100%;
-  max-height: 76px;
+  max-height: 64px;
   object-fit: contain;
 }
 
 .wm-preview-text {
   font-size: 12px;
-  color: var(--el-text-color-primary);
-  background: var(--el-fill-color-light);
-  padding: 4px 8px;
-  border-radius: 4px;
+  line-height: 1.45;
+  color: var(--docsy-text-strong);
+  background: var(--docsy-surface-muted);
+  padding: 6px 8px;
+  border-radius: 6px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-all;
 }
 
 .wm-card-meta {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--docsy-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wm-card-sub {
+  font-size: 11.5px;
+  color: var(--docsy-text-muted);
 }
 
 .wm-overlap-hint {
-  font-size: 12px;
-  color: var(--el-color-warning-dark-2);
-  line-height: 1.4;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--docsy-conflict-yellow-fg);
+  background: var(--docsy-conflict-yellow-bg);
+  padding: 5px 8px;
+  border-radius: 5px;
 }
 
-.wm-reasons {
-  font-size: 11px;
-  color: var(--el-text-color-placeholder);
-}
-
-.wm-scope-card {
-  border-top: 1px solid var(--el-border-color-lighter);
+.wm-scope-footer {
   padding-top: 10px;
+  border-top: 1px solid var(--docsy-border-subtle);
 }
 
 .wm-scope-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+}
+
+.wm-scope-label {
+  font-size: 12.5px;
+  color: var(--docsy-text-muted);
+  flex-shrink: 0;
 }
 
 .wm-preview-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 0;
-  min-width: 0;
 }
 
 .wm-preview-bar {
@@ -766,49 +1024,114 @@ defineExpose({
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--docsy-surface-elevated);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
 }
 
 .wm-page-nav {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .wm-page-total {
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
+  font-size: 12.5px;
+  color: var(--docsy-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wm-page-status {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.wm-page-status.is-hit {
+  background: var(--docsy-danger-soft);
+  color: var(--docsy-danger);
+}
+
+.wm-page-status.is-warn {
+  background: var(--docsy-conflict-yellow-bg);
+  color: var(--docsy-conflict-yellow-fg);
+}
+
+.wm-page-status.is-muted {
+  background: var(--docsy-surface-muted);
+  color: var(--docsy-text-muted);
+}
+
+.wm-preview-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+  background: var(--docsy-surface-muted);
+  border: 1px solid var(--docsy-border-subtle);
+  border-radius: var(--docsy-radius);
 }
 
 .wm-preview-stage {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
-  flex: 1;
-  min-height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 16px;
+  min-height: 100%;
 }
 
 .wm-preview-stage.is-compare {
-  grid-template-columns: 1fr 1fr;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
 }
 
 .wm-preview-col {
+  width: 100%;
+  max-width: 580px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  min-height: 0;
+  gap: 8px;
   min-width: 0;
 }
 
+.wm-preview-stage.is-compare .wm-preview-col {
+  max-width: none;
+}
+
 .wm-col-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 12px;
   font-weight: 600;
-  color: var(--el-text-color-secondary);
+  color: var(--docsy-text-strong);
+  padding: 0 2px;
 }
 
 .wm-col-sub {
+  font-weight: 500;
+  color: var(--docsy-success);
+}
+
+.wm-col-muted {
   font-weight: 400;
-  color: var(--el-color-success);
+  color: var(--docsy-text-muted);
+}
+
+.wm-paper-shell :deep(.preview-stage) {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  min-height: 0;
+}
+
+.wm-paper-shell :deep(.page-preview) {
+  border-radius: 3px;
+  box-shadow: 0 4px 18px rgba(48, 41, 32, 0.14);
 }
 
 .wm-overlay-layer {
@@ -819,64 +1142,56 @@ defineExpose({
 
 .wm-highlight-box {
   position: absolute;
-  border: 1.5px dashed var(--el-color-danger);
-  background: rgba(245, 108, 108, 0.14);
+  border: 1.5px solid var(--docsy-danger);
+  background: rgba(181, 82, 75, 0.14);
   border-radius: 2px;
   box-sizing: border-box;
+  transition: background-color 0.15s, box-shadow 0.15s;
 }
 
 .wm-highlight-box.is-focused {
-  border-style: solid;
   border-width: 2px;
-  background: rgba(245, 108, 108, 0.24);
+  background: rgba(181, 82, 75, 0.22);
+  box-shadow: 0 0 0 2px rgba(181, 82, 75, 0.18);
 }
 
-.wm-highlight-tag {
-  position: absolute;
-  left: 0;
-  top: -18px;
-  font-size: 10px;
-  line-height: 16px;
-  padding: 0 4px;
+.wm-rendered-shell {
+  background: var(--docsy-preview-paper);
   border-radius: 3px;
-  background: var(--el-color-danger);
-  color: #fff;
-  white-space: nowrap;
-}
-
-.wm-rendered-box {
-  flex: 1;
-  min-height: 360px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  background: var(--el-fill-color-lighter);
+  box-shadow: 0 4px 18px rgba(48, 41, 32, 0.14);
+  min-height: 460px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .wm-rendered-img {
-  max-width: 100%;
-  max-height: 100%;
+  display: block;
+  width: 100%;
+  height: auto;
   object-fit: contain;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.12);
-  background: #fff;
 }
 
 .wm-rendered-status {
+  padding: 32px 16px;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  color: var(--docsy-text-muted);
+  text-align: center;
 }
 
 .wm-rendered-status.is-error {
-  color: var(--el-color-danger);
+  color: var(--docsy-danger);
 }
 
 @media (max-width: 960px) {
   .wm-workspace {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .wm-sidebar {
+    flex: auto;
+    min-width: 0;
   }
   .wm-preview-stage.is-compare {
     grid-template-columns: 1fr;
