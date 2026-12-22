@@ -134,7 +134,9 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
             "目标路径是目录，不能替换为文件",
         ));
     }
-    if let Ok(file) = std::fs::File::open(from) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(from) {
+        let _ = file.sync_all();
+    } else if let Ok(file) = std::fs::File::open(from) {
         let _ = file.sync_all();
     }
     #[cfg(unix)]

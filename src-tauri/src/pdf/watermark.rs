@@ -711,12 +711,16 @@ pub fn remove_pdf_watermarks(args: &WatermarkRemoveArgs) -> Result<WatermarkRemo
 
     apply_removal_targets(&loaded, &all_targets, &sibling_tmp)?;
 
-    // 刷盘并原子重命名
+    // 刷盘并安全替换输出文件（Windows 需以写权限打开句柄才能执行 FlushFileBuffers / sync_all）
     {
-        let f = fs::File::open(&sibling_tmp).context("打开去水印临时输出文件失败")?;
+        let f = fs::OpenOptions::new()
+            .write(true)
+            .open(&sibling_tmp)
+            .context("打开去水印临时输出文件失败")?;
         f.sync_all().context("同步去水印输出文件到磁盘失败")?;
     }
-    fs::rename(&sibling_tmp, &output_path).context("写入去水印最终 PDF 失败")?;
+    crate::util::fs::replace_file(&sibling_tmp, &output_path)
+        .context("写入去水印最终 PDF 失败")?;
     let output_size = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
 
     let mut warnings = Vec::new();
