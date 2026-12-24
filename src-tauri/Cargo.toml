@@ -32,7 +32,8 @@ dirs = "5"
 reqwest = { version = "0.12", features = ["blocking"] }
 sha2 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
-image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff"] }
+image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }
+resvg = "0.51"
 printpdf = { version = "=0.12.8", features = ["images"] }
 docx-rs = { version = "0.4.20", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }

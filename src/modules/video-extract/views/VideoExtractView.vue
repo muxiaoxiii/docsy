@@ -659,9 +659,12 @@ async function handleDroppedPaths(paths) {
     ElMessage.warning('请等待当前抽帧或分析结束后再导入')
     return
   }
-  const video = candidates.find(isVideoPath)
-  if (video) {
-    await loadVideo(video)
+  const videos = candidates.filter(isVideoPath)
+  if (videos.length) {
+    if (videos.length > 1) {
+      ElMessage.info(`一次仅支持处理一个视频，已载入「${fileName(videos[0])}」并忽略其余 ${videos.length - 1} 个视频`)
+    }
+    await loadVideo(videos[0])
     return
   }
   const images = [...new Set(candidates.filter(isImagePath))]
@@ -692,7 +695,13 @@ async function loadVideo(path) {
     ElMessage.warning('请等待当前抽帧或分析结束后再切换视频')
     return
   }
+  const switchingVideo = Boolean(videoPath.value && videoPath.value !== path)
   settingsCollapsed.value = false
+  if (switchingVideo) {
+    settings.startTime = ''
+    settings.endTime = ''
+    settings.filenamePrefix = ''
+  }
   videoPath.value = path
   clearFrameDraftSafely()
   mediaSourceRevision += 1
@@ -742,6 +751,9 @@ function clearFrameResults() {
 function clearVideo() {
   if (extracting.value || analyzingSelection.value) return
   settingsCollapsed.value = false
+  settings.startTime = ''
+  settings.endTime = ''
+  settings.filenamePrefix = ''
   clearFrameDraftSafely()
   videoPath.value = ''
   mediaSourceRevision += 1

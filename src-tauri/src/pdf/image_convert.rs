@@ -63,26 +63,13 @@ pub struct ImagePdfPlan {
     pub pages: Vec<Vec<ImagePlacement>>,
 }
 fn source_dimensions(path: &Path) -> Result<(u32, u32)> {
-    use std::io::BufReader;
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !["jpg", "jpeg", "png", "webp", "bmp"].contains(&ext.as_str()) {
-        bail!("请选择 JPG、PNG、WebP 或 BMP 静态图片");
-    }
-    if ext == "webp"
-        && image::codecs::webp::WebPDecoder::new(BufReader::new(std::fs::File::open(path)?))?
-            .has_animation()
-    {
-        bail!("动态 WebP 请先导出为静态图片，避免遗漏动画帧");
-    }
-    if ext == "png"
-        && image::codecs::png::PngDecoder::new(BufReader::new(std::fs::File::open(path)?))?
-            .is_apng()?
-    {
-        bail!("动态 PNG 请先导出为静态图片，避免遗漏动画帧");
+    if !crate::util::images::is_supported_image_ext(&ext) {
+        bail!("请选择受支持的图片格式（JPG、PNG、WebP、BMP、TIFF、GIF、SVG、HEIC / HEIF）");
     }
     let dims = crate::util::images::oriented_dimensions(path)
         .with_context(|| format!("无法读取图片：{}", path.display()))?;

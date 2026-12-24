@@ -25,7 +25,7 @@ vi.mock('../../../core/tauriBridge.js', () => ({
   userFacingError: String,
 }))
 vi.mock('element-plus', () => ({
-  ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
   ElMessageBox: { confirm: vi.fn() },
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({
@@ -104,6 +104,22 @@ describe('视频历史恢复时序', () => {
         title: expect.stringContaining('仅选择文件夹'),
       }),
     )
+  })
+
+  it('切换到新视频时自动重置上一个视频的时间范围与文件名前缀', async () => {
+    tauriCallSafe.mockResolvedValue({ ok: true, data: { duration: 40, width: 1920, height: 1080, fps: 30, codec: 'h264', size: 1000 } })
+    const state = View.setup({}, { expose: vi.fn() })
+    await state.loadVideo('/videos/first.mp4')
+    state.settings.startTime = '00:01:00'
+    state.settings.endTime = '00:05:00'
+    state.settings.filenamePrefix = '录屏01'
+
+    await state.loadVideo('/videos/second.mp4')
+    expect(state.videoPath.value).toBe('/videos/second.mp4')
+    expect(state.settings.startTime).toBe('')
+    expect(state.settings.endTime).toBe('')
+    expect(state.settings.filenamePrefix).toBe('')
+    expect(state.settingsCollapsed.value).toBe(false)
   })
   it('rechecking detects newly installed drawtext instead of keeping stale status', async () => {
     tauriCallSafe

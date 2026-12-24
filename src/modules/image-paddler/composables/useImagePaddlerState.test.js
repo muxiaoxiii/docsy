@@ -798,4 +798,24 @@ describe('第 2 批缓存清理与流转保护', () => {
     expect(state.folders.value).toEqual(['/existing'])
     expect(onInitialPathsLoaded).toHaveBeenCalledTimes(1)
   })
+
+  it('追加普通图片会清理残留的抽帧 sourceDecisions，且分析中禁止重入选择器', async () => {
+    const state = useImagePaddlerState()
+    state.loadImagePaths(['/frames/1.jpg'], {
+      sourceKind: 'video-frames',
+      selection: [{ path: '/frames/1.jpg', decision: 'exclude', reason: '重复' }],
+    })
+    expect(state.isImageExcluded({ path: '/frames/1.jpg' })).toBe(true)
+
+    state.analyzing.value = true
+    open.mockResolvedValueOnce(['/extra/a.png'])
+    await state.addImages()
+    expect(open).not.toHaveBeenCalled()
+
+    state.analyzing.value = false
+    open.mockResolvedValueOnce(['/extra/a.png'])
+    await state.addImages()
+    expect(state.isImageExcluded({ path: '/frames/1.jpg' })).toBe(false)
+    expect(state.folders.value).toContain('/extra/a.png')
+  })
 })

@@ -318,6 +318,13 @@ pub async fn read_image_data_url(path: String, max_edge: Option<u32>, rotation_d
     crate::commands::run_blocking(move || preview_image_data_url(&path, max_edge, rotation_degrees.unwrap_or(0))).await
 }
 
+#[tauri::command]
+pub async fn inspect_image_import_requirements(
+    paths: Vec<String>,
+) -> Result<crate::util::images::ImageImportInspection, String> {
+    crate::commands::run_blocking(move || Ok(crate::util::images::inspect_image_import_requirements(&paths))).await
+}
+
 fn preview_image_data_url(path: &str, max_edge: Option<u32>, rotation_degrees: u16) -> anyhow::Result<String> {
     use base64::Engine;
     use std::io::Cursor;
@@ -335,18 +342,17 @@ fn preview_image_data_url(path: &str, max_edge: Option<u32>, rotation_degrees: u
         .and_then(|v| v.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // 扩展名白名单（大小写不敏感）：仅允许常见图片格式
-    match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "ico" | "tif" | "tiff" => {}
-        _ => anyhow::bail!("不支持的图片格式"),
-    };
+    // 扩展名白名单（大小写不敏感）：允许全部受支持的图片格式（含 SVG / GIF / HEIC / HEIF）
+    if !crate::util::images::is_supported_image_ext(&ext) && ext != "ico" {
+        anyhow::bail!("不支持的图片格式");
+    }
     let file_size = std::fs::metadata(&path)
         .map_err(|error| anyhow::anyhow!("无法读取图片文件: {error}"))?
         .len();
     if file_size > MAX_SOURCE_BYTES {
         anyhow::bail!("图片文件过大（超过 50MB），无法生成预览");
     }
-    let (width, height) = image::image_dimensions(&path)
+    let (width, height) = crate::util::images::oriented_dimensions(&path)
         .map_err(|error| anyhow::anyhow!("无法读取图片尺寸: {error}"))?;
     if u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS {
         anyhow::bail!("图片像素过大，无法安全生成预览缩略图");
@@ -358,7 +364,7 @@ fn preview_image_data_url(path: &str, max_edge: Option<u32>, rotation_degrees: u
         .min(width.max(height));
     let preview = crate::util::images::rotate(image.thumbnail(preview_edge, preview_edge), rotation_degrees)?;
     let has_alpha = preview.color().has_alpha();
-    let (format, mime) = if has_alpha || ext == "png" || ext == "webp" {
+    let (format, mime) = if has_alpha || ext == "png" || ext == "webp" || ext == "svg" {
         (image::ImageFormat::Png, "image/png")
     } else {
         (image::ImageFormat::Jpeg, "image/jpeg")

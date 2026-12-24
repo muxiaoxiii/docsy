@@ -1,4 +1,6 @@
-export const IMAGE_DOCUMENT_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'bmp']
+import { ensureImageImportReady, SUPPORTED_IMAGE_EXTENSIONS } from '../../core/imageImportPreflight.js'
+
+export const IMAGE_DOCUMENT_EXTENSIONS = SUPPORTED_IMAGE_EXTENSIONS
 export const DOCUMENT_FILTERS = [
   { name: 'PDF、Word 与图片', extensions: ['pdf', 'docx', 'doc', 'docm', ...IMAGE_DOCUMENT_EXTENSIONS] },
   { name: 'PDF', extensions: ['pdf'] },
@@ -45,6 +47,10 @@ export function appendUniqueDocuments(existing, incoming, pathOf = (item) => ite
 
 /** Keep mixed-file order; consecutive images become a reviewed PDF batch. */
 export async function reviewImageImports(paths, review) {
+  const imagePaths = (paths || []).filter((path) => documentKind(path) === 'image')
+  if (imagePaths.length && !(await ensureImageImportReady(imagePaths))) {
+    return []
+  }
   const result = []
   for (let index = 0; index < paths.length;) {
     if (documentKind(paths[index]) !== 'image') {

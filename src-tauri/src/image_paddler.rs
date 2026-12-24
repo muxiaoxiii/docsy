@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use crate::sort_utils::natural_cmp;
 
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"];
+const IMAGE_EXTENSIONS: &[&str] = crate::util::images::SUPPORTED_IMAGE_EXTENSIONS;
 
 const A4_WIDTH_MM: f64 = 210.0;
 const A4_HEIGHT_MM: f64 = 297.0;

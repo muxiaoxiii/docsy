@@ -27,8 +27,9 @@ import {
 } from './layoutControls.js'
 
 import { buildOutputPlan, migratePaddlerPreferences } from './outputPlan.js'
+import { ensureImageImportReady, SUPPORTED_IMAGE_EXTENSIONS } from '../../../core/imageImportPreflight.js'
 
-const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tif', 'tiff'])
+const IMAGE_EXTENSIONS = new Set(SUPPORTED_IMAGE_EXTENSIONS)
 const FILENAME_MAX_LINES = 3
 const NOTE_MAX_LINES = 3
 const DOCX_FILENAME_SAFETY_MM = 2
@@ -40,17 +41,70 @@ const KNOWN_NON_IMAGE_EXTENSIONS = new Set([
   'docm',
   'xls',
   'xlsx',
+  'xlsm',
   'ppt',
   'pptx',
+  'pptm',
   'txt',
   'csv',
+  'rtf',
+  'md',
+  'markdown',
+  'html',
+  'htm',
+  'json',
+  'xml',
+  'yaml',
+  'yml',
+  'odt',
+  'ods',
+  'odp',
+  'epub',
+  'ico',
+  'avif',
+  'raw',
+  'cr2',
+  'nef',
+  'arw',
+  'dng',
+  'psd',
+  'ai',
+  'eps',
   'mp4',
   'mov',
+  'm4v',
   'avi',
   'mkv',
+  'wmv',
+  'flv',
+  'webm',
+  'ts',
+  'mts',
+  'm2ts',
+  'mpeg',
+  'mpg',
+  '3gp',
+  'ogv',
+  'rmvb',
+  'mp3',
+  'wav',
+  'm4a',
+  'flac',
+  'aac',
   'zip',
   'rar',
   '7z',
+  'tar',
+  'gz',
+  'tgz',
+  'bz2',
+  'xz',
+  'dmg',
+  'pkg',
+  'exe',
+  'msi',
+  'app',
+  'docsytpl',
 ])
 
 export function useImagePaddlerState(options = {}) {
@@ -800,33 +854,48 @@ export function useImagePaddlerState(options = {}) {
   }
 
   async function addFolders() {
-    const selected = await open({
-      title: '选择包含图片的文件夹（仅选择文件夹）',
-      directory: true,
-      multiple: true,
-    })
-    if (selected) {
-      const newFolders = Array.isArray(selected) ? selected : [selected]
-      folders.value = [...new Set([...folders.value, ...newFolders])]
-      explicitPaths.value = []
-      if (!folder.value) folder.value = folders.value[0] || ''
-      inputContext.value = { sourceKind: 'folder', sourceLabel: '', sourceStem: '' }
-      scheduleAnalyze()
+    if (generating.value || analyzing.value) return
+    try {
+      const selected = await open({
+        title: '选择包含图片的文件夹（仅选择文件夹）',
+        directory: true,
+        multiple: true,
+      })
+      if (selected) {
+        const newFolders = Array.isArray(selected) ? selected : [selected]
+        if (!(await ensureImageImportReady(newFolders))) return
+        folders.value = [...new Set([...folders.value, ...newFolders])]
+        explicitPaths.value = []
+        sourceDecisions.value = {}
+        if (!folder.value) folder.value = folders.value[0] || ''
+        inputContext.value = { sourceKind: 'folder', sourceLabel: '', sourceStem: '' }
+        scheduleAnalyze()
+      }
+    } catch (error) {
+      ElMessage.error(userFacingError(error, '无法打开图片文件夹选择器'))
     }
   }
 
   async function addImages() {
-    const selected = await open({
-      multiple: true,
-      filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'tif', 'tiff'] }],
-    })
-    if (selected) {
-      const newPaths = Array.isArray(selected) ? selected : [selected]
-      explicitPaths.value = []
-      folders.value = [...new Set([...folders.value, ...newPaths])]
-      if (!folder.value) folder.value = folders.value[0] || ''
-      inputContext.value = { sourceKind: 'images', sourceLabel: '导入图片', sourceStem: '' }
-      scheduleAnalyze()
+    if (generating.value || analyzing.value) return
+    try {
+      const selected = await open({
+        title: '选择图片文件',
+        multiple: true,
+        filters: [{ name: '图片文件', extensions: SUPPORTED_IMAGE_EXTENSIONS }],
+      })
+      if (selected) {
+        const newPaths = Array.isArray(selected) ? selected : [selected]
+        if (!(await ensureImageImportReady(newPaths))) return
+        explicitPaths.value = []
+        sourceDecisions.value = {}
+        folders.value = [...new Set([...folders.value, ...newPaths])]
+        if (!folder.value) folder.value = folders.value[0] || ''
+        inputContext.value = { sourceKind: 'images', sourceLabel: '导入图片', sourceStem: '' }
+        scheduleAnalyze()
+      }
+    } catch (error) {
+      ElMessage.error(userFacingError(error, '无法打开图片文件选择器'))
     }
   }
 
@@ -991,14 +1060,18 @@ export function useImagePaddlerState(options = {}) {
   }
 
   async function chooseOutputDirectory() {
-    if (generating.value) return
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: '选择输出文件夹（仅选择文件夹）',
-      defaultPath: settings.output_dir || undefined,
-    })
-    if (typeof selected === 'string') settings.output_dir = selected
+    if (generating.value || analyzing.value) return
+    try {
+      const selected = await open({
+        directory: true,
+        multiple: false,
+        title: '选择输出文件夹（仅选择文件夹）',
+        defaultPath: settings.output_dir || undefined,
+      })
+      if (typeof selected === 'string') settings.output_dir = selected
+    } catch (error) {
+      ElMessage.error(userFacingError(error, '无法打开输出文件夹选择器'))
+    }
   }
 
   const generatedOutputDirectories = computed(() => [
@@ -1467,19 +1540,20 @@ export function useImagePaddlerState(options = {}) {
     },
     onDrop: async (paths) => {
       dragging.value = false
-      if (generating.value) {
-        ElMessage.warning('正在生成排版结果，请等待完成后再拖入新文件')
+      if (generating.value || analyzing.value) {
+        ElMessage.warning('正在分析或生成排版结果，请等待完成后再拖入新文件')
         return
       }
       if (!paths.length) return
       const accepted = paths.filter(isImageOrFolderCandidate)
       if (!accepted.length) {
-        ElMessage.warning('请拖入图片文件或文件夹')
+        ElMessage.warning('请拖入支持的图片文件（JPG / PNG / WebP / BMP / TIFF / GIF / SVG / HEIC）或文件夹')
         return
       }
       if (accepted.length < paths.length) {
         ElMessage.warning('已忽略不支持的文件类型')
       }
+      if (!(await ensureImageImportReady(accepted))) return
       folders.value = [...new Set([...folders.value, ...accepted])]
       folder.value = folders.value[0]
       explicitPaths.value = []

@@ -153,6 +153,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         system::open_external_url,
         system::write_frontend_log,
         system::read_image_data_url,
+        system::inspect_image_import_requirements,
         system::stat_local_file,
         system::open_log_file,
         system::open_log_dir,

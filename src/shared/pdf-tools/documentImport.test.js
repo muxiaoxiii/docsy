@@ -10,7 +10,11 @@ describe('mixed document import and recovery', () => {
     expect(await convertImportDocument('/src/a.png', invoke)).toBe('/out/image.pdf')
     expect(await convertImportDocument('/manual/a.pdf', invoke)).toBe('/manual/a.pdf')
     expect(invoke.mock.calls.map(([command]) => command)).toEqual(['convert_word_to_pdf', 'convert_image_to_pdf'])
-    expect(documentKind('/src/a.tiff')).toBeNull()
+    expect(documentKind('/src/a.tiff')).toBe('image')
+    expect(documentKind('/src/a.heic')).toBe('image')
+    expect(documentKind('/src/a.svg')).toBe('image')
+    expect(documentKind('/src/a.gif')).toBe('image')
+    expect(documentKind('/src/a.zip')).toBeNull()
     await expect(
       convertImportDocument('/src/a.doc', async () => ({ ok: false, error: 'engine unavailable' })),
     ).rejects.toThrow('engine unavailable')

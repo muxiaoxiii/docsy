@@ -13,7 +13,10 @@ use crate::ConversionState;
 
 use super::word_convert::convert_word_to_pdf;
 
-const SUPPORTED_EXTS: &[&str] = &["pdf", "doc", "docx", "docm", "jpg", "jpeg", "png", "webp", "bmp"];
+const SUPPORTED_EXTS: &[&str] = &[
+    "pdf", "doc", "docx", "docm", "jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif", "svg",
+    "heic", "heif",
+];
 
 #[derive(Debug, Clone, Copy)]
 enum FileType {
@@ -27,7 +30,7 @@ impl FileType {
         match ext.to_lowercase().as_str() {
             "pdf" => Some(Self::Pdf),
             "doc" | "docx" | "docm" => Some(Self::Word),
-            "jpg" | "jpeg" | "png" | "webp" | "bmp" => Some(Self::Image),
+            ext if crate::util::images::is_supported_image_ext(ext) => Some(Self::Image),
             _ => None,
         }
     }

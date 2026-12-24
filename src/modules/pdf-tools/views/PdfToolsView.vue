@@ -1356,6 +1356,7 @@ import { useResponsiveTabs } from '../../../shared/composables/useResponsiveTabs
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
 import MergeFileNameField from '../../../shared/pdf-tools/components/MergeFileNameField.vue'
 import { commonSourceDirectory, pdfOutputFileName, joinOutputPath } from '../../../core/outputFiles.js'
+import { ensureImageImportReady, SUPPORTED_IMAGE_EXTENSIONS } from '../../../core/imageImportPreflight.js'
 import {
   DOCUMENT_FILTERS,
   MANUAL_PDF_HINT,
@@ -1835,7 +1836,7 @@ async function processAntiCopy(removeProtection) {
 }
 
 // ── Long Slice (长图处理) ──
-const LONG_SLICE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'pdf'])
+const LONG_SLICE_EXTENSIONS = new Set([...SUPPORTED_IMAGE_EXTENSIONS, 'pdf'])
 const isLongSliceSupportedPath = (path) => {
   const ext = (
     String(path || '')
@@ -2318,15 +2319,17 @@ function applyBatchHeaderDialog() {
 
 async function selectLongSliceFiles() {
   const selected = await open({
+    title: '选择长图或 PDF 文档',
     multiple: true,
     filters: [
-      { name: '长图与PDF文档', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'pdf'] },
-      { name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp'] },
+      { name: '长图与PDF文档', extensions: [...SUPPORTED_IMAGE_EXTENSIONS, 'pdf'] },
+      { name: '图片文件', extensions: SUPPORTED_IMAGE_EXTENSIONS },
       { name: 'PDF 文档', extensions: ['pdf'] },
     ],
   })
   if (selected) {
     const paths = Array.isArray(selected) ? selected : [selected]
+    if (!(await ensureImageImportReady(paths))) return
     addLongSliceFiles(paths)
   }
 }
@@ -2956,10 +2959,11 @@ async function handleDroppedPdfPaths(paths) {
   if (activeTab.value === 'long-slice') {
     const slicePaths = [...new Set((paths || []).filter(isLongSliceSupportedPath))]
     if (!slicePaths.length) {
-      ElMessage.warning('请拖入长截屏图片（PNG/JPG/WebP/BMP）或 PDF 文件')
+      ElMessage.warning('请拖入图片（PNG/JPG/WebP/BMP/TIFF/GIF/SVG/HEIC）或 PDF 文件')
       return
     }
-    if (slicePaths.length < (paths || []).length) ElMessage.warning('已忽略不支持的文件格式（仅支持静态图片和 PDF）')
+    if (slicePaths.length < (paths || []).length) ElMessage.warning('已忽略不支持的文件格式（仅支持图片和 PDF）')
+    if (!(await ensureImageImportReady(slicePaths))) return
     addLongSliceFiles(slicePaths)
     return
   }

@@ -154,8 +154,29 @@ pub fn install_tool(name: &str) -> Result<String> {
     }
 
     let archive = download_with_fallback(&package.url, &package.mirrors, max_bytes)?;
+    emit_tool_progress(name, "verifying", 0, None, 0);
     verify_sha256_file_required(archive.path(), &package.sha256)?;
+    emit_tool_progress(name, "extracting", 0, None, 0);
     install_package_file(name, &platform, package, archive.path())
+}
+
+fn emit_tool_progress(tool: &str, phase: &str, bytes: u64, total_bytes: Option<u64>, elapsed_ms: u64) {
+    let percent = total_bytes
+        .filter(|&t| t > 0)
+        .map(|t| ((bytes.saturating_mul(100)) / t).min(100) as u8);
+    if let Some(app) = crate::get_app_handle() {
+        let _ = app.emit(
+            "docsy-tool-download-progress",
+            serde_json::json!({
+                "tool": tool,
+                "phase": phase,
+                "bytes": bytes,
+                "total_bytes": total_bytes,
+                "percent": percent,
+                "elapsed_ms": elapsed_ms,
+            }),
+        );
+    }
 }
 
 pub fn install_tool_from_package(name: &str, package_path: &str) -> Result<String> {
@@ -807,6 +828,7 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
         let mut output = fs::File::create(&path).context("创建工具下载临时文件失败")?;
         // 下载临时文件收紧权限（非 unix 为 no-op）
         let _ = crate::util::fs::set_private_permissions(&path);
+        let total_bytes = response.content_length();
         let mut reader = response.take(max_bytes + 1);
         let mut total = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
@@ -817,6 +839,7 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
         let mut last_check_time = download_start;
         let mut last_check_bytes = 0_u64;
         let mut last_progress_emit = download_start;
+        emit_tool_progress("", "downloading", 0, total_bytes, 0);
         loop {
             let count = reader.read(&mut buffer).context("读取下载内容失败")?;
             if count == 0 {
@@ -846,19 +869,16 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
                 }
             }
 
-            // Emit progress event to frontend (throttled to ~1/sec)
+            // Emit progress event to frontend (~4/sec for smooth progress UI)
             let now = std::time::Instant::now();
-            if now.duration_since(last_progress_emit) >= std::time::Duration::from_secs(1) {
+            if now.duration_since(last_progress_emit) >= std::time::Duration::from_millis(250) {
                 let elapsed_ms = download_start.elapsed().as_millis() as u64;
-                if let Some(app) = crate::get_app_handle() {
-                    let _ = app.emit(
-                        "docsy-tool-download-progress",
-                        serde_json::json!({"bytes": total, "elapsed_ms": elapsed_ms}),
-                    );
-                }
+                emit_tool_progress("", "downloading", total, total_bytes, elapsed_ms);
                 last_progress_emit = now;
             }
         }
+        let elapsed_ms = download_start.elapsed().as_millis() as u64;
+        emit_tool_progress("", "downloading", total, total_bytes.or(Some(total)), elapsed_ms);
         return Ok(TempArchive::new(path));
     }
     unreachable!("重定向循环必须在上方返回或报错")

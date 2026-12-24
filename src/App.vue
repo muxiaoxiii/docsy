@@ -381,11 +381,28 @@ onMounted(() => {
 
   // Listen for tool download progress events
   listen('docsy-tool-download-progress', (event) => {
-    const { bytes, elapsed_ms } = event.payload || {}
-    if (!bytes) return
-    const mb = (bytes / (1024 * 1024)).toFixed(1)
-    const speed = elapsed_ms > 0 ? (bytes / 1024 / (elapsed_ms / 1000)).toFixed(0) : '?'
-    operationMessage.value = `正在下载工具… ${mb} MB (${speed} KB/s)`
+    const { phase, bytes, total_bytes: totalBytes, percent, elapsed_ms: elapsedMs } = event.payload || {}
+    if (phase === 'verifying') {
+      operationMessage.value = '正在校验工具包完整性 (SHA-256)…'
+      return
+    }
+    if (phase === 'extracting') {
+      operationMessage.value = '正在解压并安装工具…'
+      return
+    }
+    if (!bytes && !totalBytes) {
+      operationMessage.value = '正在连接高速通道下载工具…'
+      return
+    }
+    const mb = (Number(bytes || 0) / (1024 * 1024)).toFixed(1)
+    const totalPart = totalBytes ? ` / ${(Number(totalBytes) / (1024 * 1024)).toFixed(1)} MB` : ' MB'
+    const pctPart = typeof percent === 'number' ? `${percent}% · ` : ''
+    let speedPart = ''
+    if (elapsedMs > 0 && bytes > 0) {
+      const kbps = bytes / 1024 / (elapsedMs / 1000)
+      speedPart = kbps >= 1024 ? ` (${(kbps / 1024).toFixed(1)} MB/s)` : ` (${kbps.toFixed(0)} KB/s)`
+    }
+    operationMessage.value = `正在下载工具… ${pctPart}${mb}${totalPart}${speedPart}`
   }).then((unlisten) => {
     unlistenDownloadProgress = unlisten
   })

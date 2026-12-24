@@ -1033,8 +1033,9 @@ async function installTool(name) {
 
 async function installToolFromPackage(name) {
   const selected = await open({
+    title: '选择外部工具压缩包',
     multiple: false,
-    filters: [{ name: '工具包', extensions: ['zip', '7z'] }],
+    filters: [{ name: '工具包', extensions: ['zip', '7z', 'gz', 'tgz'] }],
   })
   if (!selected) return
 
@@ -1233,9 +1234,13 @@ async function installDocsyExtension(extensionId) {
 async function installDocsyExtensionFromPackage(extensionId) {
   const filters =
     extensionId === 'cli'
-      ? [{ name: 'CLI 扩展压缩包', extensions: ['tar.gz', 'tgz', 'gz', 'zip'] }]
+      ? [{ name: 'CLI 扩展压缩包', extensions: ['tgz', 'gz', 'zip'] }]
       : [{ name: '浏览器扩展压缩包', extensions: ['zip'] }]
-  const selected = await open({ multiple: false, filters })
+  const selected = await open({
+    title: extensionId === 'cli' ? '选择 CLI 扩展压缩包' : '选择浏览器扩展压缩包',
+    multiple: false,
+    filters,
+  })
   if (!selected) return
 
   extLoadingMap[extensionId] = 'local'
