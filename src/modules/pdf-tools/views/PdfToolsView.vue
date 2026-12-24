@@ -2332,7 +2332,10 @@ async function selectLongSliceFiles() {
 }
 
 async function selectLongSliceOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择切片输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) {
     longSliceOutputDir.value = selected
   }
@@ -2525,7 +2528,12 @@ async function selectManualMergePdf(item) {
 
 async function selectMergeOutputDir() {
   if (merging.value) return
-  const selected = normalizeSelectedPath(await open({ directory: true }))
+  const selected = normalizeSelectedPath(
+    await open({
+      title: '选择合并输出文件夹（仅选择文件夹）',
+      directory: true,
+    }),
+  )
   if (selected) {
     mergeOutputDir.value = selected
     mergeOutputDirManual.value = true
@@ -2552,7 +2560,12 @@ async function doMerge() {
   try {
     let output = mergeOutputDir.value || commonSourceDirectory(mergeFiles.value)
     if (!output) {
-      output = normalizeSelectedPath(await open({ directory: true }))
+      output = normalizeSelectedPath(
+        await open({
+          title: '选择合并输出文件夹（仅选择文件夹）',
+          directory: true,
+        }),
+      )
       if (output) mergeOutputDirManual.value = true
     }
     if (output) {
@@ -2692,7 +2705,10 @@ function applyExtractQuickPages(mode) {
 }
 
 async function selectExtractOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择提取输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) {
     extractOutputDir.value = normalizeSelectedPath(selected)
     extractResultPath.value = ''
@@ -2896,7 +2912,10 @@ async function loadSplitFile(path) {
 }
 
 async function selectSplitOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择拆分输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) {
     splitOutputDir.value = selected
     splitResultDir.value = ''

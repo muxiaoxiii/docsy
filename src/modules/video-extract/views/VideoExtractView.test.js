@@ -28,6 +28,10 @@ vi.mock('element-plus', () => ({
   ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   ElMessageBox: { confirm: vi.fn() },
 }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  open: vi.fn(),
+}))
+import { open } from '@tauri-apps/plugin-dialog'
 import { tauriCallQuiet, tauriCallSafe } from '../../../core/tauriBridge.js'
 import { ElMessageBox } from 'element-plus'
 import View from './VideoExtractView.vue'
@@ -72,6 +76,34 @@ describe('视频历史恢复时序', () => {
     expect(state.mediaSessionId.value).toBeNull()
     expect(state.decisionHistory.value).toEqual([])
     expect(state.videoPath.value).toBe('/video.mp4')
+    expect(state.settingsCollapsed.value).toBe(false)
+  })
+
+  it('视频选择框支持常见扩展名，且图片文件夹选择框带明确目录提示标题', async () => {
+    open.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    const state = View.setup({}, { expose: vi.fn() })
+    await state.selectFile()
+    expect(open).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        title: '选择视频文件',
+        multiple: false,
+        filters: [
+          expect.objectContaining({
+            extensions: expect.arrayContaining(['mp4', 'mov', 'mkv', 'mpeg', '3gp', 'm2ts']),
+          }),
+        ],
+      }),
+    )
+    await state.selectExistingResultDirectory()
+    expect(open).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        directory: true,
+        multiple: false,
+        title: expect.stringContaining('仅选择文件夹'),
+      }),
+    )
   })
   it('rechecking detects newly installed drawtext instead of keeping stale status', async () => {
     tauriCallSafe

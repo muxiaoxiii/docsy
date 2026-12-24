@@ -800,7 +800,11 @@ export function useImagePaddlerState(options = {}) {
   }
 
   async function addFolders() {
-    const selected = await open({ directory: true, multiple: true })
+    const selected = await open({
+      title: '选择包含图片的文件夹（仅选择文件夹）',
+      directory: true,
+      multiple: true,
+    })
     if (selected) {
       const newFolders = Array.isArray(selected) ? selected : [selected]
       folders.value = [...new Set([...folders.value, ...newFolders])]
@@ -991,7 +995,7 @@ export function useImagePaddlerState(options = {}) {
     const selected = await open({
       directory: true,
       multiple: false,
-      title: '选择输出文件夹',
+      title: '选择输出文件夹（仅选择文件夹）',
       defaultPath: settings.output_dir || undefined,
     })
     if (typeof selected === 'string') settings.output_dir = selected

@@ -1621,13 +1621,27 @@ export function useTemplateState() {
     return structureTargetRow(structureRow) === fieldRow
   }
 
+  function templatePackageDialogOptions() {
+    const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
+    // macOS NSOpenPanel deprecated setAllowedFileTypes can gray out unregistered custom extensions (.docsytpl).
+    return isMacPlatform
+      ? { title: '选择 Docsy 模板文件（.docsytpl）', multiple: false }
+      : {
+          title: '选择 Docsy 模板文件（.docsytpl）',
+          multiple: false,
+          filters: [{ name: 'Docsy 模板', extensions: ['docsytpl'] }],
+        }
+  }
+
   async function selectTemplatePackage() {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: 'Docsy 模板', extensions: ['docsytpl'] }],
-    })
+    const selected = await open(templatePackageDialogOptions())
     if (!selected) return
-    await openTemplatePackage(selected)
+    const path = Array.isArray(selected) ? selected[0] : selected
+    if (!String(path || '').toLowerCase().endsWith('.docsytpl')) {
+      ElMessage.warning('请选择 .docsytpl 格式的 Docsy 模板文件')
+      return
+    }
+    await openTemplatePackage(path)
   }
 
   async function loadTemplateLibrary() {
@@ -2330,13 +2344,15 @@ export function useTemplateState() {
   // ── Template Import/Export ────────────────────────────────────────────────────
 
   async function importTemplateToLibrary() {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: 'Docsy 模板', extensions: ['docsytpl'] }],
-    })
+    const selected = await open(templatePackageDialogOptions())
     if (!selected) return
+    const path = Array.isArray(selected) ? selected[0] : selected
+    if (!String(path || '').toLowerCase().endsWith('.docsytpl')) {
+      ElMessage.warning('请选择 .docsytpl 格式的 Docsy 模板文件')
+      return
+    }
     // Check for existing templates with the same name
-    const sourceName = fileName(selected)
+    const sourceName = fileName(path)
     const existing = templateLibrary.value.find((item) => fileName(item.path) === sourceName)
     if (existing) {
       try {
@@ -2350,7 +2366,7 @@ export function useTemplateState() {
       }
     }
     const result = await tauriCallSafe('import_template_to_library', {
-      sourcePath: selected,
+      sourcePath: path,
       overwrite: Boolean(existing),
     })
     if (!result.ok) {
@@ -2372,7 +2388,11 @@ export function useTemplateState() {
 
   async function executeExportTemplates() {
     if (!exportSelectedPaths.value.length) return
-    const dir = await open({ directory: true, multiple: false })
+    const dir = await open({
+      title: '选择模板导出文件夹（仅选择文件夹）',
+      directory: true,
+      multiple: false,
+    })
     if (!dir) return
     const result = await tauriCallSafe('export_templates', {
       templatePaths: exportSelectedPaths.value,

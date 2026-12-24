@@ -304,7 +304,10 @@ async function selectFile() {
   if (p) await loadFile(Array.isArray(p) ? p[0] : p)
 }
 async function selectDirectory() {
-  const p = await open({ directory: true })
+  const p = await open({
+    title: '选择裁剪输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (p) outputDir.value = Array.isArray(p) ? p[0] : p
 }
 function start(e, handle) {

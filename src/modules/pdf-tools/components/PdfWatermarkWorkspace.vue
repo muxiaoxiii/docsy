@@ -522,7 +522,11 @@ async function selectFile() {
 }
 
 async function selectDirectory() {
-  const picked = await open({ directory: true, multiple: false })
+  const picked = await open({
+    title: '选择去水印输出文件夹（仅选择文件夹）',
+    directory: true,
+    multiple: false,
+  })
   if (typeof picked === 'string' && picked) {
     outputDir.value = picked
   }

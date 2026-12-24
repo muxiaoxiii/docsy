@@ -3,6 +3,12 @@
     <template #header-actions>
       <el-button v-if="extracting" type="danger" plain @click="cancelExtraction">取消抽帧</el-button>
       <el-button
+        v-if="videoPath || resultImages.length"
+        :disabled="extracting || analyzingSelection"
+        @click="selectFile"
+        >{{ videoPath ? '更换视频' : '选择视频' }}</el-button
+      >
+      <el-button
         type="primary"
         :loading="extracting"
         :disabled="
@@ -334,7 +340,7 @@
             打开文件夹
           </el-button>
           <el-button
-            v-if="resultImages.length"
+            v-if="resultImages.length || settingsCollapsed"
             size="small"
             text
             :aria-expanded="!settingsCollapsed"
@@ -390,7 +396,9 @@
         <WorkspaceEmptyState
           v-else
           class="result-empty-state"
+          :class="{ 'is-dragging-over': dragging }"
           scene="video-extract"
+          :dragging="dragging"
           :icon-url="videoFramesIconUrl"
           :title="extracting ? '正在抽帧' : videoPath ? '已选择视频' : '等待选择视频'"
           :description="frameHint"
@@ -400,11 +408,18 @@
               type="primary"
               plain
               size="default"
-              v-if="!videoPath"
               :disabled="extracting || analyzingSelection"
               @click="selectFile"
             >
-              选择视频文件
+              {{ videoPath ? '更换视频' : '选择视频文件' }}
+            </el-button>
+            <el-button
+              v-if="settingsCollapsed"
+              size="default"
+              :disabled="extracting || analyzingSelection"
+              @click="settingsCollapsed = false"
+            >
+              显示抽帧设置
             </el-button>
           </template>
         </WorkspaceEmptyState>
@@ -533,7 +548,25 @@ let mediaSaveInFlight = null
 let mediaSaveQueued = false
 let ffmpegInstallTimer = null
 let unlistenAnalysisProgress = null
-const VIDEO_EXTENSIONS = new Set(['mp4', 'avi', 'mkv', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm4v'])
+const VIDEO_EXTENSION_LIST = [
+  'mp4',
+  'mov',
+  'm4v',
+  'mkv',
+  'avi',
+  'wmv',
+  'flv',
+  'webm',
+  'ts',
+  'mts',
+  'm2ts',
+  'mpeg',
+  'mpg',
+  '3gp',
+  'ogv',
+  'rmvb',
+]
+const VIDEO_EXTENSIONS = new Set(VIDEO_EXTENSION_LIST)
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp'])
 
 function shortFfmpegVersion(value) {
@@ -598,8 +631,9 @@ async function selectFile() {
   if (extracting.value || analyzingSelection.value) return
   try {
     const file = await open({
+      title: '选择视频文件',
       multiple: false,
-      filters: [{ name: '视频文件', extensions: ['mp4', 'avi', 'mkv', 'mov', 'wmv', 'flv', 'webm', 'ts', 'm4v'] }],
+      filters: [{ name: '视频文件', extensions: VIDEO_EXTENSION_LIST }],
     })
     const path = normalizeSelectedPath(file)
     if (path) await loadVideo(path)
@@ -609,7 +643,10 @@ async function selectFile() {
 }
 
 async function selectOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择抽帧图片输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) {
     settings.outputDir = normalizeSelectedPath(selected)
   }
@@ -637,7 +674,9 @@ async function handleDroppedPaths(paths) {
     const res = await tauriCallQuiet('list_output_frames', { dir: candidate })
     if (res?.ok && Array.isArray(res.data)) {
       if (!res.data.length) {
-        ElMessage.warning('该文件夹中没有找到可用的图片（支持 JPG / PNG / WebP / BMP）')
+        ElMessage.warning(
+          '该文件夹中没有找到可用的图片（支持 JPG / PNG / WebP / BMP）。如需处理视频，请直接拖入视频文件或点击「选择视频」。',
+        )
         return
       }
       extractResult.value = null
@@ -679,6 +718,7 @@ async function loadVideo(path) {
 
 function clearFrameResults() {
   if (extracting.value || analyzingSelection.value) return
+  settingsCollapsed.value = false
   mediaSourceRevision += 1
   analysisRequestSequence += 1
   if (mediaSaveTimer) window.clearTimeout(mediaSaveTimer)
@@ -792,7 +832,11 @@ async function loadResultImages(dir) {
 
 async function selectExistingResultDirectory() {
   if (extracting.value || analyzingSelection.value) return
-  const selected = await open({ directory: true, multiple: false })
+  const selected = await open({
+    title: '选择已抽帧的图片文件夹（仅选择文件夹）',
+    directory: true,
+    multiple: false,
+  })
   if (selected && !extracting.value && !analyzingSelection.value) {
     extractResult.value = null
     await loadResultImages(normalizeSelectedPath(selected))
@@ -1494,6 +1538,14 @@ useWindowFileDrop({
   min-height: 0;
   flex: 1;
   margin: 18px;
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+
+.result-empty-state.is-dragging-over {
+  border-color: var(--docsy-primary);
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--docsy-primary) 28%, transparent);
 }
 
 .results-header {

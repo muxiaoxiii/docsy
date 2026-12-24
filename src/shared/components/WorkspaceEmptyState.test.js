@@ -1,4 +1,4 @@
-import { createSSRApp, h } from 'vue'
+import { Comment, createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -85,5 +85,33 @@ describe('WorkspaceEmptyState 场景路由匹配与场景组件渲染', () => {
         expect(html).not.toContain('scene--generic')
       }
     }
+  })
+
+  it('当 #actions 插槽因 v-if 为假而渲染为空注释节点时，不回退渲染未绑定的默认按钮', async () => {
+    const htmlWithCommentOnlySlot = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(
+            WorkspaceEmptyState,
+            { scene: 'video-extract', title: '已选择视频', description: '等待抽帧' },
+            { actions: () => [h(Comment, 'v-if')] },
+          ),
+      }),
+    )
+    expect(htmlWithCommentOnlySlot).not.toContain('stage-cta-btn')
+    expect(htmlWithCommentOnlySlot).not.toContain('meta-actions')
+
+    const htmlWithRealAction = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(
+            WorkspaceEmptyState,
+            { scene: 'video-extract', title: '已选择视频', description: '等待抽帧' },
+            { actions: () => [h('button', { class: 'real-action-btn' }, '更换视频')] },
+          ),
+      }),
+    )
+    expect(htmlWithRealAction).toContain('real-action-btn')
+    expect(htmlWithRealAction).toContain('更换视频')
   })
 })

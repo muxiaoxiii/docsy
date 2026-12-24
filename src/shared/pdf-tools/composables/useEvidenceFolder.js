@@ -20,7 +20,11 @@ export function useEvidenceFolder({ reviewImages } = {}) {
 
   async function selectEvidenceOutputDir() {
     if (scanning.value || building.value) return
-    const selected = await open({ directory: true, multiple: false })
+    const selected = await open({
+      title: '选择证据输出文件夹（仅选择文件夹）',
+      directory: true,
+      multiple: false,
+    })
     const dir = Array.isArray(selected) ? selected[0] : selected
     if (dir && !scanning.value && !building.value) customOutputDir.value = dir
   }
@@ -68,7 +72,10 @@ export function useEvidenceFolder({ reviewImages } = {}) {
 
   async function selectEvidenceFolder() {
     if (scanning.value || building.value) return
-    const selected = await open({ directory: true })
+    const selected = await open({
+      title: '选择待整理证据文件夹（仅选择文件夹）',
+      directory: true,
+    })
     if (!selected || scanning.value || building.value) return
     evidenceFolder.value = selected
     evidenceGroups.value = []

@@ -15,9 +15,10 @@
       :dragging="dragging"
       :title="resolvedTitle"
       :description="description"
-      :show-action="Boolean($slots.actions)"
+      :show-action="hasRenderableSlot($slots.actions)"
+      @action="emit('action')"
     >
-      <template v-if="$slots.actions" #actions>
+      <template v-if="hasRenderableSlot($slots.actions)" #actions>
         <slot name="actions" />
       </template>
     </ModuleSceneStage>
@@ -38,7 +39,7 @@
       <strong>{{ resolvedTitle }}</strong>
       <p v-if="description">{{ description }}</p>
       <span v-if="state === 'loading'" class="empty-state-progress" aria-hidden="true"></span>
-      <div v-if="$slots.actions" class="empty-state-actions">
+      <div v-if="hasRenderableSlot($slots.actions)" class="empty-state-actions">
         <slot name="actions" />
       </div>
     </template>
@@ -46,11 +47,33 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { Comment, Fragment, Text, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import defaultIconUrl from '../../assets/icons/documents.svg?url'
 import DocletSprite from './DocletSprite.vue'
 import ModuleSceneStage from './ModuleSceneStage.vue'
+
+const emit = defineEmits(['action'])
+
+function hasRenderableNodes(nodes) {
+  if (!Array.isArray(nodes)) return false
+  return nodes.some((node) => {
+    if (!node) return false
+    if (node.type === Comment) return false
+    if (node.type === Text) return String(node.children || '').trim().length > 0
+    if (node.type === Fragment) return hasRenderableNodes(node.children)
+    return true
+  })
+}
+
+function hasRenderableSlot(slotFn) {
+  if (typeof slotFn !== 'function') return false
+  try {
+    return hasRenderableNodes(slotFn())
+  } catch {
+    return false
+  }
+}
 
 const props = defineProps({
   mascot: { type: Boolean, default: true },

@@ -93,6 +93,7 @@ export function useBatchFill(
       }
 
       const outputDir = await open({
+        title: '选择批量生成输出文件夹（仅选择文件夹）',
         directory: true,
         multiple: false,
         defaultPath: parentDir(sourceTemplatePath),

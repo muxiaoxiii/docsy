@@ -612,7 +612,10 @@ export function useEvidencePdfMergedImport({
     )
       return
     if (!mergedImportPlan.value) return
-    const selected = await open({ directory: true })
+    const selected = await open({
+      title: '选择拆分结果输出文件夹（仅选择文件夹）',
+      directory: true,
+    })
     if (!selected) return
     mergedImportPlan.value.outputDir = selected
   }

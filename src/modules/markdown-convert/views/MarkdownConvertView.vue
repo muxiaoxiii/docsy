@@ -597,7 +597,11 @@ function clearPasteText() {
 
 async function selectPasteOutputDir() {
   if (pasteConverting.value) return
-  const selected = await open({ directory: true, multiple: false })
+  const selected = await open({
+    title: '选择转换结果输出文件夹（仅选择文件夹）',
+    directory: true,
+    multiple: false,
+  })
   const dir = Array.isArray(selected) ? selected[0] : selected
   if (dir && !pasteConverting.value) pasteOutputDir.value = dir
 }

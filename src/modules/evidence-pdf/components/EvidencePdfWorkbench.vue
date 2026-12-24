@@ -4177,7 +4177,10 @@ useWindowFileDrop({
 })
 
 async function selectOverlayOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择证据输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) overlayOutputDir.value = selected
 }
 
@@ -4197,7 +4200,10 @@ async function openEvidenceFile(row) {
 }
 
 async function selectSplitReplacementOutputDir() {
-  const selected = await open({ directory: true })
+  const selected = await open({
+    title: '选择拆分输出文件夹（仅选择文件夹）',
+    directory: true,
+  })
   if (selected) splitReplacementOutputDir.value = selected
 }
 
