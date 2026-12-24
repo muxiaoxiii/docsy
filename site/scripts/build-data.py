@@ -246,11 +246,11 @@ WINDOWS_PACKAGE = {
     "ffmpeg": {
         "version": "9.0（master 滚动版）",
         "file": "ffmpeg-master-latest-win64-gpl.zip",
-        "size": 170641785,
+        "size": 206367830,
         "sha256": "",
         "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
         "page": "https://github.com/BtbN/FFmpeg-Builds/releases",
-        "note": "BtbN 官方构建（GPL 版，含 drawtext 滤镜）；滚动更新无固定校验值，也可以让 Docsy 自动安装",
+        "note": "BtbN 官方构建（GPL 版，含 drawtext 滤镜）；滚动更新，建议直接在 Docsy 设置页一键高速安装",
     },
 }
 
@@ -281,11 +281,12 @@ def build_tools() -> dict:
                 "os": "Windows 10 / 11（64 位）",
                 "type": "zip",
                 "version": pkg["version"],
+                "file": pkg["file"],
                 "command": "",
                 "url": pkg["url"],
                 "size": pkg["size"],
                 "sha256": pkg["sha256"],
-                "mirror_url": GH_MIRROR_PREFIXES[0] + pkg["url"],
+                "mirror_url": "",
                 "note": pkg["note"],
             },
         ]

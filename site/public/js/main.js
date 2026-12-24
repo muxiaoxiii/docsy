@@ -418,9 +418,14 @@
     var buttons = document.querySelectorAll('.dl-private-btn');
     if (!buttons || !buttons.length) return;
     buttons.forEach(function (btn) {
-      btn.addEventListener('click', function () {
+      btn.addEventListener('click', function (event) {
         var key = btn.getAttribute('data-asset-key');
-        if (key) triggerPrivateDownload(key);
+        if (key && privateAssetMap[key]) {
+          if (event && typeof event.preventDefault === 'function') {
+            event.preventDefault();
+          }
+          triggerPrivateDownload(key);
+        }
       });
     });
   }
@@ -487,9 +492,9 @@
     setAttr('dl-ext-cli-link', 'href', (cliAsset && (cliAsset.github_url || cliAsset.url)) || releaseTagUrl);
     setAttr('dl-ext-web-link', 'href', (webAsset && (webAsset.github_url || webAsset.url)) || releaseTagUrl);
 
-    /* Hero CTA 也指向最新版 */
-    if (mac) setAttr('cta-macos', 'href', macDownload || '#');
-    if (win) setAttr('cta-windows', 'href', winDownload || '#');
+    /* Hero CTA 也默认指向私有高速下载直链 */
+    if (mac) setAttr('cta-macos', 'href', resolvePrivateAssetUrl(mac.name));
+    if (win) setAttr('cta-windows', 'href', resolvePrivateAssetUrl(win.name));
     if (x86) setAttr('dl-win-x86', 'href', x86.github_url || x86.url);
     if (intel) setAttr('dl-mac-intel', 'href', intel.github_url || intel.url);
 

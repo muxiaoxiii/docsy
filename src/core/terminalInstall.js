@@ -1,5 +1,6 @@
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { openExternalUrl, tauriCallSafe, userFacingError } from './tauriBridge.js'
+import { DOCSY_TOOLS_URL } from './siteConfig.js'
 
 export const isMac = /mac/i.test(navigator.platform || navigator.userAgent)
 
@@ -7,9 +8,9 @@ export const TOOL_DOWNLOAD_SPECS = {
   ffmpeg: {
     label: 'FFmpeg',
     windows: {
-      url: 'https://github.com/BtbN/FFmpeg-Builds/releases',
+      url: DOCSY_TOOLS_URL,
       guide:
-        '推荐下载 <code>ffmpeg-master-latest-win64-gpl.zip</code>（GPL 版包含 drawtext 时间戳水印支持）。下载后在 Docsy 点击「本地安装」选择该 zip 即可自动配置。',
+        '优先通过 Docsy 官网「外部工具」页高速下载 <code>ffmpeg-master-latest-win64-gpl.zip</code>（GPL 版包含 drawtext 时间戳水印支持），同时提供 GitHub 官方源备用。下载后在 Docsy 点击「本地安装」选择该 zip 即可自动配置。',
     },
     macos: {
       url: 'https://evermeet.cx/ffmpeg/',
@@ -20,9 +21,9 @@ export const TOOL_DOWNLOAD_SPECS = {
   poppler: {
     label: 'Poppler',
     windows: {
-      url: 'https://github.com/oschwartz10612/poppler-windows/releases',
+      url: DOCSY_TOOLS_URL,
       guide:
-        '在 Releases 列表中选择最新的 <code>Release-*.zip</code> 下载，下载后在 Docsy 点击「本地安装」选择该 zip 即可。',
+        '优先通过 Docsy 官网「外部工具」页高速下载 <code>Release-*.zip</code>，同时提供 GitHub 官方源与 SHA256 校验值。下载后在 Docsy 点击「本地安装」选择该 zip 即可。',
     },
     macos: {
       url: 'https://poppler.freedesktop.org/',
@@ -33,14 +34,14 @@ export const TOOL_DOWNLOAD_SPECS = {
   qpdf: {
     label: 'qpdf',
     windows: {
-      url: 'https://github.com/qpdf/qpdf/releases',
+      url: DOCSY_TOOLS_URL,
       guide:
-        '在 Releases 列表中下载 <code>qpdf-*-msvc64.zip</code>（64 位版本），下载后在 Docsy 点击「本地安装」选择该 zip。',
+        '优先通过 Docsy 官网「外部工具」页高速下载 <code>qpdf-*-msvc64.zip</code>（64 位版本），同时提供 GitHub 官方源与 SHA256 校验值。下载后在 Docsy 点击「本地安装」选择该 zip。',
     },
     macos: {
-      url: 'https://github.com/qpdf/qpdf/releases',
+      url: DOCSY_TOOLS_URL,
       guide:
-        'Qpdf 官方 Releases 页面。macOS 平台官方首选通过 Homebrew 自动化管理，<b>建议直接点击「终端安装 (Homebrew)」</b>一键完成。',
+        'Docsy 官网外部工具说明页。macOS 平台首选通过 Homebrew 自动化管理，<b>建议直接点击「终端安装 (Homebrew)」</b>一键完成。',
     },
   },
 }

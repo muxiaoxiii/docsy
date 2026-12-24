@@ -968,19 +968,50 @@ pub(crate) fn parse_sha256_from_text(content: &str, filename: &str) -> Option<St
     None
 }
 
-fn fetch_remote_sha256(primary_url: &str, _mirrors: &[String]) -> Option<String> {
-    let filename = primary_url.rsplit('/').next()?.to_string();
-    if filename.is_empty() {
-        return None;
+fn is_trusted_direct_github_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
     }
+    matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("github.com") | Some("objects.githubusercontent.com")
+    )
+}
 
-    // Security: only fetch checksum manifests from the trusted primary URL
-    // (never from untrusted community proxy mirrors that also serve the binary).
-    for checksum_url in derive_checksum_urls(primary_url) {
-        if let Ok(bytes) = download_package(&checksum_url, 128 * 1024) {
-            if let Ok(text) = String::from_utf8(bytes) {
-                if let Some(hash) = parse_sha256_from_text(&text, &filename) {
-                    return Some(hash);
+fn trusted_checksum_source_urls(primary_url: &str, mirrors: &[String]) -> Vec<String> {
+    let mut sources = Vec::new();
+    let trimmed = primary_url.trim();
+    if !trimmed.is_empty() {
+        sources.push(trimmed.to_string());
+    }
+    for mirror in mirrors {
+        let candidate = mirror.trim();
+        if !candidate.is_empty()
+            && is_trusted_direct_github_url(candidate)
+            && !sources.iter().any(|existing| existing == candidate)
+        {
+            sources.push(candidate.to_string());
+        }
+    }
+    sources
+}
+
+fn fetch_remote_sha256(primary_url: &str, mirrors: &[String]) -> Option<String> {
+    let filename = filename_from_asset_url(primary_url)?;
+
+    // Security: fetch checksum manifests from the trusted primary URL (e.g. embedded private
+    // supports mirror) first, then fall back only to direct official GitHub URLs in mirrors
+    // (never untrusted community proxy mirrors that also serve the binary).
+    for source_url in trusted_checksum_source_urls(primary_url, mirrors) {
+        for checksum_url in derive_checksum_urls(&source_url) {
+            if let Ok(bytes) = download_package(&checksum_url, 128 * 1024) {
+                if let Ok(text) = String::from_utf8(bytes) {
+                    if let Some(hash) = parse_sha256_from_text(&text, &filename) {
+                        return Some(hash);
+                    }
                 }
             }
         }
@@ -1686,6 +1717,22 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
             "https://releases.example.com/docsy/supports/qpdf-12.4.2-msvc64.zip"
         );
         assert!(candidates.iter().any(|u| u.contains("github.com/qpdf/qpdf")));
+
+        let checksum_sources = trusted_checksum_source_urls(
+            "https://releases.example.com/docsy/supports/ffmpeg-master-latest-win64-gpl.zip",
+            &[
+                "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".into(),
+                "https://gh-proxy.com/https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".into(),
+                "https://ghfast.top/https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".into(),
+            ],
+        );
+        assert_eq!(
+            checksum_sources,
+            vec![
+                "https://releases.example.com/docsy/supports/ffmpeg-master-latest-win64-gpl.zip".to_string(),
+                "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip".to_string(),
+            ]
+        );
 
         // Verify tar.gz path-traversal rejection and safe extraction
         let dir = std::env::temp_dir().join(format!("docsy_targz_test_{}", unique_suffix()));

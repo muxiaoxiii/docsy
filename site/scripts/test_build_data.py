@@ -59,6 +59,18 @@ class ReleaseDataTests(unittest.TestCase):
         self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_windows-x86.zip"), "cli-windows-x86")
         self.assertEqual(build_data.platform_of("docsy-web-capture_1.3.0.zip"), "web-capture")
 
+    def test_tools_include_archive_filename_and_github_fallback(self):
+        tools = build_data.build_tools()
+        for name, expected_file in [
+            ("qpdf", "qpdf-12.4.2-msvc64.zip"),
+            ("poppler", "Release-26.09.0-0.zip"),
+            ("ffmpeg", "ffmpeg-master-latest-win64-gpl.zip"),
+        ]:
+            win = [e for e in tools[name]["entries"] if e["platform"] == "windows"][0]
+            self.assertEqual(win["file"], expected_file)
+            self.assertIn("github.com/", win["url"])
+            self.assertEqual(win["mirror_url"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

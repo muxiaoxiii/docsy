@@ -4,9 +4,12 @@ import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('../public/js/main.js', import.meta.url), 'utf8')
+const toolsSource = readFileSync(new URL('../public/js/tools.js', import.meta.url), 'utf8')
 async function loadPage(failedFeed, freshRelease) {
   const nodes = new Map()
   for (const id of [
+    'cta-macos',
+    'cta-windows',
     'dl-version-static',
     'dl-mac-name',
     'dl-win-name',
@@ -79,4 +82,24 @@ test('private download buttons display only name and version without exposing UR
   }
   assert.ok(nodes.get('dl-ext-cli-link').attrs.href.includes('docsy-cli_1.3.0_macos-aarch64.tar.gz'))
   assert.ok(nodes.get('dl-ext-web-link').attrs.href.includes('docsy-web-capture_1.3.0.zip'))
+  assert.equal(nodes.get('cta-macos').attrs.href, 'https://dl.muxiaoxi.top/docsy/Docsy_1.3.0_aarch64.dmg')
+  assert.equal(nodes.get('cta-windows').attrs.href, 'https://dl.muxiaoxi.top/docsy/Docsy_1.3.0_x64-setup.exe')
+})
+
+test('external tools page defaults Windows downloads to private supports mirror with GitHub fallback', async () => {
+  const listEl = { innerHTML: '', querySelectorAll: () => [] }
+  vm.runInNewContext(toolsSource, {
+    document: {
+      getElementById: (id) => (id === 'tool-list' ? listEl : null),
+      querySelectorAll: () => [],
+    },
+    window: { scrollY: 0, addEventListener: () => {} },
+    navigator: {},
+    fetch: async () => ({ ok: false, status: 500 }),
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.ok(listEl.innerHTML.includes('https://dl.muxiaoxi.top/docsy/supports/qpdf-12.4.2-msvc64.zip'))
+  assert.ok(listEl.innerHTML.includes('https://dl.muxiaoxi.top/docsy/supports/Release-26.09.0-0.zip'))
+  assert.ok(listEl.innerHTML.includes('https://dl.muxiaoxi.top/docsy/supports/ffmpeg-master-latest-win64-gpl.zip'))
+  assert.ok(listEl.innerHTML.includes('GitHub 官方源'))
 })

@@ -25,13 +25,13 @@
             os: 'Windows 10 / 11（64 位）',
             type: 'zip',
             version: '12.4.2',
+            file: 'qpdf-12.4.2-msvc64.zip',
             command: '',
             url: 'https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip',
             size: 28183147,
             sha256:
               'db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d',
-            mirror_url:
-              'https://gh-proxy.com/https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip',
+            mirror_url: '',
             note: '官方 msvc64 压缩包；也可以在 Docsy 设置页直接「下载安装到 Docsy」自动安装',
           },
         ],
@@ -57,13 +57,13 @@
             os: 'Windows 10 / 11（64 位）',
             type: 'zip',
             version: '26.09.0-0',
+            file: 'Release-26.09.0-0.zip',
             command: '',
             url: 'https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip',
             size: 43709956,
             sha256:
               '7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0',
-            mirror_url:
-              'https://gh-proxy.com/https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip',
+            mirror_url: '',
             note: 'Poppler 社区 Windows 打包（官方推荐）；也可以让 Docsy 自动安装',
           },
         ],
@@ -89,13 +89,13 @@
             os: 'Windows 10 / 11（64 位）',
             type: 'zip',
             version: '9.0（master 滚动版）',
+            file: 'ffmpeg-master-latest-win64-gpl.zip',
             command: '',
             url: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
-            size: 170641785,
+            size: 206367830,
             sha256: '',
-            mirror_url:
-              'https://gh-proxy.com/https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
-            note: 'BtbN 官方构建（GPL 版，含 drawtext 滤镜）；滚动更新无固定校验值，也可以让 Docsy 自动安装',
+            mirror_url: '',
+            note: 'BtbN 官方构建（GPL 版，含 drawtext 滤镜）；滚动更新，建议直接在 Docsy 设置页一键高速安装',
           },
         ],
       },
@@ -131,6 +131,16 @@
       '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" /><path d="M11 13l9 -9" /><path d="M15 4h5v5" /></svg>',
   };
 
+  function resolvePrivateSupportUrl(entry) {
+    var fileName = entry && entry.file;
+    if (!fileName && entry && entry.url) {
+      var clean = String(entry.url).split(/[?#]/)[0];
+      fileName = clean.split('/').pop() || '';
+    }
+    if (!fileName) return '';
+    return ['https:', '', 'dl.muxiaoxi.top', 'docsy', 'supports', fileName].join('/');
+  }
+
   function entryRow(entry) {
     var osIcon = entry.platform === 'macos' ? ICONS.apple : ICONS.windows;
     var download = '';
@@ -150,12 +160,17 @@
           '<code>' + escapeHtml(entry.sha256) + '</code>' +
           '<button class="copy-btn" type="button" data-copy-text="' + escapeHtml(entry.sha256) + '" aria-label="复制 SHA256 校验值">' + ICONS.copy + '</button></div>';
       }
+      var privateUrl = resolvePrivateSupportUrl(entry);
+      var primaryUrl = privateUrl || entry.url;
+      var primaryLabel = privateUrl ? '高速下载 ' : '官方下载 ';
       download =
-        '<div class="tools-dl"><a class="btn btn-primary btn-sm" href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener">' +
-        ICONS.download + ' 官方下载 ' + escapeHtml(formatSize(entry.size)) + '</a>' +
-        (entry.mirror_url
-          ? '<a class="dl-alt" href="' + escapeHtml(entry.mirror_url) + '" target="_blank" rel="noopener">国内加速镜像</a>'
-          : '') +
+        '<div class="tools-dl"><a class="btn btn-primary btn-sm" href="' + escapeHtml(primaryUrl) + '" target="_blank" rel="noopener">' +
+        ICONS.download + ' ' + primaryLabel + escapeHtml(formatSize(entry.size)) + '</a>' +
+        (privateUrl && entry.url
+          ? '<a class="dl-alt" href="' + escapeHtml(entry.url) + '" target="_blank" rel="noopener">GitHub 官方源</a>'
+          : (entry.mirror_url
+            ? '<a class="dl-alt" href="' + escapeHtml(entry.mirror_url) + '" target="_blank" rel="noopener">国内加速镜像</a>'
+            : '')) +
         '</div>' + hashRow;
     }
     return (
