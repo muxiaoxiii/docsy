@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Docsy 网页长图 / PDF 采集器",
   "short_name": "Docsy Capture",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "免 VIP 纯本地高精度网页矢量 PDF 与双 PPI 采集插件：正文原图无损保留、外围低画质降采、可视化区域标注，并直传 Docsy 长图切片与合并。",
   "icons": {
     "16": "icons/icon-16.png",
