@@ -40,7 +40,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     }
 
     let mut doc = Document::default();
-    let mut table = Table::from_rows(rows, 0, TableKind::Data);
+    let mut table = Table::try_from_rows(rows, 0, TableKind::Data)?;
     table.header_rows = resolve_header_rows(&table, 0);
     if !table.grid.is_empty() {
         doc.blocks.push(Block::Table(table));
@@ -63,8 +63,19 @@ fn decode(bytes: &[u8]) -> Cow<'_, str> {
             match std::str::from_utf8(bytes) {
                 Ok(s) => Cow::Borrowed(s),
                 Err(_) => {
-                    let (s, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
-                    Cow::Owned(s.into_owned())
+                    let (gb, _, had_errors) = encoding_rs::GB18030.decode(bytes);
+                    if !had_errors
+                        && gb.chars().any(|c| {
+                            ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                                || ('\u{3000}'..='\u{303F}').contains(&c)
+                                || ('\u{FF00}'..='\u{FFEF}').contains(&c)
+                        })
+                    {
+                        Cow::Owned(gb.into_owned())
+                    } else {
+                        let (s, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+                        Cow::Owned(s.into_owned())
+                    }
                 }
             }
         }
@@ -149,5 +160,12 @@ mod tests {
         }
         let doc = parse(&bytes).unwrap();
         assert!(!doc.blocks.is_empty());
+    }
+
+    #[test]
+    fn gb18030_csv_without_bom_decodes_cjk() {
+        let (encoded, _, _) = encoding_rs::GB18030.encode("姓名,年龄\n张三,30\n");
+        let md = crate::to_markdown_bytes(&encoded, crate::Format::Csv).unwrap();
+        assert!(md.contains("姓名") && md.contains("张三"), "{md}");
     }
 }

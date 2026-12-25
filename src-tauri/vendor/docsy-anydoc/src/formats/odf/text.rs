@@ -14,7 +14,7 @@ use crate::shared::blockstyle::StyledRun;
 use crate::shared::delta::{StyleDelta, rebase_emphasis};
 use crate::shared::math::mathml_to_tex;
 use crate::shared::text::{clean_text, collapse_ws};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 pub struct Ctx<'a, 'b> {
@@ -29,6 +29,11 @@ pub struct Ctx<'a, 'b> {
     list_ids: RefCell<HashMap<String, u64>>,
     /// Heading numbering state for `text:outline-style` (values, started).
     heading_counters: RefCell<([u64; LIST_LEVELS], [bool; LIST_LEVELS])>,
+    /// Document-wide table repeat slot budget so multiple tables cannot
+    /// multiply `MAX_EXPANSION`.
+    pub table_expansion: Cell<u64>,
+    /// Document-wide duplicated table text-byte budget.
+    pub table_expansion_bytes: Cell<u64>,
 }
 
 impl<'a, 'b> Ctx<'a, 'b> {
@@ -45,6 +50,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             list_counters: Default::default(),
             list_ids: Default::default(),
             heading_counters: Default::default(),
+            table_expansion: Cell::new(0),
+            table_expansion_bytes: Cell::new(0),
         }
     }
 }

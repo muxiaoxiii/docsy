@@ -45,7 +45,7 @@ pub enum CellSlot {
 }
 
 /// A table cell and the extent it spans.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Cell {
     /// The cell's content.
     pub blocks: Vec<Block>,
@@ -53,6 +53,12 @@ pub struct Cell {
     pub col_span: u32,
     /// Rows covered, at least 1.
     pub row_span: u32,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Cell { blocks: Vec::new(), col_span: 1, row_span: 1 }
+    }
 }
 
 impl Cell {
@@ -84,20 +90,30 @@ impl Cell {
 }
 
 impl Table {
-    /// Build a plain span-less table from rows of cells (spreadsheets, CSV).
-    pub fn from_rows(rows: Vec<Vec<Cell>>, header_rows: usize, kind: TableKind) -> Table {
+    /// Build a plain span-less table from rows of cells (spreadsheets, CSV),
+    /// rejecting tables whose rectangular extent exceeds `MAX_GRID_SLOTS`.
+    pub fn try_from_rows(
+        rows: Vec<Vec<Cell>>,
+        header_rows: usize,
+        kind: TableKind,
+    ) -> Result<Table, ConvertError> {
         let mut b = GridBuilder::new();
         for row in rows {
             b.next_row();
             for cell in row {
                 // Span-less placement never charges the expansion budget.
-                b.place(Cell { col_span: 1, row_span: 1, ..cell })
-                    .expect("span-less placement cannot exceed the expansion budget");
+                b.place(Cell { col_span: 1, row_span: 1, ..cell })?;
             }
         }
-        let mut table = b.finish(kind);
+        let mut table = b.try_finish(kind)?;
         table.header_rows = header_rows;
-        table
+        Ok(table)
+    }
+
+    /// Build a plain span-less table from rows of cells (spreadsheets, CSV).
+    pub fn from_rows(rows: Vec<Vec<Cell>>, header_rows: usize, kind: TableKind) -> Table {
+        Self::try_from_rows(rows, header_rows, kind)
+            .expect("table extent exceeds MAX_GRID_SLOTS")
     }
 
     /// True when the table is a single origin cell (any covered padding aside).
@@ -231,7 +247,9 @@ impl GridBuilder {
         }
     }
 
-    pub fn finish(mut self, kind: TableKind) -> Table {
+    /// Finalize the grid, enforcing both the span-gap expansion budget and the
+    /// rectangular grid-slot cap (`rows * max_width <= MAX_GRID_SLOTS`).
+    pub fn try_finish(mut self, kind: TableKind) -> Result<Table, ConvertError> {
         // Materialize every pending covered position in surviving rows,
         // including tails behind a gap (a short row under a span at a later
         // column): intervening slots fill with empty cells so each covered
@@ -245,8 +263,18 @@ impl GridBuilder {
         for (row, mut cols) in by_row {
             cols.sort_unstable();
             for col in cols {
-                while self.grid[row].len() < col {
-                    self.grid[row].push(CellSlot::Origin(Cell::default()));
+                let gap = col.saturating_sub(self.grid[row].len()) as u64;
+                if gap > 0 {
+                    self.expansion = self.expansion.saturating_add(gap);
+                    if self.expansion > limits::MAX_EXPANSION {
+                        return Err(ConvertError::ResourceLimit {
+                            limit: "max_expansion",
+                            detail: "table gap expansion exceeds the content budget".into(),
+                        });
+                    }
+                    while self.grid[row].len() < col {
+                        self.grid[row].push(CellSlot::Origin(Cell::default()));
+                    }
                 }
                 let (origin_row, origin_col) = self.pending.remove(&(row, col)).unwrap();
                 // Placement always consumes pending slots at the cursor, so a
@@ -264,9 +292,19 @@ impl GridBuilder {
         }) {
             self.grid.pop();
         }
+        let rows = self.grid.len();
+        let max_width = self.grid.iter().map(|r| r.len()).max().unwrap_or(0);
+        if (rows as u64).saturating_mul(max_width as u64) > limits::MAX_GRID_SLOTS {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_grid_slots",
+                detail: format!(
+                    "table extent {rows}x{max_width} exceeds {} grid positions",
+                    limits::MAX_GRID_SLOTS
+                ),
+            });
+        }
         // Clamp stored spans to the surviving grid so every claimed
         // position is backed by a covered marker (exactly-once invariant).
-        let rows = self.grid.len();
         for r in 0..rows {
             let width = self.grid[r].len();
             for c in 0..width {
@@ -276,7 +314,12 @@ impl GridBuilder {
                 }
             }
         }
-        Table { grid: self.grid, header_rows: 0, kind }
+        Ok(Table { grid: self.grid, header_rows: 0, kind })
+    }
+
+    #[cfg(test)]
+    pub fn finish(self, kind: TableKind) -> Table {
+        self.try_finish(kind).expect("table grid exceeds safety limits")
     }
 }
 
@@ -491,5 +534,23 @@ mod tests {
         b.place(Cell::default()).unwrap();
         let t = b.finish(TableKind::Data);
         assert_eq!(widths(&t), vec![1]);
+    }
+
+    #[test]
+    fn default_cell_respects_span_invariant_and_try_finish_caps_gaps() {
+        let c = Cell::default();
+        assert_eq!(c.col_span, 1);
+        assert_eq!(c.row_span, 1);
+        let mut b = GridBuilder::new();
+        b.expansion = limits::MAX_EXPANSION - 2;
+        b.next_row();
+        for _ in 0..5 {
+            b.place(text_cell("h")).unwrap();
+        }
+        b.place(spanning_text("tall", 1, 2)).unwrap(); // +1 expansion
+        b.next_row();
+        // Gap of 5 empty cells in row 1 exceeds remaining expansion budget of 1.
+        let err = b.try_finish(TableKind::Data).unwrap_err();
+        assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_expansion", .. }));
     }
 }

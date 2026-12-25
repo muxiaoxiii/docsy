@@ -411,7 +411,7 @@ fn render_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Option<String> {
     // 列表
     if let Some(num_pr) = &p.property.numbering_property {
         if let Some(num_id) = num_pr.id.as_ref().map(|id| id.id) {
-            let level = num_pr.level.as_ref().map(|l| l.val).unwrap_or(0);
+            let level = num_pr.level.as_ref().map(|l| l.val).unwrap_or(0).min(8);
             let format = ctx.list_format(num_id, level);
             let marker = if format == "decimal" {
                 format!("{}.", ctx.next_ordered_index(num_id, level))
@@ -469,7 +469,7 @@ fn cell_merge(cell: &docx_rs::TableCell) -> (usize, Option<String>) {
         .get("gridSpan")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(1)
-        .max(1) as usize;
+        .clamp(1, 256) as usize;
     let vmerge = v
         .get("verticalMerge")
         .and_then(|m| m.as_str())
@@ -477,14 +477,21 @@ fn cell_merge(cell: &docx_rs::TableCell) -> (usize, Option<String>) {
     (span, vmerge)
 }
 
+const MAX_TABLE_CELLS: usize = 200_000;
+
 fn render_table(table: &Table, ctx: &mut Ctx) -> String {
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for child in &table.rows {
+    let mut total_cells = 0usize;
+    'outer: for child in &table.rows {
         let TableChild::TableRow(row) = child;
         let mut cells = Vec::new();
         for c in &row.cells {
             let TableRowChild::TableCell(cell) = c;
             let (span, vmerge) = cell_merge(cell);
+            if total_cells.saturating_add(span) > MAX_TABLE_CELLS {
+                break 'outer;
+            }
+            total_cells += span;
             // 纵向合并续格（vMerge=continue）：GFM 表格没有跨行概念，续格留空
             let text = if vmerge.as_deref() == Some("continue") {
                 String::new()
@@ -502,10 +509,10 @@ fn render_table(table: &Table, ctx: &mut Ctx) -> String {
     if rows.is_empty() {
         return String::new();
     }
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0).clamp(1, 512);
     let mut lines = Vec::new();
     for (i, row) in rows.iter().enumerate() {
-        let mut cells: Vec<String> = row.clone();
+        let mut cells: Vec<String> = row.iter().take(cols).cloned().collect();
         cells.resize(cols, String::new());
         if i == 0 {
             // 首行是表头
@@ -519,14 +526,34 @@ fn render_table(table: &Table, ctx: &mut Ctx) -> String {
     lines.join("\n")
 }
 
-/// 代码块段落识别：md → docx 时代码行带 F5F5F5 底纹。
+/// 代码块段落识别：覆盖 md → docx 所有 6 套版式预设的代码块底纹色。
 fn is_code_paragraph(p: &Paragraph) -> bool {
     p.property.shading.as_ref().is_some_and(|s| {
         serde_json::to_value(s)
             .ok()
             .and_then(|v| v.get("fill")?.as_str().map(str::to_uppercase))
-            .is_some_and(|f| f == "F5F5F5")
+            .is_some_and(|f| {
+                matches!(
+                    f.as_str(),
+                    "F5F5F5" | "F4F4F4" | "F4F1EA" | "F0F4F8" | "F3F5F2"
+                )
+            })
     })
+}
+
+/// 为代码块选择不会与正文反引号冲突的围栏长度（至少 3 个反引号）。
+fn code_fence_for(body: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur = 0usize;
+    for ch in body.chars() {
+        if ch == '`' {
+            cur += 1;
+            max_run = max_run.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat(max_run.saturating_add(1).max(3))
 }
 
 /// 提取段落纯文本（不带任何格式标记），用于代码块。
@@ -576,7 +603,9 @@ fn render_document(docx: &Docx, exported: ExportedImages) -> String {
                     }
                 }
                 ctx.last_list_num = None;
-                blocks.push(format!("```\n{}\n```", lines.join("\n")));
+                let body = lines.join("\n");
+                let fence = code_fence_for(&body);
+                blocks.push(format!("{fence}\n{body}\n{fence}"));
             }
             DocumentChild::Paragraph(p) => {
                 if let Some(block) = render_paragraph(p, &mut ctx) {
@@ -650,10 +679,23 @@ fn collect_rids_from_children(children: &[ParagraphChild], out: &mut Vec<String>
 fn collect_rids_from_run(run: &Run, out: &mut Vec<String>) {
     for child in &run.children {
         if let RunChild::Drawing(d) = child {
-            if let Some(DrawingData::Pic(pic)) = &d.data {
-                if !pic.id.is_empty() && !out.contains(&pic.id) {
-                    out.push(pic.id.clone());
+            match &d.data {
+                Some(DrawingData::Pic(pic)) => {
+                    if !pic.id.is_empty() && !out.contains(&pic.id) {
+                        out.push(pic.id.clone());
+                    }
                 }
+                Some(DrawingData::TextBox(text_box)) => {
+                    for tb_child in &text_box.children {
+                        match tb_child {
+                            TextBoxContentChild::Paragraph(p) => {
+                                collect_rids_from_children(&p.children, out);
+                            }
+                            TextBoxContentChild::Table(t) => collect_rids_from_table(t, out),
+                        }
+                    }
+                }
+                None => {}
             }
         }
     }
@@ -701,50 +743,131 @@ fn parse_image_rels(xml: &str) -> HashMap<String, String> {
     map
 }
 
-/// rels target → zip 内路径：`media/x.png` → `word/media/x.png`；`/word/...` 原样。
+/// rels target → zip 内规范路径：处理 `\`、`.`、`..`、相对 `word/` 和绝对 `/...`。
 fn media_zip_path(target: &str) -> String {
-    let t = target.trim_start_matches('/');
-    if t.starts_with("word/") {
-        t.to_string()
+    let normalized = target.replace('\\', "/");
+    let mut parts: Vec<&str> = if normalized.starts_with('/') {
+        Vec::new()
     } else {
-        format!("word/{t}")
+        vec!["word"]
+    };
+    for seg in normalized.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
     }
+    parts.join("/")
 }
 
-/// 转换失败时清理由我们创建且仍为空的 assets 目录。
-fn cleanup_empty_assets_dir(dir: &Path, created_by_us: bool) {
-    if created_by_us && dir.read_dir().is_ok_and(|mut d| d.next().is_none()) {
-        let _ = std::fs::remove_dir(dir);
+fn encode_md_rel_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            '%' => out.push_str("%25"),
+            _ => out.push(ch),
+        }
     }
+    out
 }
 
-/// 把文档内嵌图片导出到 `<输出目录>/<stem>_assets/`，返回 rid → 引用信息。
-///
-/// 图片字节直接从 zip 包读取（docx-rs reader 在无 image feature 时只保留
-/// PNG 签名图片，不可靠）；rid 顺序按文档中首次出现排序，同一 rid 复用
-/// 只导出一份。没有任何可导出图片时不创建 assets 目录。
-fn export_images(bytes: &[u8], docx: &Docx, output: &Path) -> Result<ExportedImages> {
+const MAX_DOCX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_DOCX_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+const MAX_DOCX_ENTRIES: usize = 100_000;
+const MAX_RELS_XML_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EXPORTED_IMAGES_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+
+/// ZIP 炸弹与畸形归档前置校验：在交给无防护的 `docx_rs::read_docx` 之前执行。
+fn preflight_docx_zip(bytes: &[u8]) -> Result<()> {
+    if bytes.len() as u64 > MAX_DOCX_BYTES {
+        anyhow::bail!("DOCX 文件过大（超过 128 MB 上限）");
+    }
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("无法打开 DOCX 归档")?;
+    if archive.len() > MAX_DOCX_ENTRIES {
+        anyhow::bail!("DOCX 归档条目数量超出安全上限");
+    }
+    let mut total_declared = 0u64;
+    let mut total_verified_xml = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).context("DOCX 归档条目已损坏")?;
+        let declared = entry.size();
+        if declared > MAX_DOCX_BYTES {
+            anyhow::bail!("DOCX 内部条目超过 128 MB 上限");
+        }
+        total_declared = total_declared.saturating_add(declared);
+        if total_declared > MAX_DOCX_TOTAL_UNCOMPRESSED {
+            anyhow::bail!("DOCX 解压后总大小超过 512 MB 安全上限");
+        }
+        let name = entry.name().unwrap_or_default().to_ascii_lowercase();
+        if name.ends_with(".xml") || name.ends_with(".rels") {
+            let mut probe = Vec::new();
+            let mut bounded = (&mut entry).take(MAX_DOCX_BYTES + 1);
+            bounded
+                .read_to_end(&mut probe)
+                .context("DOCX 内部 XML 解压失败")?;
+            if probe.len() as u64 > MAX_DOCX_BYTES {
+                anyhow::bail!("DOCX 内部 XML 实际解压大小超过 128 MB 上限");
+            }
+            total_verified_xml = total_verified_xml.saturating_add(probe.len() as u64);
+            if total_verified_xml > MAX_DOCX_TOTAL_UNCOMPRESSED {
+                anyhow::bail!("DOCX XML 总解压大小超过 512 MB 安全上限");
+            }
+        }
+    }
+    Ok(())
+}
+
+struct PlannedImage {
+    name: String,
+    ext: String,
+    data: Vec<u8>,
+}
+
+/// 规划文档内嵌图片导出（纯内存收集，尚未写入磁盘，以便正文为空或后续失败时零残留）。
+fn plan_images(bytes: &[u8], docx: &Docx, output: &Path) -> Result<(ExportedImages, Vec<PlannedImage>)> {
     let rids = collect_image_rids(docx);
     if rids.is_empty() {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), Vec::new()));
     }
 
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("读取 docx 包失败")?;
     let rels_xml = match archive.by_name("word/_rels/document.xml.rels") {
-        Ok(mut f) => {
-            let mut s = String::new();
-            f.read_to_string(&mut s)
+        Ok(f) => {
+            let mut buf = Vec::new();
+            f.take(MAX_RELS_XML_BYTES + 1)
+                .read_to_end(&mut buf)
                 .context("读取 document.xml.rels 失败")?;
-            s
+            if buf.len() as u64 > MAX_RELS_XML_BYTES {
+                anyhow::bail!("document.xml.rels 超出大小限制");
+            }
+            String::from_utf8_lossy(&buf).into_owned()
         }
         // 没有 rels 就没有可导出的图片
-        Err(_) => return Ok(HashMap::new()),
+        Err(_) => return Ok((HashMap::new(), Vec::new())),
     };
     let rels = parse_image_rels(&rels_xml);
 
-    // 先解析出所有可导出的图片（rid、扩展名、字节），避免先建目录才发现没图
-    let mut plan: Vec<(String, String, Vec<u8>)> = Vec::new();
+    let stem = output
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("无法解析输出文件名")?;
+    let encoded_dir = encode_md_rel_path(&format!("{stem}_assets"));
+
+    let mut planned: Vec<PlannedImage> = Vec::new();
+    let mut exported = HashMap::new();
+    let mut total_bytes = 0usize;
     for rid in rids {
         let Some(target) = rels.get(&rid) else {
             continue;
@@ -755,13 +878,18 @@ fn export_images(bytes: &[u8], docx: &Docx, output: &Path) -> Result<ExportedIma
         };
         let mut data = Vec::new();
         let max_limit = 50 * 1024 * 1024; // 50MB
-        let mut handle = (&mut entry).take(max_limit);
+        let mut handle = (&mut entry).take(max_limit + 1);
         std::io::Read::read_to_end(&mut handle, &mut data)
             .with_context(|| format!("读取图片失败: {zip_path}"))?;
-        if data.len() >= max_limit as usize {
+        if data.len() as u64 > max_limit {
             log::warn!("图片 {} 超过 50MB 大小限制，已跳过", zip_path);
             continue;
         }
+        if total_bytes.saturating_add(data.len()) > MAX_EXPORTED_IMAGES_TOTAL_BYTES {
+            log::warn!("DOCX 导出图片总大小超过 128MB 上限，跳过剩余图片");
+            break;
+        }
+        total_bytes += data.len();
         // 仅允许安全图片扩展名，拒绝恶意 DOCX 写入 .exe/.html/.command 等非图片扩展名
         let raw_ext = Path::new(target)
             .extension()
@@ -773,52 +901,95 @@ fn export_images(bytes: &[u8], docx: &Docx, output: &Path) -> Result<ExportedIma
             | "tiff" => raw_ext,
             _ => "png".to_string(),
         };
-        plan.push((rid, ext, data));
+        let name = format!("image{}", planned.len() + 1);
+        let rel_path = format!("{encoded_dir}/{name}.{ext}");
+        exported.insert(
+            rid.clone(),
+            ExportedImage {
+                rel_path: rel_path.clone(),
+                name: name.clone(),
+            },
+        );
+        planned.push(PlannedImage {
+            name,
+            ext,
+            data,
+        });
     }
-    if plan.is_empty() {
-        return Ok(HashMap::new());
+    Ok((exported, planned))
+}
+
+pub fn convert(input: &Path, output: &Path) -> Result<()> {
+    let meta = std::fs::metadata(input)
+        .with_context(|| format!("无法读取 docx 文件信息: {}", input.display()))?;
+    if meta.len() > MAX_DOCX_BYTES {
+        anyhow::bail!("DOCX 文件过大（超过 128 MB 上限）");
+    }
+    let bytes =
+        std::fs::read(input).with_context(|| format!("无法读取 docx 文件: {}", input.display()))?;
+    preflight_docx_zip(&bytes)?;
+    let docx = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        docx_rs::read_docx(&bytes)
+    }))
+    .map_err(|_| anyhow::anyhow!("解析 docx 时发生内部异常"))?
+    .context("无法解析 docx 文件")?;
+
+    let (exported, planned_images) = plan_images(&bytes, &docx, output)?;
+    let md = render_document(&docx, exported);
+    if md.trim().is_empty() {
+        anyhow::bail!("未从 DOCX 正文中提取到可转换的内容（可能内容位于内容控件、公式或特殊容器）");
     }
 
+    // 先在同目录临时路径写完资源与 Markdown，全部成功后原子发布，防止部分写入残留。
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
     let stem = output
         .file_stem()
         .and_then(|s| s.to_str())
         .context("无法解析输出文件名")?;
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    let assets_dir = parent.join(format!("{stem}_assets"));
-    // 目录已存在时不清空，覆盖同名文件即可（编号是确定性的）
-    let created_dir = !assets_dir.exists();
-    std::fs::create_dir_all(&assets_dir)
-        .with_context(|| format!("创建图片目录失败: {}", assets_dir.display()))?;
+    let staged_md = crate::util::fs::sibling_temp_path(output, "docsy-md");
+    let staged_md_guard = crate::util::fs::TempPathGuard::new(staged_md.clone());
+    std::fs::write(&staged_md, &md)
+        .with_context(|| format!("无法写入 Markdown 临时文件: {}", staged_md.display()))?;
 
-    let mut exported = HashMap::new();
-    for (i, (rid, ext, data)) in plan.iter().enumerate() {
-        let name = format!("image{}", i + 1);
-        let file_path = assets_dir.join(format!("{name}.{ext}"));
-        if let Err(err) = std::fs::write(&file_path, data)
-            .with_context(|| format!("导出图片失败: {}", file_path.display()))
-        {
-            cleanup_empty_assets_dir(&assets_dir, created_dir);
-            return Err(err);
-        }
-        exported.insert(
-            rid.clone(),
-            ExportedImage {
-                rel_path: format!("{stem}_assets/{name}.{ext}"),
-                name,
-            },
+    let staged_assets_dir = if !planned_images.is_empty() {
+        let tmp_dir = crate::util::fs::sibling_temp_path(
+            &parent.join(format!("{stem}_assets")),
+            "docsy-assets",
         );
-    }
-    Ok(exported)
-}
+        std::fs::create_dir_all(&tmp_dir)
+            .with_context(|| format!("创建临时图片目录失败: {}", tmp_dir.display()))?;
+        let guard = crate::util::fs::TempDirGuard::new(tmp_dir.clone())
+            .context("设置临时图片目录失败")?;
+        for img in &planned_images {
+            let file_path = tmp_dir.join(format!("{}.{}", img.name, img.ext));
+            std::fs::write(&file_path, &img.data)
+                .with_context(|| format!("导出图片失败: {}", file_path.display()))?;
+        }
+        Some(guard)
+    } else {
+        None
+    };
 
-pub fn convert(input: &Path, output: &Path) -> Result<()> {
-    let bytes =
-        std::fs::read(input).with_context(|| format!("无法读取 docx 文件: {}", input.display()))?;
-    let docx = docx_rs::read_docx(&bytes).context("无法解析 docx 文件")?;
-    let exported = export_images(&bytes, &docx, output)?;
-    let md = render_document(&docx, exported);
-    std::fs::write(output, md)
-        .with_context(|| format!("无法写入 Markdown 文件: {}", output.display()))?;
+    if let Some(assets_guard) = staged_assets_dir {
+        let final_assets = parent.join(format!("{stem}_assets"));
+        if final_assets.exists() {
+            // 若目标目录意外已存在，逐文件移入并清理临时目录
+            for img in &planned_images {
+                let name = format!("{}.{}", img.name, img.ext);
+                crate::util::fs::replace_file(
+                    &assets_guard.path().join(&name),
+                    &final_assets.join(&name),
+                )
+                .with_context(|| format!("发布图片失败: {}", final_assets.join(&name).display()))?;
+            }
+        } else {
+            std::fs::rename(assets_guard.path(), &final_assets)
+                .with_context(|| format!("发布图片目录失败: {}", final_assets.display()))?;
+        }
+    }
+
+    crate::util::fs::replace_file(staged_md_guard.path(), output)
+        .with_context(|| format!("无法发布 Markdown 文件: {}", output.display()))?;
     Ok(())
 }
 
@@ -1133,5 +1304,36 @@ mod image_export_tests {
         assert_eq!(std::fs::read(assets.join("keep.txt")).unwrap(), b"keep");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn percent_encodes_spaces_in_assets_links_and_uses_dynamic_code_fence() {
+        let dir = crate::util::fs::temp_named_path("docsy-md-space", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let input = dir.join("my doc (1).docx");
+        let output = dir.join("my doc (1).md");
+
+        let pic = Pic::new_with_dimensions(png_bytes(1, 1), 1, 1);
+        let mut code_para = Paragraph::new().add_run(Run::new().add_text("echo ```nested```"));
+        code_para.property = code_para
+            .property
+            .shading(docx_rs::Shading::new().fill("F4F1EA"));
+        let docx = Docx::new()
+            .add_paragraph(Paragraph::new().add_run(Run::new().add_image(pic)))
+            .add_paragraph(code_para);
+        std::fs::write(&input, pack_docx(docx)).unwrap();
+
+        convert(&input, &output).unwrap();
+        let md = std::fs::read_to_string(&output).unwrap();
+        assert!(md.contains("my%20doc%20%281%29_assets/image1.png"), "{md}");
+        assert!(md.contains("````\necho ```nested```\n````"), "{md}");
+    }
+
+    #[test]
+    fn media_zip_path_normalizes_backslashes_and_dot_segments() {
+        assert_eq!(media_zip_path(r"media\image1.png"), "word/media/image1.png");
+        assert_eq!(media_zip_path("../media/image2.png"), "media/image2.png");
+        assert_eq!(media_zip_path("/word/media/image3.png"), "word/media/image3.png");
     }
 }

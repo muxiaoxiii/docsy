@@ -26,26 +26,40 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     if !bytes.starts_with(b"{\\rtf") {
         return Err(ConvertError::malformed("not an RTF file"));
     }
-    // The code page must be known before the font table decodes; scan the
-    // header for \ansicpg first.
-    let default_encoding = scan_codepage(bytes);
+    // The code page and default font (\deffN) sit in the header; scan once.
+    let (default_encoding, default_font) = scan_header_defaults(bytes);
     let prelude = parse_prelude(bytes, default_encoding);
-    let mut parser = Parser::new(bytes, prelude, default_encoding);
+    let mut parser = Parser::new(bytes, prelude, default_encoding, default_font);
     parser.run()?;
     parser.finish()
 }
 
-fn scan_codepage(bytes: &[u8]) -> &'static encoding_rs::Encoding {
-    // \ansicpg sits in the header, but generator comments and extra header
-    // words can push it past any fixed prefix; the lexer scan is linear and
-    // stops at the first match.
+fn scan_header_defaults(bytes: &[u8]) -> (&'static encoding_rs::Encoding, Option<i32>) {
+    // \ansicpg and \deff sit in the top-level RTF header; stop once both are
+    // found or we finish scanning.
     let mut lexer = Lexer::new(bytes);
+    let mut depth = 0usize;
+    let mut encoding: Option<&'static encoding_rs::Encoding> = None;
+    let mut default_font: Option<i32> = None;
     while let Some(token) = lexer.next_token() {
-        if let Token::Word { name: "ansicpg", param: Some(cp) } = token {
-            return codepage_encoding(cp.max(0) as u32);
+        match token {
+            Token::Open => depth += 1,
+            Token::Close => depth = depth.saturating_sub(1),
+            Token::Word { name: "ansicpg", param: Some(cp) } if encoding.is_none() => {
+                encoding = Some(codepage_encoding(cp.max(0) as u32));
+            }
+            Token::Word { name: "deff", param: Some(f) }
+                if depth <= 1 && default_font.is_none() =>
+            {
+                default_font = Some(f);
+            }
+            _ => {}
+        }
+        if encoding.is_some() && default_font.is_some() {
+            break;
         }
     }
-    encoding_rs::WINDOWS_1252
+    (encoding.unwrap_or(encoding_rs::WINDOWS_1252), default_font)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +91,10 @@ struct CharState {
     /// Emphasis the paragraph style itself carries, subtracted from headings.
     style_base: Style,
     suppress: bool,
+    /// Sticky exclusion for header/footer/metadata/nonshppict destinations:
+    /// nested `\shppict`, `\shptxt`, `\result`, `\nesttableprops` cannot clear
+    /// this flag and leak excluded content into the document body.
+    hard_suppress: bool,
     capture: Capture,
     note: Option<NoteKind>,
 }
@@ -96,6 +114,7 @@ impl Default for CharState {
             block: None,
             style_base: Style::PLAIN,
             suppress: false,
+            hard_suppress: false,
             capture: Capture::None,
             note: None,
         }
@@ -292,8 +311,18 @@ impl MathState {
         MathState { depth, open: vec![(depth, math_elem("zone"))] }
     }
 
-    fn open_group(&mut self, depth: usize) {
+    fn open_group(&mut self, depth: usize) -> Result<(), ConvertError> {
+        if self.open.len() >= crate::package::limits::MAX_XML_DEPTH {
+            return Err(ConvertError::ResourceLimit {
+                limit: "max_xml_depth",
+                detail: format!(
+                    "RTF math nesting exceeds {}",
+                    crate::package::limits::MAX_XML_DEPTH
+                ),
+            });
+        }
         self.open.push((depth, math_elem("")));
+        Ok(())
     }
 
     /// Attach the groups opened deeper than `depth` to their parents. A
@@ -628,11 +657,14 @@ impl<'a> Parser<'a> {
         bytes: &'a [u8],
         prelude: Prelude,
         default_encoding: &'static encoding_rs::Encoding,
+        default_font: Option<i32>,
     ) -> Self {
+        let mut state = CharState::default();
+        state.font = default_font;
         Parser {
             lexer: Lexer::new(bytes),
             stack: Vec::new(),
-            state: CharState::default(),
+            state,
             prelude,
             decoder: TextDecoder::new(default_encoding),
             recovered: false,
@@ -648,15 +680,22 @@ impl<'a> Parser<'a> {
     }
 
     fn run(&mut self) -> Result<(), ConvertError> {
+        const MAX_RTF_GROUP_DEPTH: usize = 4096;
         while let Some(token) = self.lexer.next_token() {
             match token {
                 Token::Open => {
                     self.flush_pending();
+                    if self.stack.len() >= MAX_RTF_GROUP_DEPTH {
+                        return Err(ConvertError::ResourceLimit {
+                            limit: "max_xml_depth",
+                            detail: format!("RTF group nesting exceeds {MAX_RTF_GROUP_DEPTH}"),
+                        });
+                    }
                     self.stack.push(self.state);
                     if self.state.capture == Capture::Math
                         && let Some(math) = &mut self.dest.math
                     {
-                        math.open_group(self.stack.len());
+                        math.open_group(self.stack.len())?;
                     }
                 }
                 Token::Close => {
@@ -719,8 +758,13 @@ impl<'a> Parser<'a> {
         self.end_paragraph()
     }
 
+    fn suppressed(&self) -> bool {
+        self.state.hard_suppress || self.state.suppress
+    }
+
     fn accepts_text(&self) -> bool {
-        self.state.capture != Capture::None || !self.state.suppress
+        !self.state.hard_suppress
+            && (self.state.capture != Capture::None || !self.state.suppress)
     }
 
     fn control_symbol(&mut self, b: u8) {
@@ -752,8 +796,13 @@ impl<'a> Parser<'a> {
         if self.object_control(word) {
             return Ok(());
         }
-        if SUPPRESSED_DESTINATIONS.contains(&word) {
+        if word == "shpinst" || word == "object" {
             self.flush_pending();
+            self.state.suppress = true;
+            self.state.capture = Capture::None;
+        } else if SUPPRESSED_DESTINATIONS.contains(&word) {
+            self.flush_pending();
+            self.state.hard_suppress = true;
             self.state.suppress = true;
             self.state.capture = Capture::None;
         }
@@ -802,8 +851,10 @@ impl<'a> Parser<'a> {
             "par" | "sect" => {
                 self.flush_pending();
                 if self.state.note.is_some() {
-                    self.inlines.push(Inline::LineBreak);
-                } else if !self.state.suppress {
+                    if !self.state.hard_suppress {
+                        self.inlines.push(Inline::LineBreak);
+                    }
+                } else if !self.suppressed() {
                     self.end_paragraph()?;
                 }
             }
@@ -823,7 +874,7 @@ impl<'a> Parser<'a> {
             // boundary they carry is not.
             "line" | "lbr" | "page" | "column" => {
                 self.flush_pending();
-                if !self.state.suppress {
+                if !self.suppressed() {
                     self.inlines.push(Inline::LineBreak);
                 }
             }
@@ -898,8 +949,13 @@ impl<'a> Parser<'a> {
                 }
             }
             // Nested row properties arrive in a `{\*\nesttableprops ...}`
-            // destination; its \trowd/\cellx/\nestrow must still act.
-            "nesttableprops" => self.state.suppress = false,
+            // destination; its \trowd/\cellx/\nestrow must still act, unless
+            // inside a hard-suppressed destination such as a header/footer.
+            "nesttableprops" => {
+                if !self.state.hard_suppress {
+                    self.state.suppress = false;
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -936,7 +992,7 @@ impl<'a> Parser<'a> {
         match word {
             "field" => {
                 self.flush_pending();
-                if !self.state.suppress {
+                if !self.suppressed() {
                     self.dest.fields.push(FieldFrame {
                         depth: self.stack.len(),
                         instr: String::new(),
@@ -946,7 +1002,7 @@ impl<'a> Parser<'a> {
             }
             "fldinst" => {
                 self.flush_pending();
-                if !self.dest.fields.is_empty() {
+                if !self.state.hard_suppress && !self.dest.fields.is_empty() {
                     self.state.capture = Capture::FieldInstr;
                 }
                 self.state.suppress = true;
@@ -957,14 +1013,16 @@ impl<'a> Parser<'a> {
             }
             "footnote" => {
                 self.flush_pending();
-                self.state.note = Some(NoteKind::Footnote);
-                self.state.suppress = false;
-                self.state.capture = Capture::None;
-                self.dest.note_frames.push(NoteFrame {
-                    depth: self.stack.len(),
-                    start: self.inlines.len(),
-                    kind: NoteKind::Footnote,
-                });
+                if !self.state.hard_suppress {
+                    self.state.note = Some(NoteKind::Footnote);
+                    self.state.suppress = false;
+                    self.state.capture = Capture::None;
+                    self.dest.note_frames.push(NoteFrame {
+                        depth: self.stack.len(),
+                        start: self.inlines.len(),
+                        kind: NoteKind::Footnote,
+                    });
+                }
             }
             "ftnalt" => {
                 // Marks the enclosing \footnote as an endnote.
@@ -975,22 +1033,36 @@ impl<'a> Parser<'a> {
             "chftn" => {}
             "bkmkstart" => {
                 self.flush_pending();
-                self.state.capture = Capture::Bookmark;
-                self.state.suppress = false;
+                if !self.state.hard_suppress {
+                    self.state.capture = Capture::Bookmark;
+                    self.state.suppress = false;
+                }
             }
             // `{\*\shppict {\pict ...}}` wraps the preferred picture; the
-            // `\nonshppict` fallback duplicate stays suppressed.
-            "shppict" => self.state.suppress = false,
+            // `\nonshppict` fallback duplicate and excluded headers stay suppressed.
+            "shppict" => {
+                if !self.state.hard_suppress {
+                    self.state.suppress = false;
+                }
+            }
             // `\shpinst` itself is suppressed (shape properties), but its
             // `\shptxt` destination holds the shape's real text.
-            "shptxt" => self.state.suppress = false,
+            "shptxt" => {
+                if !self.state.hard_suppress {
+                    self.state.suppress = false;
+                }
+            }
             // Likewise `\object` is suppressed (class names, `\objdata`
             // payload), but `\result` is the object's displayable rendering.
-            "result" => self.state.suppress = false,
+            "result" => {
+                if !self.state.hard_suppress {
+                    self.state.suppress = false;
+                }
+            }
             "pict" => {
                 // A pict inside a suppressed destination (the nonshppict
                 // fallback, excluded headers) is not extracted.
-                if !self.state.suppress {
+                if !self.suppressed() {
                     self.flush_pending();
                     self.state.capture = Capture::Pict;
                     self.dest.pict =
@@ -1015,7 +1087,7 @@ impl<'a> Parser<'a> {
             if word != "mmath" {
                 return false;
             }
-            if !self.state.suppress {
+            if !self.suppressed() {
                 self.flush_pending();
                 self.state.capture = Capture::Math;
                 self.dest.math = Some(MathState::new(self.stack.len()));
@@ -1093,7 +1165,7 @@ impl<'a> Parser<'a> {
 
     /// Table controls act outside suppressed groups and note bodies.
     fn table_active(&self) -> bool {
-        !self.state.suppress && self.state.note.is_none()
+        !self.suppressed() && self.state.note.is_none()
     }
 
     fn pending_cell_prop(&mut self, f: impl FnOnce(&mut table::CellProp)) {
@@ -1127,6 +1199,9 @@ impl<'a> Parser<'a> {
     }
 
     fn push_text(&mut self, text: String) {
+        if self.state.hard_suppress {
+            return;
+        }
         let text = clean_text(&text);
         if text.is_empty() {
             return;
@@ -1413,5 +1488,38 @@ mod tests {
         .unwrap();
         assert_eq!(doc.assets.len(), 1, "only the preferred picture: {:?}", doc.assets);
         assert_eq!(doc.assets[0].media_type, "image/png");
+    }
+
+    #[test]
+    fn suppressed_header_shapes_and_pictures_do_not_leak_into_body() {
+        let src = br"{\rtf1\ansi{\header Header text {\shp{\*\shpinst{\shptxt LEAKED_SHAPE}}}{\*\shppict{\pict\pngblip 89504e47}}{\object{\result LEAKED_OBJ}}}Body text}";
+        let md = crate::to_markdown_bytes(src, crate::Format::Rtf).unwrap();
+        assert!(md.contains("Body text"), "{md}");
+        assert!(!md.contains("LEAKED_SHAPE"), "header shptxt leaked: {md}");
+        assert!(!md.contains("LEAKED_OBJ"), "header result leaked: {md}");
+        let doc = parse(src).unwrap();
+        assert!(doc.assets.is_empty(), "header pict leaked: {:?}", doc.assets);
+    }
+
+    #[test]
+    fn deep_math_groups_return_resource_limit_without_stack_overflow() {
+        let mut src = String::from(r"{\rtf1{\mmath");
+        for _ in 0..(crate::package::limits::MAX_XML_DEPTH + 10) {
+            src.push_str(r"{\mrow ");
+        }
+        src.push_str("x");
+        for _ in 0..(crate::package::limits::MAX_XML_DEPTH + 10) {
+            src.push('}');
+        }
+        src.push_str("}}");
+        let err = parse(src.as_bytes()).unwrap_err();
+        assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_xml_depth", .. }));
+    }
+
+    #[test]
+    fn utf8_codepage_and_default_font_apply() {
+        let src = b"{\\rtf1\\ansi\\ansicpg65001 \\'e4\\'b8\\'ad\\'e6\\'96\\'87}";
+        let md = crate::to_markdown_bytes(src, crate::Format::Rtf).unwrap();
+        assert!(md.contains("中文"), "{md}");
     }
 }

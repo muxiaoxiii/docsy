@@ -47,6 +47,17 @@ pub fn extract_office_markdown(
     asset_directory_name: &str,
 ) -> Result<OfficeMarkdown, ConvertError> {
     let path = path.as_ref();
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > crate::package::limits::MAX_TOTAL_BYTES {
+        return Err(ConvertError::ResourceLimit {
+            limit: "max_total_bytes",
+            detail: format!(
+                "input file size ({} bytes) exceeds limit ({} bytes)",
+                metadata.len(),
+                crate::package::limits::MAX_TOTAL_BYTES
+            ),
+        });
+    }
     let bytes = std::fs::read(path)?;
     let format = Format::from_bytes(&bytes)
         .or_else(|| Format::from_path(path))
@@ -58,23 +69,52 @@ pub fn extract_office_markdown(
         })?;
     let document = to_document(&bytes, format)?;
     let mut asset_paths = HashMap::<AssetId, String>::new();
-    let mut assets = Vec::with_capacity(document.assets.len());
+    let mut file_names = Vec::with_capacity(document.assets.len());
+    let encoded_dir = encode_markdown_url_path(asset_directory_name);
     for (index, asset) in document.assets.iter().enumerate() {
         let file_name = format!("asset-{:03}.{}", index + 1, extension_for_media_type(&asset.media_type));
-        asset_paths.insert(asset.id, format!("{asset_directory_name}/{file_name}"));
-        assets.push(ExportAsset {
-            file_name,
-            media_type: asset.media_type.clone(),
-            bytes: asset.bytes.clone(),
-        });
+        asset_paths.insert(asset.id, format!("{encoded_dir}/{file_name}"));
+        file_names.push(file_name);
     }
+    // Render before moving document.assets to avoid cloning up to 128 MiB of asset bytes.
+    let markdown = normalize_markdown(document_to_markdown_with_asset_paths(&document, asset_paths));
+    let asset_count = document.assets.len();
+    let note_count = document.notes.len();
+    let assets = document
+        .assets
+        .into_iter()
+        .zip(file_names)
+        .map(|(asset, file_name)| ExportAsset {
+            file_name,
+            media_type: asset.media_type,
+            bytes: asset.bytes,
+        })
+        .collect();
     Ok(OfficeMarkdown {
-        markdown: normalize_markdown(document_to_markdown_with_asset_paths(&document, asset_paths)),
+        markdown,
         format,
-        asset_count: document.assets.len(),
-        note_count: document.notes.len(),
+        asset_count,
+        note_count,
         assets,
     })
+}
+
+fn encode_markdown_url_path(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for ch in segment.chars() {
+        match ch {
+            ' ' => out.push_str("%20"),
+            '(' => out.push_str("%28"),
+            ')' => out.push_str("%29"),
+            '<' => out.push_str("%3C"),
+            '>' => out.push_str("%3E"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            '%' => out.push_str("%25"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn extension_for_media_type(media_type: &str) -> &'static str {
@@ -90,6 +130,58 @@ fn extension_for_media_type(media_type: &str) -> &'static str {
         "image/x-wmf" | "image/wmf" => "wmf",
         _ => "bin",
     }
+}
+
+/// Classification of an OLE2 compound file when probing legacy `.doc` inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OleWordProbe {
+    /// Contains a `WordDocument` root stream (and is not OLE-encrypted).
+    WordDoc,
+    /// Contains an `EncryptedPackage` stream or has the FIB `fEncrypted` flag set.
+    Encrypted,
+    /// Valid OLE2 compound file without a `WordDocument` stream (e.g., `.xls`/`.ppt`).
+    NotWord,
+    /// Not a valid OLE2 compound file.
+    Malformed,
+}
+
+/// Inspect OLE2 root directory entries using the `cfb` parser instead of raw
+/// byte scanning so body text containing `"EncryptedPackage"` never triggers a
+/// false positive.
+pub fn probe_ole_word(bytes: &[u8]) -> OleWordProbe {
+    use std::io::{Cursor, Read};
+    let Ok(mut ole) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
+        return OleWordProbe::Malformed;
+    };
+    let mut has_word_doc = false;
+    let mut has_encrypted = false;
+    for entry in ole.read_root_storage() {
+        if !entry.is_stream() {
+            continue;
+        }
+        let name = entry.name();
+        if name.eq_ignore_ascii_case("EncryptedPackage") {
+            has_encrypted = true;
+        } else if name.eq_ignore_ascii_case("WordDocument") {
+            has_word_doc = true;
+        }
+    }
+    if has_encrypted {
+        return OleWordProbe::Encrypted;
+    }
+    if !has_word_doc {
+        return OleWordProbe::NotWord;
+    }
+    if let Ok(mut stream) = ole.open_stream("WordDocument") {
+        let mut fib = [0u8; 12];
+        if stream.read_exact(&mut fib).is_ok() {
+            let flags = u16::from_le_bytes([fib[0x0A], fib[0x0B]]);
+            if flags & 0x0100 != 0 {
+                return OleWordProbe::Encrypted;
+            }
+        }
+    }
+    OleWordProbe::WordDoc
 }
 
 /// Keep the output stable across source programs without applying language-specific

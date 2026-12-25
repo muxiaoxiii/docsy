@@ -74,10 +74,12 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     let slide_paths: Vec<String> = pres
         .first_descendant(ns::P, "sldIdLst")
         .map(|list| {
+            let mut seen = std::collections::HashSet::new();
             list.find_all(ns::P, "sldId")
                 .filter_map(|s| s.attr_qualified(ns::R, "id"))
                 .filter_map(|rid| pres_rels.internal_target(rid))
                 .filter_map(|target| path::resolve(&pres_part, target).ok().map(|t| t.path))
+                .filter(|path| seen.insert(path.clone()))
                 .collect()
         })
         .unwrap_or_default();
@@ -514,7 +516,18 @@ fn parse_text_body(
 
 fn parse_para_inlines(p: &Element, ctx: &SlideCtx, base: Style) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
-    for child in p.child_elems() {
+    walk_para_inlines(p, ctx, base, &mut out);
+    out
+}
+
+fn walk_para_inlines(parent: &Element, ctx: &SlideCtx, base: Style, out: &mut Vec<Inline>) {
+    for child in parent.child_elems() {
+        if child.is(ns::MC, "AlternateContent") {
+            if let Some(branch) = crate::shared::mc::alternate_branch(child, SUPPORTED_NS) {
+                walk_para_inlines(branch, ctx, base, out);
+            }
+            continue;
+        }
         if child.is(ns::A14, "m") {
             let para = child.find(ns::M, "oMathPara").unwrap_or(child);
             for (i, tex) in omath_para_to_tex(para).into_iter().enumerate() {
@@ -555,7 +568,6 @@ fn parse_para_inlines(p: &Element, ctx: &SlideCtx, base: Style) -> Vec<Inline> {
             _ => {}
         }
     }
-    out
 }
 
 fn parse_graphic_frame(
@@ -642,7 +654,7 @@ fn parse_table(tbl: &Element, ctx: &SlideCtx, blocks: &mut Vec<Block>) -> Result
             builder.place(Cell::spanning(cell_blocks, col_span, row_span))?;
         }
     }
-    let mut table = builder.finish(TableKind::Data);
+    let mut table = builder.try_finish(TableKind::Data)?;
     if table.grid.is_empty() {
         return Ok(());
     }

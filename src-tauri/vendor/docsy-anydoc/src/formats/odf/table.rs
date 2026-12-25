@@ -20,15 +20,13 @@ use std::collections::HashMap;
 pub fn parse_table(elem: &Element, ctx: &Ctx) -> Result<Vec<Block>, ConvertError> {
     let mut state = TableState {
         builder: GridBuilder::new(),
-        expansion: 0,
-        expansion_bytes: 0,
         pending_rows: 0,
         header_rows: 0,
         rows_emitted: 0,
         checkboxes: read_checkboxes(elem),
     };
     walk_rows(elem, ctx, &mut state, true)?;
-    let mut table = state.builder.finish(TableKind::Data);
+    let mut table = state.builder.try_finish(TableKind::Data)?;
     if table.grid.is_empty() {
         return Ok(Vec::new());
     }
@@ -38,10 +36,6 @@ pub fn parse_table(elem: &Element, ctx: &Ctx) -> Result<Vec<Block>, ConvertError
 
 struct TableState {
     builder: GridBuilder,
-    /// Grid slots produced by expansion, checked against the fixed budget.
-    expansion: u64,
-    /// Text bytes duplicated by expansion, checked against their own budget.
-    expansion_bytes: u64,
     pending_rows: u64,
     header_rows: usize,
     rows_emitted: usize,
@@ -99,9 +93,10 @@ fn append_cell_checkboxes(
 }
 
 impl TableState {
-    fn charge(&mut self, cells: u64) -> Result<(), ConvertError> {
-        self.expansion = self.expansion.saturating_add(cells);
-        if self.expansion > limits::MAX_EXPANSION {
+    fn charge(ctx: &Ctx, cells: u64) -> Result<(), ConvertError> {
+        let next = ctx.table_expansion.get().saturating_add(cells);
+        ctx.table_expansion.set(next);
+        if next > limits::MAX_EXPANSION {
             return Err(ConvertError::ResourceLimit {
                 limit: "max_expansion",
                 detail: "table repeat expansion exceeds the content budget".into(),
@@ -112,9 +107,10 @@ impl TableState {
 
     /// Charge text bytes that repeat expansion duplicates: the slot budget
     /// bounds positions, this bounds the amplified content itself.
-    fn charge_bytes(&mut self, bytes: u64) -> Result<(), ConvertError> {
-        self.expansion_bytes = self.expansion_bytes.saturating_add(bytes);
-        if self.expansion_bytes > limits::MAX_EXPANSION_TEXT_BYTES {
+    fn charge_bytes(ctx: &Ctx, bytes: u64) -> Result<(), ConvertError> {
+        let next = ctx.table_expansion_bytes.get().saturating_add(bytes);
+        ctx.table_expansion_bytes.set(next);
+        if next > limits::MAX_EXPANSION_TEXT_BYTES {
             return Err(ConvertError::ResourceLimit {
                 limit: "max_expansion_text_bytes",
                 detail: "table repeat expansion duplicates more text than the budget".into(),
@@ -130,52 +126,63 @@ enum RowCell {
     Cell { repeat: u64, col_span: u32, row_span: u32, blocks: Vec<Block>, bytes: u64 },
 }
 
-/// Approximate retained text bytes of parsed cell content.
+/// Approximate retained memory bytes (text + structural overhead) of parsed cell content.
 fn block_bytes(blocks: &[Block]) -> u64 {
+    const STRUCTURAL_OVERHEAD: u64 = 32;
     fn inline_bytes(inlines: &[crate::model::Inline]) -> u64 {
         use crate::model::Inline;
         inlines
             .iter()
-            .map(|i| match i {
-                Inline::Text { text, .. } => text.len() as u64,
-                Inline::Link { content, target } => {
-                    let target_len = match target {
-                        crate::model::LinkTarget::External(s)
-                        | crate::model::LinkTarget::Relative(s)
-                        | crate::model::LinkTarget::Anchor(s) => s.len() as u64,
-                    };
-                    inline_bytes(content) + target_len
-                }
-                Inline::Image { alt, .. } => alt.len() as u64,
-                Inline::Math(tex) => tex.len() as u64,
-                Inline::Anchor(id) | Inline::NoteRef(id) => id.len() as u64,
-                Inline::Checkbox(_) => 3,
-                Inline::LineBreak => 1,
+            .map(|i| {
+                STRUCTURAL_OVERHEAD
+                    + match i {
+                        Inline::Text { text, .. } => text.len() as u64,
+                        Inline::Link { content, target } => {
+                            let target_len = match target {
+                                crate::model::LinkTarget::External(s)
+                                | crate::model::LinkTarget::Relative(s)
+                                | crate::model::LinkTarget::Anchor(s) => s.len() as u64,
+                            };
+                            inline_bytes(content).saturating_add(target_len)
+                        }
+                        Inline::Image { alt, .. } => alt.len() as u64,
+                        Inline::Math(tex) => tex.len() as u64,
+                        Inline::Anchor(id) | Inline::NoteRef(id) => id.len() as u64,
+                        Inline::Checkbox(_) => 3,
+                        Inline::LineBreak => 1,
+                    }
             })
-            .sum()
+            .fold(0u64, u64::saturating_add)
     }
     blocks
         .iter()
-        .map(|b| match b {
-            Block::Paragraph(i) | Block::Heading { content: i, .. } => inline_bytes(i),
-            Block::Math(tex) => tex.len() as u64,
-            Block::List(list) => {
-                list.items.iter().map(|item| block_bytes(&item.blocks)).sum::<u64>()
-            }
-            Block::Table(t) => t
-                .grid
-                .iter()
-                .flatten()
-                .map(|slot| match slot {
-                    crate::model::CellSlot::Origin(c) => block_bytes(&c.blocks),
-                    crate::model::CellSlot::Covered { .. } => 0,
-                })
-                .sum(),
-            Block::BlockQuote(blocks) => block_bytes(blocks),
-            Block::CodeBlock { text, .. } => text.len() as u64,
-            Block::Rule => 0,
+        .map(|b| {
+            STRUCTURAL_OVERHEAD
+                + match b {
+                    Block::Paragraph(i) | Block::Heading { content: i, .. } => inline_bytes(i),
+                    Block::Math(tex) => tex.len() as u64,
+                    Block::List(list) => list
+                        .items
+                        .iter()
+                        .map(|item| STRUCTURAL_OVERHEAD.saturating_add(block_bytes(&item.blocks)))
+                        .fold(0u64, u64::saturating_add),
+                    Block::Table(t) => t
+                        .grid
+                        .iter()
+                        .flatten()
+                        .map(|slot| match slot {
+                            crate::model::CellSlot::Origin(c) => {
+                                STRUCTURAL_OVERHEAD.saturating_add(block_bytes(&c.blocks))
+                            }
+                            crate::model::CellSlot::Covered { .. } => STRUCTURAL_OVERHEAD,
+                        })
+                        .fold(0u64, u64::saturating_add),
+                    Block::BlockQuote(blocks) => block_bytes(blocks),
+                    Block::CodeBlock { text, .. } => text.len() as u64,
+                    Block::Rule => 0,
+                }
         })
-        .sum()
+        .fold(0u64, u64::saturating_add)
 }
 
 fn walk_rows(
@@ -225,7 +232,7 @@ fn emit_row(
     // keep their source coordinates. The rows are charged so a pathological
     // gap hits the budget instead of memory.
     if state.pending_rows > 0 {
-        state.charge(state.pending_rows)?;
+        TableState::charge(ctx, state.pending_rows)?;
         for _ in 0..state.pending_rows {
             state.builder.next_row();
             state.rows_emitted += 1;
@@ -236,17 +243,17 @@ fn emit_row(
     // cells instead of reparsing, so per-parse side effects (notes, assets)
     // happen once and the duplicated text bytes are charged up front.
     let cells = parse_row_cells(row, ctx, &state.checkboxes)?;
-    state.charge(repeat.saturating_sub(1))?;
+    TableState::charge(ctx, repeat.saturating_sub(1))?;
     for cell in &cells {
         if let RowCell::Cell { repeat: cell_repeat, bytes, .. } = cell {
             let copies = repeat.saturating_mul(*cell_repeat).saturating_sub(1);
-            state.charge_bytes(bytes.saturating_mul(copies))?;
+            TableState::charge_bytes(ctx, bytes.saturating_mul(copies))?;
         }
     }
     for _ in 0..repeat {
         state.builder.next_row();
         state.rows_emitted += 1;
-        emit_parsed_cells(&cells, state)?;
+        emit_parsed_cells(&cells, ctx, state)?;
     }
     Ok(())
 }
@@ -289,16 +296,20 @@ fn parse_row_cells(
     Ok(out)
 }
 
-fn emit_parsed_cells(cells: &[RowCell], state: &mut TableState) -> Result<(), ConvertError> {
+fn emit_parsed_cells(
+    cells: &[RowCell],
+    ctx: &Ctx,
+    state: &mut TableState,
+) -> Result<(), ConvertError> {
     let mut pending_cells: u64 = 0;
     for cell in cells {
         match cell {
             RowCell::Covered { repeat } => {
-                flush_gap(state, &mut pending_cells)?;
+                flush_gap(ctx, state, &mut pending_cells)?;
                 // One explicitly written covered position each; a stray one
                 // (no span accounts for it) becomes an empty cell inside
                 // covered().
-                state.charge(*repeat)?;
+                TableState::charge(ctx, *repeat)?;
                 for _ in 0..*repeat {
                     if !state.builder.covered() {
                         log::debug!("covered table cell without a spanning origin");
@@ -310,8 +321,8 @@ fn emit_parsed_cells(cells: &[RowCell], state: &mut TableState) -> Result<(), Co
                     pending_cells = pending_cells.saturating_add(*repeat);
                     continue;
                 }
-                flush_gap(state, &mut pending_cells)?;
-                state.charge(repeat.saturating_mul(*col_span as u64))?;
+                flush_gap(ctx, state, &mut pending_cells)?;
+                TableState::charge(ctx, repeat.saturating_mul(*col_span as u64))?;
                 for _ in 0..*repeat {
                     state.builder.place(Cell::spanning(blocks.clone(), *col_span, *row_span))?;
                 }
@@ -323,11 +334,11 @@ fn emit_parsed_cells(cells: &[RowCell], state: &mut TableState) -> Result<(), Co
 
 /// Materialize a buffered empty-cell run in full so the next cell lands on
 /// its source column. Trailing runs are never flushed and stay elided.
-fn flush_gap(state: &mut TableState, pending: &mut u64) -> Result<(), ConvertError> {
+fn flush_gap(ctx: &Ctx, state: &mut TableState, pending: &mut u64) -> Result<(), ConvertError> {
     if *pending == 0 {
         return Ok(());
     }
-    state.charge(*pending)?;
+    TableState::charge(ctx, *pending)?;
     for _ in 0..*pending {
         state.builder.place(Cell::default())?;
     }

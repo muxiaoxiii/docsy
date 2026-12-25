@@ -133,6 +133,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         markdown::convert_markdown,
         markdown::convert_markdown_text,
         markdown::convert_pdf_text_layer,
+        markdown::read_markdown_for_copy,
         // settings
         settings::get_app_settings,
         settings::set_app_settings,
@@ -152,6 +153,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         // system
         system::open_path,
         system::open_external_url,
+        system::open_document_link,
         system::write_frontend_log,
         system::read_image_data_url,
         system::inspect_image_import_requirements,

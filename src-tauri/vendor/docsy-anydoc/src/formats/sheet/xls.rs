@@ -7,7 +7,8 @@
 
 use super::controls::Checkbox;
 use super::xlsx::{
-    CellFormat, SheetContent, build_table, format_as_text, render_number, resolve_format,
+    CellFormat, SheetContent, build_table, charge_text_bytes, format_as_text, render_number,
+    resolve_format,
 };
 use super::{error_literal, rk_number};
 use crate::error::ConvertError;
@@ -16,7 +17,7 @@ use crate::package::limits;
 use crate::shared::binary::{get_u16, get_u32, read_ole_stream, utf16le_units};
 use crate::shared::officeart;
 use crate::shared::text::clean_text;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 // Record types ([MS-XLS] 2.3.2), BIFF5-BIFF8 numbering.
@@ -59,14 +60,22 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     let mut records = 0u64;
     let globals = read_globals(&data, &mut records)?;
 
-    let visible: Vec<&BoundSheet> = globals.sheets.iter().filter(|s| s.visible).collect();
+    let mut seen_offsets: HashSet<usize> = HashSet::new();
+    let visible: Vec<&BoundSheet> = globals
+        .sheets
+        .iter()
+        .filter(|s| s.visible && seen_offsets.insert(s.offset))
+        .collect();
     let multi_sheet = visible.len() > 1;
     let mut doc = Document::default();
     let mut failed = 0usize;
     // One budget for the workbook, so sheets cannot multiply the cap.
     let mut slots = 0u64;
+    let mut text_bytes = 0u64;
     for sheet in &visible {
-        let Some(content) = read_sheet(&data, &globals, sheet.offset, &mut records)? else {
+        let Some(content) =
+            read_sheet(&data, &globals, sheet.offset, &mut records, &mut text_bytes)?
+        else {
             log::warn!("skipping unreadable sheet {:?}", sheet.name);
             failed += 1;
             continue;
@@ -491,6 +500,7 @@ fn read_sheet(
     globals: &Globals,
     offset: usize,
     records: &mut u64,
+    text_bytes: &mut u64,
 ) -> Result<Option<SheetContent>, ConvertError> {
     let Some((rec_type, body, mut pos)) = record_at(data, offset) else {
         return Ok(None);
@@ -561,7 +571,13 @@ fn read_sheet(
                 {
                     match globals.sst.get(isst as usize) {
                         Some(text) => {
-                            put(&mut out, row, col, format_as_text(globals.format(ixfe), text));
+                            put(
+                                &mut out,
+                                row,
+                                col,
+                                format_as_text(globals.format(ixfe), text),
+                                text_bytes,
+                            )?;
                         }
                         None => log::debug!("shared string index {isst} out of range"),
                     }
@@ -580,7 +596,8 @@ fn read_sheet(
                         row,
                         col,
                         format_as_text(globals.format(ixfe), &clean_text(&text)),
-                    );
+                        text_bytes,
+                    )?;
                 }
             }
             NUMBER => {
@@ -592,7 +609,8 @@ fn read_sheet(
                         row,
                         col,
                         render_number(globals.format(ixfe), n, globals.date1904),
-                    );
+                        text_bytes,
+                    )?;
                 }
             }
             RK => {
@@ -605,7 +623,8 @@ fn read_sheet(
                         row,
                         col,
                         render_number(globals.format(ixfe), n, globals.date1904),
-                    );
+                        text_bytes,
+                    )?;
                 }
             }
             MULRK => {
@@ -624,7 +643,7 @@ fn read_sheet(
                         }
                         let n = rk_number(rk);
                         let text = render_number(globals.format(ixfe), n, globals.date1904);
-                        put(&mut out, u32::from(row), col, text);
+                        put(&mut out, u32::from(row), col, text, text_bytes)?;
                     }
                 }
             }
@@ -639,7 +658,7 @@ fn read_sheet(
                         _ => None,
                     };
                     if let Some(text) = text {
-                        put(&mut out, row, col, text.to_string());
+                        put(&mut out, row, col, text.to_string(), text_bytes)?;
                     }
                 }
             }
@@ -652,11 +671,11 @@ fn read_sheet(
                             0x00 => pending = Some((row, col, ixfe)),
                             0x01 => {
                                 let text = if value[2] == 0 { "FALSE" } else { "TRUE" };
-                                put(&mut out, row, col, text.to_string());
+                                put(&mut out, row, col, text.to_string(), text_bytes)?;
                             }
                             0x02 => {
                                 if let Some(text) = error_literal(value[2]) {
-                                    put(&mut out, row, col, text.to_string());
+                                    put(&mut out, row, col, text.to_string(), text_bytes)?;
                                 }
                             }
                             // 0x03 is a blank string result.
@@ -664,7 +683,7 @@ fn read_sheet(
                         }
                     } else if let Some(n) = get_f64(body, 6) {
                         let text = render_number(globals.format(ixfe), n, globals.date1904);
-                        put(&mut out, row, col, text);
+                        put(&mut out, row, col, text, text_bytes)?;
                     }
                 }
             }
@@ -707,7 +726,8 @@ fn read_sheet(
                         row,
                         col,
                         format_as_text(globals.format(ixfe), &clean_text(&text)),
-                    );
+                        text_bytes,
+                    )?;
                 }
             }
             _ => {}
@@ -821,11 +841,19 @@ fn txo_text(segs: &[&[u8]]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// Record only non-empty cell text, like the xlsx reader.
-fn put(out: &mut SheetContent, row: u32, col: u32, text: String) {
+/// Record only non-empty cell text, charging the workbook text budget.
+fn put(
+    out: &mut SheetContent,
+    row: u32,
+    col: u32,
+    text: String,
+    text_bytes: &mut u64,
+) -> Result<(), ConvertError> {
     if !text.is_empty() {
+        charge_text_bytes(text_bytes, text.len())?;
         out.cells.insert((row, col), text);
     }
+    Ok(())
 }
 
 /// A reader over `segs` with the first segment's leading `skip` bytes (the

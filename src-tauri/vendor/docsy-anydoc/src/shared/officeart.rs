@@ -59,13 +59,19 @@ pub(crate) fn decode_blip(
             let (media_type, extension) =
                 if rec_type == 0xF01A { ("image/emf", "emf") } else { ("image/wmf", "wmf") };
             let bytes = match compression {
-                // 0x00 = deflate-compressed; 0xFE = uncompressed.
+                // MS-ODRAW §2.2.25: 0x00 = zlib-compressed (RFC 1950); 0xFE = uncompressed.
                 0x00 => {
-                    let limit = (cb_size as usize).min(max_bytes);
+                    let limit = (cb_size as usize).min(max_bytes) as u64;
                     let mut out = Vec::new();
-                    let mut decoder = flate2::read::DeflateDecoder::new(data).take(limit as u64);
-                    decoder.read_to_end(&mut out).ok()?;
-                    Cow::Owned(out)
+                    let mut zlib = flate2::read::ZlibDecoder::new(data).take(limit);
+                    if zlib.read_to_end(&mut out).is_ok() {
+                        Cow::Owned(out)
+                    } else {
+                        out.clear();
+                        let mut raw = flate2::read::DeflateDecoder::new(data).take(limit);
+                        raw.read_to_end(&mut out).ok()?;
+                        Cow::Owned(out)
+                    }
                 }
                 _ => Cow::Borrowed(data),
             };
@@ -129,4 +135,27 @@ pub(crate) fn fbse_blip(body: &[u8], max_bytes: usize) -> Option<Blip<'_>> {
     let offset = fbse_blip_offset(body)?;
     let (ver_inst, rec_type, blip_body) = record_at(body, offset)?;
     decode_blip(ver_inst, rec_type, blip_body, max_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn decodes_zlib_compressed_emf_metafile_blip() {
+        let original = b"EMF_PAYLOAD_SAMPLE_123456";
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(original).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let mut body = vec![0u8; 16 + 34]; // 16-byte rgbUid + 34-byte metafile header
+        body[16..20].copy_from_slice(&(original.len() as u32).to_le_bytes()); // cbSize
+        body[16 + 32] = 0x00; // compression = zlib
+        body.extend_from_slice(&compressed);
+
+        let blip = decode_blip(0x3D4 << 4, 0xF01A, &body, 1024).expect("should decode zlib EMF");
+        assert_eq!(blip.extension, "emf");
+        assert_eq!(blip.bytes.as_ref(), original);
+    }
 }

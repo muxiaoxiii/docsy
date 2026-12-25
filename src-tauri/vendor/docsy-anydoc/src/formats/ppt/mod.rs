@@ -16,7 +16,7 @@ use crate::shared::delta::{StyleDelta, rebase_emphasis};
 use crate::shared::list::{ListEntry, ListKey, MarkerKind, flush_list};
 use crate::shared::officeart::record_at;
 use crate::shared::text::clean_text;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use styletext::{CharProps, MasterLevel, StyleRuns};
 
@@ -29,7 +29,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     let mut ole = cfb::CompoundFile::open(cursor)
         .map_err(|e| ConvertError::malformed(format!("not an OLE2 compound file: {e}")))?;
     let data = read_ole_stream(&mut ole, "PowerPoint Document")?;
-    let current_user = read_ole_stream(&mut ole, "Current User").unwrap_or_default();
+    let current_user = match read_ole_stream(&mut ole, "Current User") {
+        Ok(bytes) => bytes,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => Vec::new(),
+    };
     if get_u32(&current_user, 12) == Some(0xF3D1_C4DF) {
         return Err(ConvertError::Encrypted);
     }
@@ -58,8 +62,10 @@ fn collect_pictures<R: std::io::Read + std::io::Seek>(
     ole: &mut cfb::CompoundFile<R>,
 ) -> Result<Vec<crate::model::Asset>, ConvertError> {
     use crate::shared::officeart;
-    let Ok(pictures) = read_ole_stream(ole, "Pictures") else {
-        return Ok(Vec::new());
+    let pictures = match read_ole_stream(ole, "Pictures") {
+        Ok(bytes) => bytes,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => return Ok(Vec::new()),
     };
     let mut sink = crate::shared::assets::AssetSink::new();
     let mut pos = 0usize;
@@ -124,6 +130,9 @@ struct Extractor {
     recovering: bool,
     /// Records visited across the whole extraction, capped.
     records: u64,
+    /// Deduplicate persist containers across slide/notes lists so repeated
+    /// SlidePersistAtom entries cannot amplify a single large slide container.
+    seen_containers: HashSet<(u16, usize)>,
 }
 
 /// The persist-resolved layout of the presentation: slide/notes lists from
@@ -312,7 +321,9 @@ impl Extractor {
                     .and_then(|(.., atom)| get_u32(atom, 0))
                     .filter(|&v| v != 0);
             }
-            self.walk(body)?;
+            if self.seen_containers.insert((container_type, *off)) {
+                self.walk(body)?;
+            }
         }
         Ok(id)
     }
@@ -377,6 +388,10 @@ impl Extractor {
     /// record-count bounds — nesting or record counts beyond any real
     /// presentation are attack shapes and hard-fail.
     fn walk(&mut self, data: &[u8]) -> Result<(), ConvertError> {
+        self.walk_at(data, 0)
+    }
+
+    fn walk_at(&mut self, data: &[u8], base_depth: usize) -> Result<(), ConvertError> {
         let mut stack: Vec<(&[u8], usize)> = vec![(data, 0)];
         while let Some((buf, pos)) = stack.last_mut() {
             let Some((ver_inst, rec_type, body)) = record_at(buf, *pos) else {
@@ -402,9 +417,19 @@ impl Extractor {
                         .and_then(|(.., atom)| get_u32(atom, 0))
                         .is_some_and(|id| id & 0x8000_0000 != 0);
                     if !master {
+                        let depth = base_depth + stack.len();
+                        if depth >= limits::MAX_RECORD_DEPTH {
+                            return Err(ConvertError::ResourceLimit {
+                                limit: "max_record_depth",
+                                detail: format!(
+                                    "record nesting exceeds {}",
+                                    limits::MAX_RECORD_DEPTH
+                                ),
+                            });
+                        }
                         self.end_segment(None);
                         self.current_is_notes = true;
-                        self.walk(body)?;
+                        self.walk_at(body, depth)?;
                         self.end_segment(None);
                         self.current_is_notes = false;
                     }
@@ -415,7 +440,7 @@ impl Extractor {
                 // Only instance 0 of SlideListWithText holds slide text here.
                 0x0FF0 if ver_inst >> 4 != 0 => {}
                 _ => {
-                    if stack.len() >= limits::MAX_RECORD_DEPTH {
+                    if base_depth + stack.len() >= limits::MAX_RECORD_DEPTH {
                         return Err(ConvertError::ResourceLimit {
                             limit: "max_record_depth",
                             detail: format!("record nesting exceeds {}", limits::MAX_RECORD_DEPTH),
@@ -632,5 +657,28 @@ impl Extractor {
                 self.current.push(Block::Paragraph(inlines));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_recovery_notes_enforce_record_depth() {
+        // Build nested 0x03F0 container records exceeding MAX_RECORD_DEPTH.
+        let mut payload: Vec<u8> = Vec::new();
+        for _ in 0..=(limits::MAX_RECORD_DEPTH + 4) {
+            let mut next = Vec::with_capacity(8 + payload.len());
+            next.extend_from_slice(&0x000Fu16.to_le_bytes()); // container version 0xF
+            next.extend_from_slice(&0x03F0u16.to_le_bytes()); // NotesContainer
+            next.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            next.extend_from_slice(&payload);
+            payload = next;
+        }
+        let mut ex = Extractor::default();
+        ex.recovering = true;
+        let err = ex.walk(&payload).unwrap_err();
+        assert!(matches!(err, ConvertError::ResourceLimit { limit: "max_record_depth", .. }));
     }
 }

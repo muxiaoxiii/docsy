@@ -488,6 +488,7 @@ pub fn codepage_encoding(cp: u32) -> &'static encoding_rs::Encoding {
         1257 => encoding_rs::WINDOWS_1257,
         1258 => encoding_rs::WINDOWS_1258,
         874 => encoding_rs::WINDOWS_874,
+        65001 => encoding_rs::UTF_8,
         _ => encoding_rs::WINDOWS_1252,
     }
 }

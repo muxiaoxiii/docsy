@@ -14,6 +14,10 @@ use std::collections::{HashMap, HashSet};
 pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     let pkg = RefCell::new(Package::open(bytes)?);
 
+    if is_encrypted(&pkg)? {
+        return Err(ConvertError::Encrypted);
+    }
+
     let container = pkg.borrow_mut().required_xml_part("META-INF/container.xml")?;
     let opf_path = container
         .descendants_any("rootfile")
@@ -104,6 +108,29 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     Ok(doc)
 }
 
+/// DRM/encrypted EPUBs carry `META-INF/encryption.xml` with `<EncryptedData>`
+/// entries (excluding non-content font obfuscation algorithms).
+fn is_encrypted(pkg: &RefCell<Package>) -> Result<bool, ConvertError> {
+    let Some(tree) = pkg.borrow_mut().optional_xml_part("META-INF/encryption.xml")? else {
+        return Ok(false);
+    };
+    for ed in tree.descendants_any("EncryptedData") {
+        let alg = ed
+            .descendants_any("EncryptionMethod")
+            .next()
+            .and_then(|m| m.attr_any("Algorithm"))
+            .unwrap_or("");
+        // IDPF/Adobe font obfuscation only scrambles embedded fonts, not XHTML text.
+        if alg == "http://www.idpf.org/2008/embedding"
+            || alg == "http://ns.adobe.com/pdf/enc#RC"
+        {
+            continue;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// A chapter's CSS cascade: its linked stylesheets and inline `<style>`
 /// blocks, in document order. Stylesheet parts are cached across chapters.
 fn chapter_stylesheet(
@@ -113,6 +140,7 @@ fn chapter_stylesheet(
     cache: &mut HashMap<String, Option<String>>,
 ) -> Result<Stylesheet, ConvertError> {
     let mut css = Stylesheet::default();
+    let mut seen_links: HashSet<String> = HashSet::new();
     let mut stack: Vec<&Element> = tree.child_elems().collect();
     stack.reverse();
     while let Some(elem) = stack.pop() {
@@ -124,6 +152,9 @@ fn chapter_stylesheet(
                     let Ok(target) = path::resolve(chapter_path, href) else {
                         continue;
                     };
+                    if !seen_links.insert(target.path.clone()) {
+                        continue;
+                    }
                     if !cache.contains_key(&target.path) {
                         let text = pkg
                             .borrow_mut()

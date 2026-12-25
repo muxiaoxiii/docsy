@@ -13,8 +13,9 @@ use std::cmp::Ordering;
 /// Implied format codes for built-in numFmtIds. Ids 5-8 are absent
 /// deliberately: the standard leaves them to the file's own formatCode, so
 /// an unresolved reference falls back to General rather than a guessed
-/// currency format. Ids 27-36 and 50-81 are locale-specific (zh, ja, ko, th)
-/// and unresolvable without a locale.
+/// currency format. CJK date/time built-in ids 27-36 and 50-58 classify
+/// unambiguously into ISO date/time output; ids 59-81 remain locale-specific
+/// currency/accounting codes and fall back to General.
 pub(super) fn builtin_code(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "0",
@@ -35,6 +36,8 @@ pub(super) fn builtin_code(id: u32) -> Option<&'static str> {
         20 => "h:mm",
         21 => "h:mm:ss",
         22 => "m/d/yy h:mm",
+        27..=31 | 36 | 50..=58 => "yyyy-mm-dd",
+        32..=35 => "h:mm:ss",
         37 => "#,##0 ;(#,##0)",
         38 => "#,##0 ;[Red](#,##0)",
         39 => "#,##0.00;(#,##0.00)",
@@ -463,7 +466,7 @@ fn parse_section(s: &str) -> Option<Section> {
             'a' | 'A' => {
                 // Matched over chars: the tokens are ASCII, but a multibyte
                 // char can follow them, and byte slicing would split it.
-                let len = ["AM/PM", "A/P"]
+                if let Some(len) = ["AM/PM", "A/P"]
                     .iter()
                     .find(|t| {
                         chars.len() - i >= t.len()
@@ -472,10 +475,25 @@ fn parse_section(s: &str) -> Option<Section> {
                                 .zip(t.chars())
                                 .all(|(c, want)| c.eq_ignore_ascii_case(&want))
                     })
-                    .map(|t| t.len())?;
-                has_date = true;
-                runs.push('a');
-                i += len;
+                    .map(|t| t.len())
+                {
+                    has_date = true;
+                    runs.push('a');
+                    i += len;
+                } else {
+                    let run_len = chars[i..]
+                        .iter()
+                        .take_while(|c| c.eq_ignore_ascii_case(&'a'))
+                        .count();
+                    if run_len >= 3 {
+                        // CJK/Excel weekday specifier (`aaa` / `aaaa`).
+                        has_date = true;
+                        runs.push('d');
+                        i += run_len;
+                    } else {
+                        return None;
+                    }
+                }
             }
             '1'..='9' => {
                 let end = chars[i..]
@@ -485,7 +503,8 @@ fn parse_section(s: &str) -> Option<Section> {
                 raw.push(Tok::BareDigits(chars[i..end].iter().collect()));
                 i = end;
             }
-            '$' | '-' | '+' | '(' | ')' | ':' | ' ' => {
+            '$' | '-' | '+' | '(' | ')' | ':' | ' ' | '¥' | '￥' | '€' | '£' | '年' | '月'
+            | '日' | '时' | '分' | '秒' => {
                 push_literal(&mut raw, c);
                 i += 1;
             }
@@ -519,6 +538,9 @@ fn parse_section(s: &str) -> Option<Section> {
                     | Tok::BareDigits(_)
             )
         }) {
+            return None;
+        }
+        if raw.iter().filter(|t| matches!(t, Tok::At)).count() > 16 {
             return None;
         }
         let toks = raw
@@ -698,6 +720,9 @@ fn resolve_number(raw: Vec<Tok>) -> Option<NumSpec> {
                 Region::Den => spec.den_places += 1,
             }
         }
+    }
+    if spec.percents > 32 || spec.scale > 32 {
+        return None;
     }
     if spec.exp && !out.iter().any(|t| matches!(t, Tok::Digit { region: Region::Exp, .. })) {
         return None;
@@ -1246,8 +1271,20 @@ mod tests {
         assert!(NumberFormat::parse("0.0.0").is_none());
         assert!(NumberFormat::parse("abc0").is_none());
         assert!(NumberFormat::parse("0;0;0;0;0").is_none());
-        // Unquoted currency letters are outside the implemented grammar.
-        assert!(NumberFormat::parse("€0.00").is_none());
+        // Unquoted arbitrary currency symbols outside the implemented set still reject.
+        assert!(NumberFormat::parse("₿0.00").is_none());
+        // Amplification caps on repeated `@`, `%`, and trailing `,`.
+        assert!(NumberFormat::parse(&"@".repeat(17)).is_none());
+        assert!(NumberFormat::parse(&format!("0{}", "%".repeat(33))).is_none());
+        assert!(NumberFormat::parse(&format!("0{}", ",".repeat(33))).is_none());
+    }
+
+    #[test]
+    fn cjk_currency_and_date_formats_parse() {
+        assert_eq!(fmt("€0.00", 12.5), "€12.50");
+        assert_eq!(fmt("¥#,##0.00", 1234.5), "¥1,234.50");
+        let dt = NumberFormat::parse("yyyy年m月d日 aaaa").unwrap();
+        assert!(matches!(dt.format_number(46096.0), Rendered::DateTime(p) if p.date && !p.time));
     }
 
     #[test]

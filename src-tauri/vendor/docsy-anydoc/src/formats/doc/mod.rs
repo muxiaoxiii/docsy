@@ -43,9 +43,15 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     }
     let (table_name, other_table) =
         if flags & 0x0200 != 0 { ("1Table", "0Table") } else { ("0Table", "1Table") };
-    let table = read_ole_stream(&mut ole, table_name)
-        .or_else(|_| read_ole_stream(&mut ole, other_table))
-        .unwrap_or_default();
+    let table = match read_ole_stream(&mut ole, table_name) {
+        Ok(bytes) => bytes,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => match read_ole_stream(&mut ole, other_table) {
+            Ok(bytes) => bytes,
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(_) => Vec::new(),
+        },
+    };
 
     let ccp_text = get_u32(&word_doc, 0x4C).unwrap_or(0) as usize;
     let ccp_ftn = get_u32(&word_doc, 0x50).unwrap_or(0) as usize;
@@ -56,23 +62,33 @@ pub fn parse(bytes: &[u8]) -> Result<Document, ConvertError> {
     let fc_clx = get_u32(&word_doc, 0x1A2).unwrap_or(0) as usize;
     let lcb_clx = get_u32(&word_doc, 0x1A6).unwrap_or(0) as usize;
 
-    let (pieces, prcs) = if lcb_clx > 0 {
-        parse_clx(&table, fc_clx, lcb_clx)?
+    let (pieces, prcs, legacy_ansi) = if lcb_clx > 0 {
+        let (pieces, prcs) = parse_clx(&table, fc_clx, lcb_clx)?;
+        (pieces, prcs, false)
     } else {
-        (legacy_single_piece(&word_doc), Vec::new())
+        (legacy_single_piece(&word_doc), Vec::new(), true)
     };
     let total_cp = ccp_text + ccp_ftn + ccp_hdd + ccp_mcr + ccp_atn + ccp_edn;
-    // Compressed (8-bit) piece text decodes in the document's ANSI code
-    // page: FibBase.lid, or FibRgW97.lidFE when fFarEast is set.
-    let lid = if flags & 0x4000 != 0 {
-        get_u16(&word_doc, 0x3C).filter(|&l| l != 0).or_else(|| get_u16(&word_doc, 0x06))
+    // Per [MS-DOC] §2.8.35, Word 97-2003 compressed pieces (fCompressed == 1)
+    // always store 1-byte CP1252 characters (non-Latin text uses UTF-16LE).
+    // Only pre-CLX legacy single-piece documents use the document's ANSI lid.
+    let encoding = if legacy_ansi {
+        let lid = if flags & 0x4000 != 0 {
+            get_u16(&word_doc, 0x3C).filter(|&l| l != 0).or_else(|| get_u16(&word_doc, 0x06))
+        } else {
+            get_u16(&word_doc, 0x06)
+        };
+        lid_encoding(lid.unwrap_or(0))
     } else {
-        get_u16(&word_doc, 0x06)
+        encoding_rs::WINDOWS_1252
     };
-    let encoding = lid_encoding(lid.unwrap_or(0));
-    let text = extract_text(&word_doc, &pieces, total_cp, encoding);
+    let text = extract_text(&word_doc, &pieces, total_cp, encoding, legacy_ansi)?;
 
-    let data = read_ole_stream(&mut ole, "Data").unwrap_or_default();
+    let data = match read_ole_stream(&mut ole, "Data") {
+        Ok(bytes) => bytes,
+        Err(e) if e.is_fatal() => return Err(e),
+        Err(_) => Vec::new(),
+    };
     let chpx_runs = parse_fkps(&word_doc, &table, 0xFA, FkpKind::Chpx, &data);
     let papx_runs = parse_fkps(&word_doc, &table, 0x102, FkpKind::Papx, &data);
     let stylesheet = stsh::parse(&word_doc, &table);
@@ -333,7 +349,9 @@ fn extract_text(
     pieces: &[Piece],
     total_cp: usize,
     encoding: &'static encoding_rs::Encoding,
-) -> TextStream {
+    legacy_ansi: bool,
+) -> Result<TextStream, ConvertError> {
+    let max_chars = (limits::MAX_ENTRY_BYTES as usize) / 2;
     let mut text =
         TextStream { chars: Vec::new(), fcs: Vec::new(), cps: Vec::new(), piece_of: Vec::new() };
     let mut cp = 0usize;
@@ -346,13 +364,20 @@ fn extract_text(
             let Some(bytes) = word_doc.get(piece.fc..).and_then(|rest| rest.get(..len)) else {
                 continue;
             };
-            // Byte-accurate accounting: in a compressed piece each CP is one
-            // byte, so a double-byte character occupies two CPs and its FC is
-            // the lead byte's.
+            if text.chars.len().saturating_add(bytes.len()) > max_chars {
+                return Err(ConvertError::ResourceLimit {
+                    limit: "max_entry_bytes",
+                    detail: "DOC piece table text expansion exceeds character budget".into(),
+                });
+            }
             let mut i = 0usize;
             while i < bytes.len() {
-                let seq =
-                    if is_lead_byte(encoding, bytes[i]) && i + 1 < bytes.len() { 2 } else { 1 };
+                let seq = if legacy_ansi && is_lead_byte(encoding, bytes[i]) && i + 1 < bytes.len()
+                {
+                    2
+                } else {
+                    1
+                };
                 let (s, _) = encoding.decode_without_bom_handling(&bytes[i..i + seq]);
                 for c in s.chars() {
                     text.chars.push(c);
@@ -370,6 +395,12 @@ fn extract_text(
             let Some(bytes) = word_doc.get(piece.fc..).and_then(|rest| rest.get(..byte_len)) else {
                 continue;
             };
+            if text.chars.len().saturating_add(len) > max_chars {
+                return Err(ConvertError::ResourceLimit {
+                    limit: "max_entry_bytes",
+                    detail: "DOC piece table text expansion exceeds character budget".into(),
+                });
+            }
             let units: Vec<u16> = utf16le_units(bytes).collect();
             let mut unit_idx = 0usize;
             for r in char::decode_utf16(units.iter().copied()) {
@@ -383,7 +414,7 @@ fn extract_text(
             }
         }
     }
-    text
+    Ok(text)
 }
 
 // ---------------------------------------------------------------------------

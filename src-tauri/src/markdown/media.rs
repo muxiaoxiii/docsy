@@ -78,6 +78,13 @@ pub fn prepare(text: &str) -> Preparation {
                 }
             }
             Event::InlineMath(source) | Event::DisplayMath(source) => {
+                // Skip math spans nested inside already-protected constructs such as image alt text.
+                if protected
+                    .iter()
+                    .any(|r| r.start <= range.start && r.end >= range.end)
+                {
+                    continue;
+                }
                 let display = text[range.clone()].starts_with("$$");
                 protected.push(range.clone());
                 // A price pair such as "$5 and $10" is not a math span.
@@ -238,6 +245,7 @@ pub fn resolve(text: &str, rendered: Option<&RenderedMarkdown>) -> Result<RichMa
         if request.kind == "math" && omml.is_none() {
             result.fallback_count += 1;
         }
+        let asset_key = unused_media_key(text, &request.id);
         let replacement = format!(
             "![{}]({})",
             if request.kind == "math" {
@@ -245,10 +253,18 @@ pub fn resolve(text: &str, rendered: Option<&RenderedMarkdown>) -> Result<RichMa
             } else {
                 "Mermaid 图"
             },
-            request.id
+            asset_key
         );
-        // Code blocks own their closing newline; retain a block boundary.
-        let replacement = if request.display {
+        // Only wrap display math/diagrams with blank lines when standing on their own line;
+        // injecting `\n\n` inside a blockquote (`>`), list item, or table row would break it.
+        let line_start = result.text[..request.range.start]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let prefix_is_blank = result.text[line_start..request.range.start]
+            .trim()
+            .is_empty();
+        let replacement = if request.display && prefix_is_blank {
             format!("\n\n{replacement}\n\n")
         } else {
             replacement
@@ -257,7 +273,7 @@ pub fn resolve(text: &str, rendered: Option<&RenderedMarkdown>) -> Result<RichMa
             .text
             .replace_range(request.range.clone(), &replacement);
         result.assets.insert(
-            request.id.clone(),
+            asset_key,
             Asset {
                 png,
                 equation_token: unused_equation_token(text, &request.id),
@@ -270,6 +286,19 @@ pub fn resolve(text: &str, rendered: Option<&RenderedMarkdown>) -> Result<RichMa
         );
     }
     Ok(result)
+}
+
+fn unused_media_key(text: &str, id: &str) -> String {
+    if !text.contains(id) {
+        return id.to_string();
+    }
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let short = &digest[..12];
+    let mut key = format!("{id}-{short}");
+    while text.contains(&key) {
+        key.push('x');
+    }
+    key
 }
 
 fn unused_equation_token(text: &str, id: &str) -> String {
@@ -336,17 +365,22 @@ pub fn office_ir(
     resource_root: Option<&std::path::Path>,
 ) -> office_oxide::ir::DocumentIR {
     use office_oxide::ir::{DocumentIR, Element, Image, ImageFormat, Section};
-    let pattern = regex::Regex::new(r"!\[(?:公式|Mermaid 图)\]\((docsy-media-\d+)\)").unwrap();
+    let pattern =
+        regex::Regex::new(r"!\[(?:公式|Mermaid 图)\]\((docsy-media-\d+(?:-[0-9a-fx]+)?)\)").unwrap();
     let mut result = DocumentIR::from_markdown("", format);
     let mut end = 0;
+    let mut local_image_budget: usize = 0;
     for caps in pattern.captures_iter(&rich.text) {
         let found = caps.get(0).unwrap();
         if let Some(asset) = rich.assets.get(&caps[1]) {
             let text = &rich.text[end..found.start()];
             if !text.trim().is_empty() {
-                result
-                    .sections
-                    .extend(sections_with_local_images(text, format, resource_root));
+                result.sections.extend(sections_with_local_images(
+                    text,
+                    format,
+                    resource_root,
+                    &mut local_image_budget,
+                ));
             }
             let scale = (850.0 / asset.width).min(600.0 / asset.height).min(1.0);
             result.sections.push(Section {
@@ -372,82 +406,196 @@ pub fn office_ir(
         }
     }
     if !rich.text[end..].trim().is_empty() {
-        result
-            .sections
-            .extend(sections_with_local_images(&rich.text[end..], format, resource_root));
+        result.sections.extend(sections_with_local_images(
+            &rich.text[end..],
+            format,
+            resource_root,
+            &mut local_image_budget,
+        ));
     }
+    sanitize_ir_hyperlinks(&mut result);
     result
+}
+
+fn sanitize_ir_inline(content: &mut [office_oxide::ir::InlineContent]) {
+    for item in content {
+        if let office_oxide::ir::InlineContent::Text(span) = item {
+            if let Some(url) = span.hyperlink.as_deref() {
+                if !crate::markdown::safe_export_url(url, false) {
+                    span.hyperlink = None;
+                    span.hyperlink_tooltip = None;
+                }
+            }
+        }
+    }
+}
+
+fn sanitize_ir_elements(elements: &mut [office_oxide::ir::Element]) {
+    use office_oxide::ir::Element;
+    for elem in elements {
+        match elem {
+            Element::Heading(h) => sanitize_ir_inline(&mut h.content),
+            Element::Paragraph(p) => sanitize_ir_inline(&mut p.content),
+            Element::Table(t) => {
+                for row in &mut t.rows {
+                    for cell in &mut row.cells {
+                        sanitize_ir_elements(&mut cell.content);
+                    }
+                }
+            }
+            Element::List(list) => {
+                for item in &mut list.items {
+                    sanitize_ir_elements(&mut item.content);
+                    if let Some(nested) = item.nested.as_mut() {
+                        sanitize_ir_list(nested);
+                    }
+                }
+            }
+            Element::TextBox(tb) => sanitize_ir_elements(&mut tb.content),
+            Element::Footnote(n) | Element::Endnote(n) => sanitize_ir_elements(&mut n.content),
+            Element::Image(img) => {
+                if let Some(url) = img.hyperlink.as_deref() {
+                    if !crate::markdown::safe_export_url(url, false) {
+                        img.hyperlink = None;
+                    }
+                }
+            }
+            Element::ThematicBreak
+            | Element::PageBreak
+            | Element::ColumnBreak
+            | Element::CodeBlock(_)
+            | Element::Shape(_)
+            | _ => {}
+        }
+    }
+}
+
+fn sanitize_ir_list(list: &mut office_oxide::ir::List) {
+    for item in &mut list.items {
+        sanitize_ir_elements(&mut item.content);
+        if let Some(nested) = item.nested.as_mut() {
+            sanitize_ir_list(nested);
+        }
+    }
+}
+
+fn sanitize_ir_hyperlinks(ir: &mut office_oxide::ir::DocumentIR) {
+    for section in &mut ir.sections {
+        sanitize_ir_elements(&mut section.elements);
+    }
+}
+
+fn load_bounded_local_image(
+    root: &std::path::Path,
+    dest: &str,
+    cumulative_bytes: &mut usize,
+) -> Option<(Vec<u8>, u32, u32)> {
+    use std::io::Read;
+    const MAX_SINGLE: u64 = 20 * 1024 * 1024;
+    const MAX_TOTAL: usize = 128 * 1024 * 1024;
+    let path = crate::markdown::md_to_docx::safe_image_path(root, dest)?;
+    let file = std::fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SINGLE {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SINGLE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_SINGLE {
+        return None;
+    }
+    if cumulative_bytes.saturating_add(bytes.len()) > MAX_TOTAL {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32_000_000 {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let mut png = std::io::Cursor::new(Vec::new());
+    decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let png_bytes = png.into_inner();
+    if cumulative_bytes.saturating_add(png_bytes.len()) > MAX_TOTAL {
+        return None;
+    }
+    *cumulative_bytes += png_bytes.len();
+    Some((png_bytes, w, h))
 }
 
 fn sections_with_local_images(
     markdown: &str,
     format: office_oxide::DocumentFormat,
     resource_root: Option<&std::path::Path>,
+    local_image_budget: &mut usize,
 ) -> Vec<office_oxide::ir::Section> {
     use office_oxide::ir::{DocumentIR, Element, Image, ImageFormat, Section};
-    // Walk markdown once so local images stay at source order.
+    let Some(root) = resource_root else {
+        return DocumentIR::from_markdown(markdown, format).sections;
+    };
+    // Parse with pulldown-cmark so images inside fenced/indented code blocks are
+    // untouched, and remote/missing images stay intact in the surrounding text.
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let mut embedded: Vec<(Range<usize>, String, Vec<u8>, u32, u32)> = Vec::new();
+    let mut active_image: Option<(usize, String, String)> = None;
+    for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                active_image = Some((range.start, dest_url.into_string(), String::new()));
+            }
+            Event::Text(t) | Event::Code(t) if active_image.is_some() => {
+                if let Some((_, _, alt)) = active_image.as_mut() {
+                    alt.push_str(&t);
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if let Some((start, dest, alt)) = active_image.take() {
+                    if dest.is_empty()
+                        || dest.starts_with("docsy-media-")
+                        || dest.starts_with("http://")
+                        || dest.starts_with("https://")
+                    {
+                        continue;
+                    }
+                    if let Some((png, w, h)) =
+                        load_bounded_local_image(root, &dest, local_image_budget)
+                    {
+                        embedded.push((start..range.end, alt, png, w, h));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if embedded.is_empty() {
+        return DocumentIR::from_markdown(markdown, format).sections;
+    }
     let mut sections = Vec::new();
     let mut cursor = 0usize;
-    let re = regex::Regex::new(r#"!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)"#).unwrap();
-    for caps in re.captures_iter(markdown) {
-        let found = match caps.get(0) {
-            Some(m) => m,
-            None => continue,
-        };
-        let text = &markdown[cursor..found.start()];
-        if !text.trim().is_empty() {
-            sections.extend(DocumentIR::from_markdown(text, format).sections);
+    for (range, alt, png, w, h) in embedded {
+        if range.start > cursor {
+            let text = &markdown[cursor..range.start];
+            if !text.trim().is_empty() {
+                sections.extend(DocumentIR::from_markdown(text, format).sections);
+            }
         }
-        cursor = found.end();
-        let alt = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let dest = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-        if dest.is_empty() || dest.starts_with("docsy-media-") || dest.starts_with("http") {
-            continue;
-        }
-        let Some(root) = resource_root else { continue };
-        let Some(path) = crate::markdown::md_to_docx::safe_image_path(root, dest) else {
-            continue;
-        };
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        if bytes.len() > 20 * 1024 * 1024 {
-            continue;
-        }
-        let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()
-        else {
-            continue;
-        };
-        let Ok((w, h)) = reader.into_dimensions() else { continue };
-        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 32_000_000 {
-            continue;
-        }
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(128 * 1024 * 1024);
-        let Ok(decoded) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .map_err(|_| ())
-            .and_then(|r| {
-                let mut r = r;
-                r.limits(limits);
-                r.decode().map_err(|_| ())
-            })
-        else {
-            continue;
-        };
-        // Re-encode to PNG so xlsx/pptx media parts match ImageFormat::Png.
-        let mut png = std::io::Cursor::new(Vec::new());
-        if decoded
-            .write_to(&mut png, image::ImageFormat::Png)
-            .is_err()
-        {
-            continue;
-        }
+        cursor = range.end;
         let scale = (850.0 / w as f32).min(600.0 / h as f32).min(1.0);
         sections.push(Section {
             title: None,
             elements: vec![Element::Image(Image {
-                data: Some(png.into_inner()),
+                data: Some(png),
                 format: Some(ImageFormat::Png),
-                alt_text: Some(if alt.is_empty() { "图片".into() } else { alt.into() }),
+                alt_text: Some(if alt.is_empty() { "图片".into() } else { alt }),
                 display_width_emu: Some((w as f32 * scale * 9525.0) as u64),
                 display_height_emu: Some((h as f32 * scale * 9525.0) as u64),
                 ..Default::default()
@@ -691,6 +839,18 @@ mod tests {
         let html = html_fragment(&rich);
         assert_eq!(html.matches("data:image/png;base64,").count(), 3);
         assert!(!html.contains("docsy-media-"));
+    }
+
+    #[test]
+    fn office_ir_sanitizes_dangerous_hyperlinks_and_keeps_code_blocks_intact() {
+        let md = "Click [bad](javascript:alert(1)) [file](file:///etc/passwd) [ok](https://example.com)\n\n```md\n![not-an-image](local.png)\n```\n\n![remote](https://example.com/pic.png)";
+        let rich = resolve(md, None).unwrap();
+        let ir = office_ir(&rich, office_oxide::DocumentFormat::Pptx, Some(std::path::Path::new(".")));
+        let json = serde_json::to_string(&ir).unwrap();
+        assert!(!json.contains("javascript:"), "javascript link leaked into IR: {json}");
+        assert!(!json.contains("file:///"), "file link leaked into IR: {json}");
+        assert!(json.contains("https://example.com"), "safe link dropped: {json}");
+        assert!(json.contains("![not-an-image](local.png)"), "code block image syntax damaged: {json}");
     }
     #[test]
     fn real_browser_media_export() {

@@ -62,6 +62,32 @@ pub fn open_external_url(url: String) -> Result<(), DocsyError> {
     })
 }
 
+/// 打开文档预览中的安全链接：允许 http / https（需含主机名）与 mailto，拒绝 file/javascript/data 等危险协议。
+#[tauri::command]
+pub fn open_document_link(url: String) -> Result<(), DocsyError> {
+    if url.chars().any(char::is_control) {
+        return Err(DocsyError::InvalidArgument {
+            message: "链接包含非法控制字符".into(),
+        });
+    }
+    let parsed = reqwest::Url::parse(&url).map_err(|_| DocsyError::InvalidArgument {
+        message: "链接地址无效".into(),
+    })?;
+    let allowed = match parsed.scheme() {
+        "https" | "http" => parsed.host_str().is_some(),
+        "mailto" => !parsed.path().trim().is_empty(),
+        _ => false,
+    };
+    if !allowed {
+        return Err(DocsyError::InvalidArgument {
+            message: "仅支持打开 http、https 或 mailto 链接".into(),
+        });
+    }
+    open::that(parsed.as_str()).map_err(|e| DocsyError::Unknown {
+        message: e.to_string(),
+    })
+}
+
 #[tauri::command]
 pub fn write_frontend_log(level: String, target: String, message: String, context: Option<String>) {
     let ctx = context

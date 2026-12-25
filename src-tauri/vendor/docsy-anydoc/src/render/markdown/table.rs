@@ -18,13 +18,17 @@ pub(crate) fn render_table(table: &Table, rc: &Ctx) -> Option<String> {
     if table.grid.is_empty() {
         return None;
     }
-    let width = table.grid.iter().map(|r| r.len()).max().unwrap_or(0);
+    let raw_width = table.grid.iter().map(|r| r.len()).max().unwrap_or(0);
+    let max_width = (crate::package::limits::MAX_GRID_SLOTS / (table.grid.len().max(1) as u64))
+        .max(1) as usize;
+    let width = raw_width.min(max_width);
     let mut rendered: Vec<Vec<RenderedCell>> = table
         .grid
         .iter()
         .map(|row| {
             let mut cells: Vec<RenderedCell> = row
                 .iter()
+                .take(width)
                 .map(|slot| match slot {
                     CellSlot::Origin(cell) => {
                         RenderedCell { text: render_cell(cell, rc), covered_span: false }

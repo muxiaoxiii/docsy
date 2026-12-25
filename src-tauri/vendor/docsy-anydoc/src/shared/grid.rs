@@ -142,7 +142,7 @@ pub fn build_edge_table(rows: Vec<GridRow>) -> Result<Option<Block>, ConvertErro
             }
         }
     }
-    let mut table = builder.finish(TableKind::Data);
+    let mut table = builder.try_finish(TableKind::Data)?;
     if table.grid.is_empty() {
         return Ok(None);
     }

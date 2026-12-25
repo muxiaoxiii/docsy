@@ -155,11 +155,14 @@ fn walk_shapes(
     Ok(())
 }
 
-/// Collapse a title frame's paragraphs into one slide heading.
+/// Collapse a title frame's paragraphs or headings into one slide heading.
 fn push_title_heading(inner: Vec<Block>, blocks: &mut Vec<Block>) {
     let mut inlines: Vec<Inline> = Vec::new();
     for block in inner {
-        let Block::Paragraph(para) = block else { continue };
+        let para = match block {
+            Block::Paragraph(para) | Block::Heading { content: para, .. } => para,
+            _ => continue,
+        };
         if inlines_are_empty(&para) {
             continue;
         }

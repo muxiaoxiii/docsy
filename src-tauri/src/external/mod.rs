@@ -248,6 +248,13 @@ pub fn command_output_with_timeout(
 
     loop {
         drain_output_chunks(&rx, &mut stdout, &mut stderr, &mut dummy_activity);
+        if let Err(cancel_err) = crate::operations::check_current_cancelled() {
+            child.kill().ok();
+            child.wait().ok();
+            join_reader(stdout_reader);
+            join_reader(stderr_reader);
+            return Err(cancel_err);
+        }
         if child.try_wait()?.is_some() {
             let status = child.wait()?;
             join_reader(stdout_reader);

@@ -102,10 +102,17 @@ fn run_pdftotext_cancellable(
     }
 
     loop {
-        if token.is_some_and(|token| token.is_cancelled()) {
-            if let (Some(registry), Some(operation_id)) = (registry, operation_id) {
-                let _ = registry.cancel(operation_id);
+        if token.is_some_and(|token| token.is_cancelled())
+            || crate::operations::check_current_cancelled().is_err()
+        {
+            let killed_via_registry = if let (Some(registry), Some(operation_id)) =
+                (registry, operation_id)
+            {
+                registry.cancel(operation_id)
             } else {
+                false
+            };
+            if !killed_via_registry {
                 let _ = child.kill();
             }
             let _ = child.wait();
@@ -181,12 +188,14 @@ fn for_each_text_page(
         if read == 0 {
             break;
         }
-        if buffer.last() == Some(&b'\x0c') {
+        let had_form_feed = buffer.last() == Some(&b'\x0c');
+        if had_form_feed {
             buffer.pop();
         }
-        // pdftotext 使用 UTF-8 输出；遇到损坏字节时使用替换字符保留其他可读内容。
+        // pdftotext 在每页后写入 `\x0c`，末尾 EOF 后若不再有字节则自然结束；
+        // 仅跳过无 `\x0c` 的尾随空段，不吞掉真正空白的末页（如末页为扫描图）。
         let raw = String::from_utf8_lossy(&buffer);
-        if raw.is_empty() && read > 0 && reader.fill_buf()?.is_empty() {
+        if !had_form_feed && raw.is_empty() && reader.fill_buf()?.is_empty() {
             break;
         }
         let lines = raw.lines().map(ToOwned::to_owned).collect::<Vec<_>>();
@@ -250,9 +259,18 @@ fn edge_line_keys(lines: &[String]) -> Vec<(usize, EdgeLineKey)> {
     keys
 }
 
-fn detect_repeating_edge_lines(path: &Path, first_page: u32) -> Result<HashSet<EdgeLineKey>> {
+fn detect_repeating_edge_lines(
+    path: &Path,
+    first_page: u32,
+    token: Option<&CancellationToken>,
+) -> Result<HashSet<EdgeLineKey>> {
     let mut occurrences: HashMap<EdgeLineKey, HashSet<u32>> = HashMap::new();
     let page_count = for_each_text_page(path, first_page, |page, lines| {
+        if token.is_some_and(CancellationToken::is_cancelled)
+            || crate::operations::check_current_cancelled().is_err()
+        {
+            anyhow::bail!("操作已取消");
+        }
         for (_, key) in edge_line_keys(&lines) {
             occurrences.entry(key).or_default().insert(page);
         }
@@ -261,9 +279,16 @@ fn detect_repeating_edge_lines(path: &Path, first_page: u32) -> Result<HashSet<E
     if page_count < 2 {
         return Ok(HashSet::new());
     }
+    // 2 页文档要求 2/2 出现；>=3 页要求覆盖至少 40% 页数（且不少于 2 页），
+    // 避免多页文档里偶发相同的章节标题/合计行被当成页眉页脚误删。
+    let min_pages = if page_count == 2 {
+        2
+    } else {
+        ((page_count as usize * 40).div_ceil(100)).max(2)
+    };
     Ok(occurrences
         .into_iter()
-        .filter_map(|(key, pages)| (pages.len() >= 2).then_some(key))
+        .filter_map(|(key, pages)| (pages.len() >= min_pages).then_some(key))
         .collect())
 }
 
@@ -353,26 +378,22 @@ pub fn convert_pdf_text_layer(
         operation_id,
         token,
     )?;
-    let repeating_edges = detect_repeating_edge_lines(temp_guard.path(), first_page)?;
+    let repeating_edges = detect_repeating_edge_lines(temp_guard.path(), first_page, token)?;
     let output_path = crate::markdown::output_path_for(&input_path, output_dir, "md")?;
-    let render_result = render_markdown(
+    let staged_path = crate::util::fs::sibling_temp_path(&output_path, "docsy-pdf-md");
+    let staged_guard = crate::util::fs::TempPathGuard::new(staged_path.clone());
+    let (pages_with_text, empty_pages) = render_markdown(
         temp_guard.path(),
-        &output_path,
+        staged_guard.path(),
         first_page,
         &repeating_edges,
         token,
-    );
-    let (pages_with_text, empty_pages) = match render_result {
-        Ok(result) => result,
-        Err(error) => {
-            let _ = std::fs::remove_file(&output_path);
-            return Err(error);
-        }
-    };
+    )?;
     if pages_with_text == 0 {
-        let _ = std::fs::remove_file(&output_path);
         anyhow::bail!("没有读取到可靠的 PDF 文本层。该文件可能是扫描件，当前无法转换为 Markdown。");
     }
+    crate::util::fs::replace_file(staged_guard.path(), &output_path)
+        .with_context(|| format!("发布 PDF Markdown 失败: {}", output_path.display()))?;
 
     let input_size = std::fs::metadata(&input_path)
         .with_context(|| format!("无法读取输入文件信息: {input}"))?
@@ -548,7 +569,7 @@ mod tests {
         ));
         std::fs::write(&path, "证据 13\n\n— 1 —\u{000c}证据 14\n\n— 2 —\u{000c}").unwrap();
 
-        let repeated = detect_repeating_edge_lines(&path, 1).unwrap();
+        let repeated = detect_repeating_edge_lines(&path, 1, None).unwrap();
         let page_one = vec!["证据 13".into(), "".into(), "— 1 —".into()];
         let page_two = vec!["证据 14".into(), "".into(), "— 2 —".into()];
         assert!(is_page_text_empty(&clean_page_lines(&page_one, &repeated)));
@@ -598,5 +619,36 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("操作已取消"));
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn empty_final_scanned_page_is_preserved_and_rare_edge_lines_survive() {
+        let dir = temp_test_dir("empty-last");
+        std::fs::create_dir_all(&dir).unwrap();
+        let txt = dir.join("pages.txt");
+        let content = [
+            "页眉\n小计\n第一页正文\n",
+            "页眉\n第二页正文\n",
+            "页眉\n第三页正文\n",
+            "页眉\n小计\n第四页正文\n",
+            "页眉\n第五页正文\n",
+            "",
+        ]
+        .join("\u{000c}")
+            + "\u{000c}";
+        std::fs::write(&txt, content).unwrap();
+
+        let mut seen_pages = Vec::new();
+        for_each_text_page(&txt, 1, |p, _| {
+            seen_pages.push(p);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen_pages, vec![1, 2, 3, 4, 5, 6], "final empty page was dropped");
+
+        let repeated = detect_repeating_edge_lines(&txt, 1, None).unwrap();
+        let cleaned = clean_page_lines(&["页眉".into(), "小计".into(), "正文".into()], &repeated);
+        assert_eq!(cleaned, vec!["小计", "正文"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -6,8 +6,8 @@
 
 use super::controls::read_vml_checkboxes;
 use super::xlsx::{
-    CellFormat, MAX_COLS, MAX_ROWS, SHARED_STRINGS_REL, SheetContent, build_table, format_as_text,
-    render_number, resolve_format, sibling_part_name,
+    CellFormat, MAX_COLS, MAX_ROWS, SHARED_STRINGS_REL, SheetContent, build_table,
+    charge_text_bytes, format_as_text, render_number, resolve_format, sibling_part_name,
 };
 use super::{error_literal, rk_number};
 use crate::error::ConvertError;
@@ -17,7 +17,7 @@ use crate::package::relationships::{read_rels, rel_type, rels_part_for};
 use crate::package::{Package, path};
 use crate::shared::binary::utf16le_units;
 use crate::shared::text::clean_text;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // MS-XLSB record type values (section 2.3, "By Number").
 const BRT_ROW_HDR: u16 = 0;
@@ -61,13 +61,18 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
     // Visible sheets in workbook order, resolved to their parts exactly as
     // in xlsx: by relationship id, never by conventional part name.
     let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut seen_parts: HashSet<String> = HashSet::new();
     for (name, rid) in bundles {
         let Some(target) = wb_rels.internal_target(&rid) else {
             log::warn!("skipping sheet {name:?} with no worksheet relationship");
             continue;
         };
         match path::resolve(wb_part, target) {
-            Ok(t) => sheets.push((name, t.path)),
+            Ok(t) => {
+                if seen_parts.insert(t.path.clone()) {
+                    sheets.push((name, t.path));
+                }
+            }
             Err(e) => log::warn!("skipping sheet {name:?} with unresolvable target: {e}"),
         }
     }
@@ -77,9 +82,11 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
     let mut failed = 0usize;
     // One budget for the workbook, so sheets cannot multiply the cap.
     let mut slots = 0u64;
+    let mut text_bytes = 0u64;
     for (name, part) in &sheets {
-        let content =
-            pkg.optional_part(part)?.map(|bytes| read_sheet(&bytes, &shared, &xfs, date1904));
+        let content = pkg
+            .optional_part(part)?
+            .map(|bytes| read_sheet(&bytes, &shared, &xfs, date1904, &mut text_bytes));
         let mut content = match content {
             Some(Ok(c)) => c,
             Some(Err(e)) if e.is_fatal() => return Err(e),
@@ -219,6 +226,7 @@ fn read_sheet(
     shared: &[String],
     xfs: &[CellFormat],
     date1904: bool,
+    text_bytes: &mut u64,
 ) -> Result<SheetContent, ConvertError> {
     let mut out = SheetContent::default();
     let mut row: Option<u32> = None;
@@ -273,6 +281,7 @@ fn read_sheet(
                 let fmt = xfs.get(style as usize).unwrap_or(&CellFormat::General);
                 let text = cell_text(id, &mut f, fmt, shared, date1904)?;
                 if !text.is_empty() {
+                    charge_text_bytes(text_bytes, text.len())?;
                     out.cells.insert((r, col), text);
                 }
             }

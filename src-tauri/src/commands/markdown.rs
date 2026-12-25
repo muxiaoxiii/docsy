@@ -1,7 +1,13 @@
 use crate::commands::{run_blocking, run_managed};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-const PDF_TEXT_LAYER_OPERATION_ID: &str = "convert_pdf_text_layer:auto";
+static PDF_TEXT_LAYER_OP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_pdf_text_layer_op_id() -> String {
+    let seq = PDF_TEXT_LAYER_OP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("convert_pdf_text_layer:{}:{seq}", std::process::id())
+}
 
 /// convert_pdf_text_layer 的返回结果（snake_case JSON，前端按此对接）。
 #[derive(Debug, Serialize)]
@@ -24,24 +30,30 @@ pub async fn convert_pdf_text_layer(
     output_dir: Option<String>,
     start_page: Option<u32>,
     end_page: Option<u32>,
+    operation_id: Option<String>,
 ) -> Result<PdfTextLayerResult, String> {
+    let op_id = operation_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(next_pdf_text_layer_op_id);
+    let op_id_for_task = op_id.clone();
     let result = run_managed(
         &manager,
         "convert_pdf_text_layer",
-        Some(PDF_TEXT_LAYER_OPERATION_ID.to_string()),
+        Some(op_id),
         move |token| {
-        if token.is_cancelled() {
-            anyhow::bail!("操作已取消");
-        }
-        crate::markdown::pdf_to_md::convert_pdf_text_layer(
-            &input,
-            output_dir.as_deref(),
-            start_page,
-            end_page,
-            Some(PDF_TEXT_LAYER_OPERATION_ID),
-            Some(&token),
-        )
-    })
+            if token.is_cancelled() {
+                anyhow::bail!("操作已取消");
+            }
+            crate::markdown::pdf_to_md::convert_pdf_text_layer(
+                &input,
+                output_dir.as_deref(),
+                start_page,
+                end_page,
+                Some(&op_id_for_task),
+                Some(&token),
+            )
+        },
+    )
     .await?;
     Ok(PdfTextLayerResult {
         output_path: result.output_path,
@@ -77,18 +89,24 @@ pub struct ConvertMarkdownTextResult {
     pub output_size: u64,
 }
 
-/// 粘贴 Markdown 文本直接转换为 docx / html。
+/// 粘贴 Markdown 文本直接转换为 docx / xlsx / pptx / html（受 OperationManager 管理，支持取消）。
 /// Tauri 参数 camelCase 约定：JS 端传 outputDir / fileStem。
 #[tauri::command]
 pub async fn convert_markdown_text(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     text: String,
     format: String,
     output_dir: Option<String>,
     file_stem: Option<String>,
     docx_style: Option<String>,
     rendered_media: Option<crate::markdown::media::RenderedMarkdown>,
+    operation_id: Option<String>,
 ) -> Result<ConvertMarkdownTextResult, String> {
-    let result = run_blocking(move || {
+    let op_id = operation_id.filter(|id| !id.trim().is_empty());
+    let result = run_managed(&manager, "convert_markdown_text", op_id, move |token| {
+        if token.is_cancelled() {
+            anyhow::bail!("操作已取消");
+        }
         crate::markdown::convert_text_with_media(
             &text,
             &format,
@@ -110,6 +128,7 @@ pub async fn convert_markdown_text(
 
 #[tauri::command]
 pub async fn convert_markdown(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     input: String,
     input_encoding: Option<String>,
     output_dir: Option<String>,
@@ -117,8 +136,13 @@ pub async fn convert_markdown(
     output_format: Option<String>,
     docx_style: Option<String>,
     rendered_media: Option<crate::markdown::media::RenderedMarkdown>,
+    operation_id: Option<String>,
 ) -> Result<ConvertMarkdownResult, String> {
-    let result = run_blocking(move || {
+    let op_id = operation_id.filter(|id| !id.trim().is_empty());
+    let result = run_managed(&manager, "convert_markdown", op_id, move |token| {
+        if token.is_cancelled() {
+            anyhow::bail!("操作已取消");
+        }
         crate::markdown::convert_with_media(
             &input,
             output_dir.as_deref(),
@@ -139,6 +163,31 @@ pub async fn convert_markdown(
         output_size: result.output_size,
         warning: result.warning,
     })
+}
+
+/// 读取用户选定的 Markdown 文件用于复制到剪贴板，复用与转换一致的 16 MB 限额与严格编码解码，
+/// 避免 `plugin-fs` 默认作用域拦截拖拽/外部盘路径。
+#[tauri::command]
+pub async fn read_markdown_for_copy(
+    input: String,
+    input_encoding: Option<String>,
+) -> Result<String, String> {
+    run_blocking(move || {
+        let path = std::path::Path::new(&input);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "md" | "markdown" | "mdown" | "mkdn" | "mdwn" | "mdtxt"
+        ) {
+            anyhow::bail!("仅支持读取 Markdown 文件用于复制");
+        }
+        crate::markdown::encoding::read_markdown(path, input_encoding.as_deref())
+    })
+    .await
 }
 
 /// Read-only plan: only mathematical/diagram sources are sent to the local renderer.

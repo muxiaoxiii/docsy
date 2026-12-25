@@ -142,8 +142,8 @@ fn strip_css_comments(css: &str) -> String {
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
-        match rest[start..].find("*/") {
-            Some(end) => rest = &rest[start + end + 2..],
+        match rest[start + 2..].find("*/") {
+            Some(end) => rest = &rest[start + 2 + end + 2..],
             None => return out,
         }
     }
@@ -681,7 +681,7 @@ impl Builder<'_> {
                 header_rows += 1;
             }
         }
-        let mut table = builder.finish(TableKind::Data);
+        let mut table = builder.try_finish(TableKind::Data)?;
         if table.grid.is_empty() {
             return Ok(None);
         }
@@ -919,5 +919,11 @@ mod tests {
         assert!(matches!(&t.grid[0][0], CellSlot::Origin(c) if c.row_span == 2));
         assert!(matches!(t.grid[1][0], CellSlot::Covered { origin_row: 0, origin_col: 0 }));
         assert!(matches!(&t.grid[2][0], CellSlot::Origin(_)), "next group must not be covered");
+    }
+
+    #[test]
+    fn strip_css_comments_handles_slash_star_slash() {
+        assert_eq!(strip_css_comments("a/*/b*/c"), "ac");
+        assert_eq!(strip_css_comments("a/*unclosed"), "a");
     }
 }

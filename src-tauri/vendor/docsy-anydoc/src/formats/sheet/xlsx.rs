@@ -47,8 +47,10 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
         Styles::read(sibling_part(pkg, &wb_rels, wb_part, rel_type::STYLES, "styles.xml")?);
 
     // Visible sheets in workbook order; hidden and veryHidden sheets are
-    // omitted entirely, heading included.
+    // omitted entirely, heading included. Duplicate part targets are skipped
+    // so crafted workbooks cannot repeat one giant sheet endlessly.
     let mut sheets: Vec<(String, String)> = Vec::new();
+    let mut seen_parts: HashSet<String> = HashSet::new();
     for sheet in workbook
         .first_descendant(ns::SML, "sheets")
         .into_iter()
@@ -65,7 +67,11 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
             continue;
         };
         match path::resolve(wb_part, target) {
-            Ok(t) => sheets.push((name, t.path)),
+            Ok(t) => {
+                if seen_parts.insert(t.path.clone()) {
+                    sheets.push((name, t.path));
+                }
+            }
             Err(e) => log::warn!("skipping sheet {name:?} with unresolvable target: {e}"),
         }
     }
@@ -75,6 +81,7 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
     let mut failed = 0usize;
     // One budget for the workbook, so sheets cannot multiply the cap.
     let mut slots = 0u64;
+    let mut text_bytes = 0u64;
     for (name, part) in &sheets {
         let worksheet = pkg.optional_xml_part(part)?;
         let Some(worksheet) = worksheet.as_ref().and_then(|r| r.find(ns::SML, "worksheet")) else {
@@ -82,7 +89,7 @@ pub(super) fn parse(pkg: &mut Package, wb_part: &str) -> Result<Document, Conver
             failed += 1;
             continue;
         };
-        let mut content = read_sheet(worksheet, &shared, &styles, date1904);
+        let mut content = read_sheet(worksheet, &shared, &styles, date1904, &mut text_bytes)?;
         content.checkboxes = read_vml_checkboxes(pkg, part)?;
         let Some(table) = build_table(content, &mut slots)? else {
             continue;
@@ -245,12 +252,26 @@ pub(super) struct SheetContent {
     pub(super) merges: Vec<(u32, u32, u32, u32)>,
 }
 
+/// Charge materialized cell text bytes against the workbook-wide budget so
+/// shared-string or format-code amplification cannot exhaust memory.
+pub(super) fn charge_text_bytes(budget: &mut u64, bytes: usize) -> Result<(), ConvertError> {
+    *budget = budget.saturating_add(bytes as u64);
+    if *budget > limits::MAX_EXPANSION_TEXT_BYTES {
+        return Err(ConvertError::ResourceLimit {
+            limit: "max_expansion_text_bytes",
+            detail: "workbook materialized cell text exceeds the memory budget".into(),
+        });
+    }
+    Ok(())
+}
+
 fn read_sheet(
     worksheet: &Element,
     shared: &[String],
     styles: &Styles,
     date1904: bool,
-) -> SheetContent {
+    text_bytes: &mut u64,
+) -> Result<SheetContent, ConvertError> {
     let mut out = SheetContent::default();
     for cols in worksheet.find_all(ns::SML, "cols") {
         for col in cols.find_all(ns::SML, "col") {
@@ -298,6 +319,7 @@ fn read_sheet(
             }
             let text = cell_text(c, shared, styles, date1904);
             if !text.is_empty() {
+                charge_text_bytes(text_bytes, text.len())?;
                 out.cells.insert((cr, cc), text);
             }
         }
@@ -314,7 +336,7 @@ fn read_sheet(
             out.merges.push(region);
         }
     }
-    out
+    Ok(out)
 }
 
 /// A cell's rendered text, per its `t` type and resolved number format.
@@ -527,7 +549,7 @@ pub(super) fn build_table(
         }
     }
     // A spreadsheet marks no header row, so the shape of the data decides.
-    let mut table = builder.finish(TableKind::Data);
+    let mut table = builder.try_finish(TableKind::Data)?;
     if table.grid.is_empty() {
         return Ok(None);
     }
@@ -843,18 +865,17 @@ mod tests {
     }
 
     #[test]
-    fn unresolvable_numfmt_ids_render_general() {
-        // Id 5 is not an implied built-in and id 30 is locale-specific:
-        // with no numFmt element the code is unknown, and guessing (a
-        // currency format, a date shape) would be worse than General.
+    fn unresolvable_numfmt_ids_render_general_and_cjk_date_ids_render_iso() {
+        // Id 5 and id 80 are unresolved currency/locale codes -> General.
+        // Id 30 is a CJK built-in date format -> ISO date.
         let wb = Wb {
-            styles: Some(r#"<cellXfs><xf numFmtId="5"/><xf numFmtId="30"/></cellXfs>"#),
+            styles: Some(r#"<cellXfs><xf numFmtId="5"/><xf numFmtId="80"/><xf numFmtId="30"/></cellXfs>"#),
             ..one_sheet(
-                r#"<sheetData><row r="1"><c r="A1" s="0"><v>1234.5</v></c><c r="B1" s="1"><v>1234.5</v></c></row></sheetData>"#,
+                r#"<sheetData><row r="1"><c r="A1" s="0"><v>1234.5</v></c><c r="B1" s="1"><v>1234.5</v></c><c r="C1" s="2"><v>46096</v></c></row></sheetData>"#,
             )
         };
         let doc = parse(&wb.build()).unwrap();
-        assert_eq!(texts(first_table(&doc)), vec![vec!["1234.5", "1234.5"]]);
+        assert_eq!(texts(first_table(&doc)), vec![vec!["1234.5", "1234.5", "2026-03-15"]]);
     }
 
     #[test]

@@ -6,11 +6,11 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-use crate::util::fs::unique_output_path;
+use crate::util::fs::{replace_file, sibling_temp_path, TempPathGuard};
 
 /// Convert an HTML file to Markdown beside the input (or into `output_dir`).
-pub fn convert(input: &Path, output_dir: Option<&str>) -> Result<String> {
-    let html = std::fs::read_to_string(input)
+pub fn convert(input: &Path, output_dir: Option<&str>, input_encoding: Option<&str>) -> Result<String> {
+    let html = crate::markdown::encoding::read_markdown(input, input_encoding)
         .with_context(|| format!("无法读取 HTML 文件: {}", input.display()))?;
     if html.trim().is_empty() {
         anyhow::bail!("HTML 文件没有可提取的内容: {}", input.display());
@@ -25,9 +25,6 @@ pub fn convert(input: &Path, output_dir: Option<&str>) -> Result<String> {
             "svg",
             "canvas",
             "nav",
-            "header",
-            "footer",
-            "aside",
         ])
         .build();
     let markdown = converter
@@ -56,9 +53,13 @@ pub fn convert(input: &Path, output_dir: Option<&str>) -> Result<String> {
         .file_stem()
         .and_then(|s| s.to_str())
         .context("无法解析 HTML 文件名")?;
-    let output = unique_output_path(&dir, stem, "md");
-    std::fs::write(&output, &normalized)
-        .with_context(|| format!("无法写入 Markdown 文件: {}", output.display()))?;
+    let output = crate::markdown::unique_markdown_output_path(&dir, stem);
+    let staged = sibling_temp_path(&output, "docsy-html-md");
+    let staged_guard = TempPathGuard::new(staged.clone());
+    std::fs::write(&staged, &normalized)
+        .with_context(|| format!("无法写入 Markdown 临时文件: {}", staged.display()))?;
+    replace_file(staged_guard.path(), &output)
+        .with_context(|| format!("无法发布 Markdown 文件: {}", output.display()))?;
     Ok(output.display().to_string())
 }
 
@@ -98,7 +99,7 @@ mod tests {
         )
         .unwrap();
 
-        let out = convert(&input, None).unwrap();
+        let out = convert(&input, None, None).unwrap();
         let md = std::fs::read_to_string(&out).unwrap();
         assert!(md.contains("# 标题"), "heading: {md}");
         assert!(md.contains("加粗"), "bold text: {md}");
@@ -113,12 +114,26 @@ mod tests {
     }
 
     #[test]
+    fn preserves_header_footer_aside_and_explicit_encoding() {
+        let dir = std::env::temp_dir().join(format!("docsy-html-enc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("gbk.html");
+        let html = "<html><body><header><h1>案号标题</h1></header><aside>补充说明</aside><footer>落款日期</footer></body></html>";
+        let (encoded, _, _) = encoding_rs::GB18030.encode(html);
+        std::fs::write(&input, &encoded).unwrap();
+        let out = convert(&input, None, Some("gb18030")).unwrap();
+        let md = std::fs::read_to_string(&out).unwrap();
+        assert!(md.contains("案号标题") && md.contains("补充说明") && md.contains("落款日期"), "{md}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn rejects_empty_html() {
         let dir = std::env::temp_dir().join(format!("docsy-html-empty-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("empty.html");
         std::fs::write(&input, "   \n").unwrap();
-        let err = convert(&input, None).unwrap_err().to_string();
+        let err = convert(&input, None, None).unwrap_err().to_string();
         assert!(err.contains("没有可提取") || err.contains("未从 HTML"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }

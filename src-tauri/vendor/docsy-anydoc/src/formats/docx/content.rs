@@ -450,15 +450,20 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
     }
 
     fn hyperlink_link_target(&self, link: &Element) -> Option<LinkTarget> {
+        let anchor = link.attr(ns::W, "anchor").filter(|a| !a.is_empty());
         if let Some(id) = link.attr_qualified(ns::R, "id")
             && let Some(rel) = self.ctx.rels.get(id)
         {
+            let target = match anchor {
+                Some(a) if !rel.target.contains('#') => format!("{}#{a}", rel.target),
+                _ => rel.target.clone(),
+            };
             return Some(crate::shared::fields::classify_rel_target(
                 rel.mode == TargetMode::External,
-                &rel.target,
+                &target,
             ));
         }
-        link.attr(ns::W, "anchor").map(|a| LinkTarget::Anchor(a.to_string()))
+        anchor.map(|a| LinkTarget::Anchor(a.to_string()))
     }
 
     fn walk_run(&mut self, run: &Element) -> Result<(), ConvertError> {
@@ -502,6 +507,7 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
                     }
                 }
                 "tab" | "ptab" => self.push(Inline::Text { text: " ".into(), style: Style::PLAIN }),
+                "noBreakHyphen" => self.push(Inline::Text { text: "-".into(), style }),
                 // Markdown has no pages or columns, but every w:br still
                 // separates the runs around it: dropping a page break
                 // outright would join the words on either side. One left at
@@ -548,15 +554,29 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
     /// attachments at this position; images/charts/diagrams/objects resolve
     /// through relationships.
     fn walk_drawing(&mut self, elem: &Element) -> Result<(), ConvertError> {
-        // Text boxes first: their content is the drawing's content.
+        // Text boxes first: their content is the drawing's content. Also collect
+        // any sibling images outside `w:txbxContent` (e.g. inside `wpg:wgp` groups).
         let mut boxes = Vec::new();
-        collect_text_boxes(elem, &mut boxes);
+        collect_text_boxes(elem, self.ctx, &mut boxes);
+        let mut extra_blips = Vec::new();
         if !boxes.is_empty() {
+            collect_blips_outside_txbx(elem, self.ctx, &mut extra_blips);
             let mut blocks = Vec::new();
             for tb in boxes {
                 blocks.extend(parse_blocks(tb, self.ctx)?);
             }
             self.push_blocks(blocks);
+            for (alt, rel_id) in extra_blips {
+                if let Some(source) = crate::shared::assets::rel_image_source(
+                    self.ctx.pkg,
+                    &self.ctx.rels,
+                    &self.ctx.base_part,
+                    self.ctx.assets,
+                    rel_id,
+                )? {
+                    self.push(Inline::Image { alt, source });
+                }
+            }
             return Ok(());
         }
 
@@ -605,33 +625,27 @@ impl<'a, 'b, 'e> InlineWalker<'a, 'b, 'e> {
             return Ok(());
         }
 
-        // Bitmap images: DrawingML blip or VML imagedata.
-        let image_rel = elem
-            .first_descendant(ns::A, "blip")
-            .and_then(|b| {
-                b.attr_qualified(ns::R, "embed").or_else(|| b.attr_qualified(ns::R, "link"))
-            })
-            .or_else(|| {
-                elem.first_descendant(ns::VML, "imagedata")
-                    .and_then(|i| i.attr_qualified(ns::R, "id"))
-            });
-        if let Some(rel_id) = image_rel {
-            // External-mode targets (`r:link`) become external image
-            // sources; embedded targets are retained as assets.
-            let source = crate::shared::assets::rel_image_source(
-                self.ctx.pkg,
-                &self.ctx.rels,
-                &self.ctx.base_part,
-                self.ctx.assets,
-                rel_id,
-            )?;
-            match source {
-                Some(source) => self.push(Inline::Image { alt: descr, source }),
-                None => {
-                    if !descr.trim().is_empty() {
-                        self.push(Inline::Image { alt: descr, source: ImageSource::Unavailable });
-                    }
+        // Bitmap images: DrawingML blip or VML imagedata (supports grouped shapes).
+        let mut blips = Vec::new();
+        collect_blips_outside_txbx(elem, self.ctx, &mut blips);
+        if !blips.is_empty() {
+            let mut emitted = false;
+            for (alt_override, rel_id) in blips {
+                let alt = if alt_override.is_empty() { descr.clone() } else { alt_override };
+                let source = crate::shared::assets::rel_image_source(
+                    self.ctx.pkg,
+                    &self.ctx.rels,
+                    &self.ctx.base_part,
+                    self.ctx.assets,
+                    rel_id,
+                )?;
+                if let Some(source) = source {
+                    self.push(Inline::Image { alt, source });
+                    emitted = true;
                 }
+            }
+            if !emitted && !descr.trim().is_empty() {
+                self.push(Inline::Image { alt: descr, source: ImageSource::Unavailable });
             }
             return Ok(());
         }
@@ -716,18 +730,63 @@ fn pieces_into_blocks(pieces: Vec<Piece>) -> Vec<Block> {
     blocks
 }
 
-/// Find text-box content (`w:txbxContent`) in a drawing or VML pict, skipping
-/// `mc:Fallback` so AlternateContent shapes aren't collected twice.
-fn collect_text_boxes<'e>(elem: &'e Element, out: &mut Vec<&'e Element>) {
+/// Find text-box content (`w:txbxContent`) in a drawing or VML pict,
+/// honoring `mc:AlternateContent` branch selection.
+fn collect_text_boxes<'e>(elem: &'e Element, ctx: &Ctx, out: &mut Vec<&'e Element>) {
     for child in elem.child_elems() {
+        if child.is(ns::MC, "AlternateContent") {
+            if let Some(branch) = ctx.alternate_branch(child) {
+                collect_text_boxes(branch, ctx, out);
+            }
+            continue;
+        }
         if child.is(ns::MC, "Fallback") {
             continue;
         }
         if child.is(ns::W, "txbxContent") {
             out.push(child);
         } else {
-            collect_text_boxes(child, out);
+            collect_text_boxes(child, ctx, out);
         }
+    }
+}
+
+/// Collect DrawingML blips and VML imagedata elements outside `w:txbxContent`,
+/// honoring `mc:AlternateContent` so grouped shapes do not lose sibling images.
+fn collect_blips_outside_txbx<'e>(
+    elem: &'e Element,
+    ctx: &Ctx,
+    out: &mut Vec<(String, &'e str)>,
+) {
+    for child in elem.child_elems() {
+        if child.is(ns::W, "txbxContent") {
+            continue;
+        }
+        if child.is(ns::MC, "AlternateContent") {
+            if let Some(branch) = ctx.alternate_branch(child) {
+                collect_blips_outside_txbx(branch, ctx, out);
+            }
+            continue;
+        }
+        if child.is(ns::MC, "Fallback") {
+            continue;
+        }
+        if child.is(ns::A, "blip") {
+            if let Some(rel_id) = child
+                .attr_qualified(ns::R, "embed")
+                .or_else(|| child.attr_qualified(ns::R, "link"))
+            {
+                out.push((String::new(), rel_id));
+            }
+            continue;
+        }
+        if child.is(ns::VML, "imagedata") {
+            if let Some(rel_id) = child.attr_qualified(ns::R, "id") {
+                out.push((String::new(), rel_id));
+            }
+            continue;
+        }
+        collect_blips_outside_txbx(child, ctx, out);
     }
 }
 
@@ -775,15 +834,27 @@ pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, Conver
     }
     // Active vertical-merge chains by grid column.
     let mut active: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut active_slots = 0u64;
     let rows_len = matrix.len();
     for r in 0..rows_len {
         let mut col = 0usize;
         let mut next_active: Vec<(usize, (usize, usize))> = Vec::new();
+        let mut incremented_in_row: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
         for i in 0..matrix[r].len() {
             let (covered, span) = (matrix[r][i].covered, matrix[r][i].col_span);
+            active_slots = active_slots.saturating_add(span as u64);
+            if active_slots > crate::package::limits::MAX_GRID_SLOTS {
+                return Err(ConvertError::ResourceLimit {
+                    limit: "max_grid_slots",
+                    detail: "DOCX table vertical-merge extent exceeds grid slot budget".into(),
+                });
+            }
             if covered {
                 if let Some(&(orow, oidx)) = active.get(&col) {
-                    matrix[orow][oidx].row_span += 1;
+                    if incremented_in_row.insert((orow, oidx)) {
+                        matrix[orow][oidx].row_span += 1;
+                    }
                     for c in col..col + span {
                         next_active.push((c, (orow, oidx)));
                     }
@@ -826,7 +897,7 @@ pub(super) fn parse_table(tbl: &Element, ctx: &Ctx) -> Result<Vec<Block>, Conver
             }
         }
     }
-    let mut table = builder.finish(TableKind::Data);
+    let mut table = builder.try_finish(TableKind::Data)?;
     if table.grid.is_empty() {
         return Ok(Vec::new());
     }
@@ -860,7 +931,7 @@ fn collect_row_cells<'e>(parent: &'e Element, cells: &mut Vec<TcInfo<'e>>) {
                     && let Some(prev) = cells.last_mut()
                     && !prev.covered
                 {
-                    prev.col_span += col_span;
+                    prev.col_span = prev.col_span.saturating_add(col_span).min(1000);
                     prev.merged.push(child);
                     continue;
                 }

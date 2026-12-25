@@ -9,9 +9,23 @@ use docx_rs::{
     TableCellBorder, TableCellBorderPosition, TableCellBorders, TableCellMargins, TableLayoutType,
     TableRow, WidthType,
 };
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+
+/// Strip characters forbidden by XML 1.0 (controls except \t, \n, \r, plus U+FFFE/U+FFFF)
+/// so Word/WPS never reject generated OOXML files as corrupt.
+pub(crate) fn strip_xml_control_chars(s: &str) -> Cow<'_, str> {
+    let bad = |c: char| {
+        matches!(c, '\u{0000}'..='\u{0008}' | '\u{000B}' | '\u{000C}' | '\u{000E}'..='\u{001F}' | '\u{FFFE}' | '\u{FFFF}')
+    };
+    if !s.chars().any(bad) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.chars().filter(|&c| !bad(c)).collect())
+    }
+}
 
 /// Markdown 生成 DOCX 的版式预设。只影响新生成文件，不会改写导入的文档。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,16 +256,18 @@ fn mono_fonts() -> RunFonts {
 const MAX_IMAGE_WIDTH_EMU: u32 = 5_500_000;
 const EMU_PER_PX: u32 = 9525;
 
-/// 行内样式状态。
+/// 行内样式状态（使用嵌套深度计数，防止嵌套 `**a *b* c**` 提前清除外层格式）。
 #[derive(Default, Clone, Copy)]
 struct InlineState {
-    bold: bool,
-    italic: bool,
-    strike: bool,
+    bold: usize,
+    italic: usize,
+    strike: usize,
 }
 
 struct ListCtx {
     num_id: usize,
+    /// 宽松列表项可能含多个段落：仅首段加项目符号/编号，后续段落缩进对齐。
+    first_paragraph: bool,
 }
 
 /// 表格构建状态。注意 pulldown-cmark 的表格单元格只产生行内事件，
@@ -261,6 +277,9 @@ struct TableState {
     rows: Vec<TableRow>,
     current_cells: Vec<TableCell>,
     in_header: bool,
+    alignments: Vec<Alignment>,
+    col_index: usize,
+    max_cols: usize,
 }
 
 struct ImageCtx {
@@ -343,12 +362,16 @@ impl<'a> Builder<'a> {
             Event::End(tag) => self.end_tag(tag),
             Event::Text(text) => self.text(&text),
             Event::Code(code) => {
+                if let Some(img) = self.image_stack.last_mut() {
+                    img.alt.push_str(code.as_ref());
+                    return;
+                }
                 // 行内代码
                 let mut run = Run::new()
                     .add_text(code.as_ref())
                     .fonts(mono_fonts())
                     .color(self.style.inline_code_color());
-                if self.inline.bold || self.header_cell_active() {
+                if self.inline.bold > 0 || self.header_cell_active() {
                     run = run.bold();
                 }
                 self.children.push(ParagraphChild::Run(Box::new(run)));
@@ -375,7 +398,12 @@ impl<'a> Builder<'a> {
 
     fn start_tag(&mut self, tag: Tag) {
         match tag {
-            Tag::Paragraph | Tag::Item => {}
+            Tag::Paragraph => {}
+            Tag::Item => {
+                if let Some(list) = self.list_stack.last_mut() {
+                    list.first_paragraph = true;
+                }
+            }
             Tag::Heading { level, .. } => {
                 let lv = match level {
                     HeadingLevel::H1 => 1,
@@ -401,11 +429,14 @@ impl<'a> Builder<'a> {
                 // 嵌套列表：先把外层列表项的文本按外层层级闭合
                 self.flush_paragraph(None);
                 let num_id = self.add_numbering(start);
-                self.list_stack.push(ListCtx { num_id });
+                self.list_stack.push(ListCtx {
+                    num_id,
+                    first_paragraph: true,
+                });
             }
-            Tag::Emphasis => self.inline.italic = true,
-            Tag::Strong => self.inline.bold = true,
-            Tag::Strikethrough => self.inline.strike = true,
+            Tag::Emphasis => self.inline.italic += 1,
+            Tag::Strong => self.inline.bold += 1,
+            Tag::Strikethrough => self.inline.strike += 1,
             Tag::Link { dest_url, .. } => {
                 self.link_stack
                     .push((self.children.len(), dest_url.to_string()));
@@ -416,19 +447,26 @@ impl<'a> Builder<'a> {
                     alt: String::new(),
                 });
             }
-            Tag::Table(_) => {
+            Tag::Table(alignments) => {
                 self.flush_paragraph(None);
-                self.table = Some(TableState::default());
+                let max_cols = alignments.len();
+                self.table = Some(TableState {
+                    alignments,
+                    max_cols,
+                    ..TableState::default()
+                });
             }
             Tag::TableHead => {
                 if let Some(t) = self.table.as_mut() {
                     t.in_header = true;
                     t.current_cells.clear();
+                    t.col_index = 0;
                 }
             }
             Tag::TableRow => {
                 if let Some(t) = self.table.as_mut() {
                     t.current_cells.clear();
+                    t.col_index = 0;
                 }
             }
             Tag::TableCell => {
@@ -467,14 +505,15 @@ impl<'a> Builder<'a> {
             // 紧凑列表（tight list）不触发 Paragraph 事件，文本直接在 Item 里，
             // 在 Item 结束时按段落闭合；宽松列表此处 children 已空，是 no-op。
             TagEnd::Item => self.flush_paragraph(None),
-            TagEnd::Emphasis => self.inline.italic = false,
-            TagEnd::Strong => self.inline.bold = false,
-            TagEnd::Strikethrough => self.inline.strike = false,
+            TagEnd::Emphasis => self.inline.italic = self.inline.italic.saturating_sub(1),
+            TagEnd::Strong => self.inline.bold = self.inline.bold.saturating_sub(1),
+            TagEnd::Strikethrough => self.inline.strike = self.inline.strike.saturating_sub(1),
             TagEnd::Link => self.close_link(),
             TagEnd::Image => self.close_image(),
             TagEnd::TableHead => {
                 if let Some(mut t) = self.table.take() {
                     t.in_header = false;
+                    t.max_cols = t.max_cols.max(t.current_cells.len());
                     let row = TableRow::new(std::mem::take(&mut t.current_cells));
                     t.rows.push(row);
                     self.table = Some(t);
@@ -482,6 +521,7 @@ impl<'a> Builder<'a> {
             }
             TagEnd::TableRow => {
                 if let Some(mut t) = self.table.take() {
+                    t.max_cols = t.max_cols.max(t.current_cells.len());
                     let row = TableRow::new(std::mem::take(&mut t.current_cells));
                     t.rows.push(row);
                     self.table = Some(t);
@@ -493,6 +533,13 @@ impl<'a> Builder<'a> {
                     para.property = para
                         .property
                         .line_spacing(LineSpacing::new().line(280).after(0));
+                    match t.alignments.get(t.col_index) {
+                        Some(Alignment::Center) => para = para.align(AlignmentType::Center),
+                        Some(Alignment::Right) => para = para.align(AlignmentType::Right),
+                        Some(Alignment::Left) => para = para.align(AlignmentType::Left),
+                        _ => {}
+                    }
+                    t.col_index += 1;
                     for child in std::mem::take(&mut self.children) {
                         para.children.push(child);
                     }
@@ -508,7 +555,10 @@ impl<'a> Builder<'a> {
             }
             TagEnd::Table => {
                 if let Some(t) = self.table.take() {
+                    let col_count = t.max_cols.max(1);
+                    let col_width = (9_000usize / col_count).max(400);
                     let table = Table::new(t.rows)
+                        .set_grid(vec![col_width; col_count])
                         .layout(TableLayoutType::Fixed)
                         .width(9_000, WidthType::Dxa)
                         .margins(TableCellMargins::new().margin(72, 96, 72, 96));
@@ -536,13 +586,13 @@ impl<'a> Builder<'a> {
         let mut run = Run::new().add_text(text).fonts(fonts);
         if self.header_cell_active() {
             run = run.bold().color(self.style.table_header_text_color());
-        } else if self.inline.bold {
+        } else if self.inline.bold > 0 {
             run = run.bold();
         }
-        if self.inline.italic {
+        if self.inline.italic > 0 {
             run = run.italic();
         }
-        if self.inline.strike {
+        if self.inline.strike > 0 {
             run = run.strike();
         }
         self.children.push(ParagraphChild::Run(Box::new(run)));
@@ -594,9 +644,17 @@ impl<'a> Builder<'a> {
             // 法律文书正文通常使用首行缩进两字符；标题、列表和引用不套用。
             para = para.indent(None, Some(SpecialIndentType::FirstLine(480)), None, None);
         }
-        if let Some(list) = self.list_stack.last() {
-            let level = (self.list_stack.len() - 1).min(8);
-            para = para.numbering(NumberingId::new(list.num_id), IndentLevel::new(level));
+        let list_depth = self.list_stack.len();
+        if let Some(list) = self.list_stack.last_mut() {
+            let level = (list_depth - 1).min(8);
+            if list.first_paragraph {
+                para = para.numbering(NumberingId::new(list.num_id), IndentLevel::new(level));
+                list.first_paragraph = false;
+            } else {
+                // 宽松列表项的后续段落不再重复编号，仅按该层列表缩进对齐。
+                let indent_left = 420 * (level as i32 + 1);
+                para = para.indent(Some(indent_left), None, None, None);
+            }
         }
         for child in children {
             para.children.push(child);
@@ -635,7 +693,11 @@ impl<'a> Builder<'a> {
             self.children.extend(drained);
             return;
         }
-        let mut link = Hyperlink::new(&url, HyperlinkType::External);
+        let mut link = if let Some(anchor) = url.strip_prefix('#') {
+            Hyperlink::new(anchor, HyperlinkType::Anchor)
+        } else {
+            Hyperlink::new(&url, HyperlinkType::External)
+        };
         let mut rest = Vec::new();
         for child in drained {
             match child {
@@ -743,8 +805,15 @@ const MAX_IMAGE_HEIGHT_EMU: u32 = 8_000_000;
 const MAX_LOCAL_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 pub(crate) fn safe_image_path(root: &Path, destination: &str) -> Option<PathBuf> {
-    let relative = Path::new(destination);
-    if relative.is_absolute() || destination.contains(':') || destination.contains('\\') {
+    if destination.contains(':') || destination.contains('\\') || destination.chars().any(char::is_control) {
+        return None;
+    }
+    let decoded = crate::markdown::percent_decode_path_segment(destination);
+    if decoded.contains(':') || decoded.contains('\\') || decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let relative = Path::new(&decoded);
+    if relative.is_absolute() {
         return None;
     }
     let root = root.canonicalize().ok()?;
@@ -878,9 +947,10 @@ pub fn build_docx_with_resources(
     style: DocxStylePreset,
     assets: Option<&std::collections::HashMap<String, super::media::Asset>>,
 ) -> Result<Vec<u8>> {
+    let clean_md = strip_xml_control_chars(md);
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let parser = Parser::new_ext(md, options);
+    let parser = Parser::new_ext(&clean_md, options);
     let mut builder = Builder::new(base_dir, style, assets);
     for event in parser {
         builder.handle_event(event);
@@ -1144,6 +1214,25 @@ let x = 1;
             .unwrap();
         // 分割线转为纯空段落（回车空行），不带有任何边框或方框
         assert!(!document_xml.contains("<w:pBdr"));
+    }
+
+    #[test]
+    fn strips_xml_controls_and_preserves_nested_styles_alignments_and_anchors() {
+        let md = "# Title\u{0007}\n\n**outer *inner* still-bold** [jump](#sec1)\n\n- item p1\n\n  item p2\n\n| L | C | R |\n| :--- | :---: | ---: |\n| a | b | c |\n\n![alt `code`](missing.png)";
+        let bytes = build_docx_with_resources(md, None, DocxStylePreset::Legal, None).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(!xml.contains('\u{0007}'), "control char leaked into XML");
+        assert!(xml.contains("w:anchor=\"sec1\""), "anchor link missing: {xml}");
+        assert!(xml.contains("<w:tblGrid>"), "tblGrid missing: {xml}");
+        assert!(xml.contains("w:val=\"center\"") && xml.contains("w:val=\"right\""), "alignment missing: {xml}");
+        assert!(xml.contains("![alt code](missing.png)"), "code in image alt lost: {xml}");
+        // Only the first paragraph of the loose list item carries numPr.
+        assert_eq!(xml.matches("<w:numPr>").count(), 1, "loose list duplicated numbering: {xml}");
     }
 }
 

@@ -307,14 +307,19 @@ fn to_utf8(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 fn declared_encoding(head: &[u8]) -> Option<String> {
-    let head = std::str::from_utf8(head).ok()?;
-    let idx = head.find("encoding")?;
-    let rest = &head[idx + "encoding".len()..];
+    // Only inspect the ASCII XML prolog (`<?xml ... ?>`) so non-UTF-8 body
+    // bytes within the sniff window do not abort encoding detection.
+    let start = head.windows(5).position(|w| w == b"<?xml")?;
+    let after_start = &head[start + 5..];
+    let end = after_start.windows(2).position(|w| w == b"?>")?;
+    let prolog = std::str::from_utf8(&after_start[..end]).ok()?;
+    let idx = prolog.find("encoding")?;
+    let rest = &prolog[idx + "encoding".len()..];
     let rest = rest.trim_start().strip_prefix('=')?.trim_start();
     let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
     let rest = &rest[1..];
-    let end = rest.find(quote)?;
-    Some(rest[..end].to_string())
+    let qend = rest.find(quote)?;
+    Some(rest[..qend].to_string())
 }
 
 fn bump_nodes(nodes: &mut usize) -> Result<(), ConvertError> {
@@ -626,5 +631,17 @@ mod tests {
         let root = parse_xml(&xml).unwrap();
         assert_eq!(root.text(), "leaf");
         assert_eq!(root.descendants("", "never").count(), 0);
+    }
+
+    #[test]
+    fn gbk_xml_with_non_ascii_inside_sniff_window_decodes() {
+        // Put GBK-encoded Chinese ("中文" = D6 D0 CE C4) right after the XML prolog,
+        // well within the 200-byte sniff window.
+        let mut bytes = br#"<?xml version="1.0" encoding="GBK"?><r>"#.to_vec();
+        bytes.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4]);
+        bytes.extend_from_slice(b"</r>");
+        let root = parse_xml(&bytes).unwrap();
+        let r = root.child_elems().next().unwrap();
+        assert_eq!(r.text(), "中文");
     }
 }

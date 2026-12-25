@@ -69,7 +69,7 @@ impl Format {
             "doc" => Format::Doc,
             "docx" | "docm" => Format::Docx,
             "odt" => Format::Odt,
-            "pptx" | "pptm" | "ppsx" | "ppsm" => Format::Pptx,
+            "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Format::Pptx,
             "ppt" | "pps" | "pot" => Format::Ppt,
             "rtf" => Format::Rtf,
             "epub" => Format::Epub,
@@ -93,6 +93,17 @@ impl Format {
 /// signature-less formats (CSV) and unrecognizable containers.
 pub fn to_markdown(path: impl AsRef<Path>) -> Result<String, ConvertError> {
     let path = path.as_ref();
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > package::limits::MAX_TOTAL_BYTES {
+        return Err(ConvertError::ResourceLimit {
+            limit: "max_total_bytes",
+            detail: format!(
+                "input file size ({} bytes) exceeds limit ({} bytes)",
+                metadata.len(),
+                package::limits::MAX_TOTAL_BYTES
+            ),
+        });
+    }
     let bytes = std::fs::read(path)?;
     let Some(format) = Format::from_bytes(&bytes).or_else(|| Format::from_path(path)) else {
         return Err(ConvertError::Unsupported(format!(

@@ -17,7 +17,10 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::util::fs::{unique_output_path, TempPathGuard};
+use crate::util::fs::{
+    replace_file, sibling_temp_path, unique_output_path, write_private_file, TempDirGuard,
+    TempPathGuard,
+};
 
 /// 转换方向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -176,6 +179,25 @@ fn detect_direction(input: &Path) -> Result<Direction> {
     }
 }
 
+/// 生成不会与 `<stem>.md` 或 `<stem>_assets` 冲突的 Markdown 输出路径。
+pub(crate) fn unique_markdown_output_path(dir: &Path, stem: &str) -> PathBuf {
+    let available = |candidate_stem: &str| {
+        let md = dir.join(format!("{candidate_stem}.md"));
+        let assets = dir.join(format!("{candidate_stem}_assets"));
+        std::fs::symlink_metadata(&md).is_err() && std::fs::symlink_metadata(&assets).is_err()
+    };
+    if available(stem) {
+        return dir.join(format!("{stem}.md"));
+    }
+    for i in 2..10_000 {
+        let candidate_stem = format!("{stem}-{i}");
+        if available(&candidate_stem) {
+            return dir.join(format!("{candidate_stem}.md"));
+        }
+    }
+    unique_output_path(dir, stem, "md")
+}
+
 /// 计算输出路径：默认放输入同目录，文件名同 stem 换后缀，撞名时自动加序号。
 pub(crate) fn output_path_for(
     input: &Path,
@@ -199,73 +221,90 @@ pub(crate) fn output_path_for(
         .file_stem()
         .and_then(|s| s.to_str())
         .context("无法解析输入文件名")?;
-    Ok(unique_output_path(&dir, stem, extension))
+    if extension.eq_ignore_ascii_case("md") {
+        Ok(unique_markdown_output_path(&dir, stem))
+    } else {
+        Ok(unique_output_path(&dir, stem, extension))
+    }
 }
 
 /// 旧版 .doc → 临时 .docx，走 doc2x 侧车（默认路径，无需用户手动另存）。
 fn convert_doc_to_temp_docx_with_doc2x(input: &Path) -> Result<TempPathGuard> {
+    crate::operations::check_current_cancelled()?;
     let bytes = std::fs::read(input)
         .with_context(|| format!("读取旧版 .doc 文件失败: {}", input.display()))?;
     let converted = crate::doc2docx::convert_doc_to_docx(&bytes)
         .with_context(|| format!("doc2x 转换 .doc → .docx 失败: {}", input.display()))?;
     let guard_path = crate::util::fs::temp_named_path("docsy-doc2docx", "docx");
-    std::fs::write(&guard_path, converted)
+    let guard = TempPathGuard::new(guard_path.clone());
+    write_private_file(&guard_path, &converted)
         .with_context(|| format!("无法写入转换后的 docx: {}", guard_path.display()))?;
     if !guard_path.is_file() {
         anyhow::bail!("doc2x 未生成预期输出: {}", guard_path.display());
     }
-    Ok(TempPathGuard::new(guard_path))
+    Ok(guard)
 }
 
 /// 旧版 .doc → 临时 .docx，走本机 Word/WPS 自动化（可选高保真引擎）。
 fn convert_doc_to_temp_docx_with_word(input: &Path) -> Result<TempPathGuard> {
+    crate::operations::check_current_cancelled()?;
     let guard_path = crate::util::fs::temp_named_path("docsy-doc2docx-word", "docx");
-    word_save_as_docx(input, &guard_path).with_context(|| {
+    let guard = TempPathGuard::new(guard_path.clone());
+    word_save_as_docx(input, guard.path()).with_context(|| {
         format!(
             "Word/WPS 自动转换失败: {}。可改用默认 doc2x 引擎，或用 Word/WPS 手动另存为 .docx 后再转换。",
             input.display()
         )
     })?;
-    if !guard_path.is_file() {
+    if !guard.path().is_file() {
         anyhow::bail!(
             "Word/WPS 未生成预期输出: {}。可改用默认 doc2x 引擎，或手动另存为 .docx 后再转换。",
-            guard_path.display()
+            guard.path().display()
         );
     }
-    Ok(TempPathGuard::new(guard_path))
+    crate::util::fs::set_private_permissions(guard.path()).ok();
+    Ok(guard)
 }
 
 /// Windows：COM 自动化，先 Word.Application，失败再 KWPS.Application（WPS 文字）。
 /// FileFormat 16 = wdFormatXMLDocument (.docx)。
+/// 路径通过环境变量传递到静态脚本，彻底杜绝 PowerShell 5.1 弯引号/注入风险。
 #[cfg(windows)]
 fn word_save_as_docx(input: &Path, output: &Path) -> Result<()> {
-    let escape = |p: &Path| p.display().to_string().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='Stop';\
-         $app=$null;$doc=$null;\
-         try {{\
-           try {{ $app=New-Object -ComObject Word.Application }} catch {{ $app=New-Object -ComObject KWPS.Application }};\
-           $app.Visible=$false;\
-           try {{ $app.DisplayAlerts=0 }} catch {{ }};\
-           $doc=$app.Documents.Open('{input}', $false, $true);\
-           try {{ $doc.SaveAs2('{output}', 16) }} catch {{ $doc.SaveAs('{output}', 16) }};\
-         }} finally {{\
-           if ($doc -ne $null) {{ try {{ $doc.Close([ref]$false) | Out-Null }} catch {{ }} }};\
-           if ($app -ne $null) {{ try {{ $app.Quit() | Out-Null }} catch {{ }} }};\
-           [System.GC]::Collect();\
-           [System.GC]::WaitForPendingFinalizers();\
-         }}",
-        input = escape(input),
-        output = escape(output),
-    );
+    let canonical_input = std::fs::canonicalize(input).context("读取 .doc 文件失败")?;
+    let strip_verbatim = |p: &Path| {
+        let s = p.to_string_lossy();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+    };
+    let input_str = strip_verbatim(&canonical_input);
+    let output_str = strip_verbatim(output);
+    const SCRIPT: &str = "\
+        $ErrorActionPreference='Stop';\
+        $inPath=$env:DOCSY_WORD_INPUT;\
+        $outPath=$env:DOCSY_WORD_OUTPUT;\
+        $app=$null;$doc=$null;\
+        try {\
+          try { $app=New-Object -ComObject Word.Application } catch { $app=New-Object -ComObject KWPS.Application };\
+          $app.Visible=$false;\
+          try { $app.DisplayAlerts=0 } catch { };\
+          $doc=$app.Documents.Open($inPath, $false, $true);\
+          try { $doc.SaveAs2($outPath, 16) } catch { $doc.SaveAs($outPath, 16) };\
+        } finally {\
+          if ($doc -ne $null) { try { $doc.Close([ref]$false) | Out-Null } catch { } };\
+          if ($app -ne $null) { try { $app.Quit() | Out-Null } catch { } };\
+          [System.GC]::Collect();\
+          [System.GC]::WaitForPendingFinalizers();\
+        }";
     let mut cmd = crate::external::hidden_command("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        &script,
-    ]);
+    cmd.env("DOCSY_WORD_INPUT", &input_str)
+        .env("DOCSY_WORD_OUTPUT", &output_str)
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            SCRIPT,
+        ]);
     let result =
         crate::external::command_output_with_timeout(&mut cmd, std::time::Duration::from_secs(120))
             .context("执行 Word/WPS 转换进程失败")?;
@@ -359,6 +398,9 @@ fn export_rich_markdown(
     resource_root: Option<&Path>,
     title: &str,
 ) -> Result<Option<String>> {
+    crate::operations::check_current_cancelled()?;
+    let staged = sibling_temp_path(output, "docsy-export");
+    let staged_guard = TempPathGuard::new(staged.clone());
     match target {
         OfficeOutputFormat::Docx => {
             let bytes = md_to_docx::build_docx_with_resources(
@@ -367,14 +409,15 @@ fn export_rich_markdown(
                 style,
                 Some(&rich.assets),
             )?;
-            std::fs::write(output, bytes).context("无法写入 Word 文件")?;
+            crate::operations::check_current_cancelled()?;
+            std::fs::write(&staged, bytes).context("无法写入 Word 临时文件")?;
         }
         OfficeOutputFormat::Html => {
             std::fs::write(
-                output,
+                &staged,
                 wrap_html_fragment(title, &media::html_fragment(rich)),
             )
-            .context("无法写入 HTML 文件")?;
+            .context("无法写入 HTML 临时文件")?;
         }
         OfficeOutputFormat::Xlsx | OfficeOutputFormat::Pptx => {
             let format = if target == OfficeOutputFormat::Xlsx {
@@ -385,11 +428,13 @@ fn export_rich_markdown(
             office_oxide::create::create_from_ir(
                 &media::office_ir(rich, format, resource_root),
                 format,
-                output,
+                &staged,
             )
-                .map_err(|e| anyhow::anyhow!("生成 Office 文件失败: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("生成 Office 文件失败: {e}"))?;
         }
     }
+    crate::operations::check_current_cancelled()?;
+    replace_file(staged_guard.path(), output).context("无法发布输出文件")?;
     Ok(media_warning(rich, target))
 }
 
@@ -412,6 +457,7 @@ fn office_asset_dir(output: &Path) -> Result<PathBuf> {
 }
 
 fn office_to_markdown(input: &Path, output: &Path) -> Result<OfficeImportFacts> {
+    crate::operations::check_current_cancelled()?;
     let asset_dir = office_asset_dir(output)?;
     let asset_dir_name = asset_dir
         .file_name()
@@ -422,17 +468,44 @@ fn office_to_markdown(input: &Path, output: &Path) -> Result<OfficeImportFacts> 
     if converted.markdown.trim().is_empty() {
         anyhow::bail!("未从文件中提取到可转换的文本内容: {}", input.display());
     }
-    if !converted.assets.is_empty() {
-        std::fs::create_dir_all(&asset_dir)
-            .with_context(|| format!("无法创建资源目录: {}", asset_dir.display()))?;
+    crate::operations::check_current_cancelled()?;
+    let staged_md = sibling_temp_path(output, "docsy-office-md");
+    let staged_md_guard = TempPathGuard::new(staged_md.clone());
+    std::fs::write(&staged_md, &converted.markdown)
+        .with_context(|| format!("无法写入 Markdown 临时文件: {}", staged_md.display()))?;
+
+    let staged_assets = if !converted.assets.is_empty() {
+        let tmp_dir = sibling_temp_path(&asset_dir, "docsy-office-assets");
+        std::fs::create_dir_all(&tmp_dir)
+            .with_context(|| format!("无法创建临时资源目录: {}", tmp_dir.display()))?;
+        let guard = TempDirGuard::new(tmp_dir.clone()).context("设置临时资源目录失败")?;
         for asset in &converted.assets {
-            let asset_path = asset_dir.join(&asset.file_name);
+            let asset_path = tmp_dir.join(&asset.file_name);
             std::fs::write(&asset_path, &asset.bytes)
                 .with_context(|| format!("无法导出资源文件: {}", asset_path.display()))?;
         }
+        Some(guard)
+    } else {
+        None
+    };
+
+    crate::operations::check_current_cancelled()?;
+    if let Some(assets_guard) = staged_assets {
+        if asset_dir.exists() {
+            for asset in &converted.assets {
+                replace_file(
+                    &assets_guard.path().join(&asset.file_name),
+                    &asset_dir.join(&asset.file_name),
+                )
+                .with_context(|| format!("无法发布资源文件: {}", asset.file_name))?;
+            }
+        } else {
+            std::fs::rename(assets_guard.path(), &asset_dir)
+                .with_context(|| format!("无法发布资源目录: {}", asset_dir.display()))?;
+        }
     }
-    std::fs::write(output, converted.markdown)
-        .with_context(|| format!("无法写入 Markdown 文件: {}", output.display()))?;
+    replace_file(staged_md_guard.path(), output)
+        .with_context(|| format!("无法发布 Markdown 文件: {}", output.display()))?;
     Ok(OfficeImportFacts {
         asset_count: converted.asset_count,
         note_count: converted.note_count,
@@ -566,7 +639,7 @@ pub fn convert_with_media(
             warning: extracted.warning,
         });
     } else if is_html_input(&input_path) {
-        let out_path = html_to_md::convert(&input_path, output_dir)?;
+        let out_path = html_to_md::convert(&input_path, output_dir, input_encoding)?;
         let out_meta = std::fs::metadata(&out_path)
             .with_context(|| format!("输出文件生成失败: {out_path}"))?;
         return Ok(ConvertResult {
@@ -602,9 +675,24 @@ pub fn convert_with_media(
                 match engine {
                     DocEngine::Doc2x => match convert_doc_to_temp_docx_with_doc2x(&input_path) {
                         Ok(guard) => {
-                            docx_to_md::convert(guard.path(), &output_path).with_context(|| {
-                                format!("doc2x 转换后的 docx 提取失败: {input}")
-                            })?;
+                            if let Err(docx_err) = docx_to_md::convert(guard.path(), &output_path) {
+                                log::warn!(
+                                    "docx_to_md failed after doc2x for {input}: {docx_err:#}; falling back to AnyDoc"
+                                );
+                                let facts = office_to_markdown(guard.path(), &output_path)
+                                    .or_else(|_| office_to_markdown(&input_path, &output_path))
+                                    .with_context(|| {
+                                        format!(
+                                            "doc2x 转换后的 docx 提取失败（{docx_err:#}），AnyDoc 兜底读取也失败"
+                                        )
+                                    })?;
+                                warning = office_input_warning(&ext, &facts).or_else(|| {
+                                    Some(
+                                        "已使用兼容读取器导出 Markdown；个别图片或细节格式可能简化。"
+                                            .to_string(),
+                                    )
+                                });
+                            }
                         }
                         Err(doc2x_error) => {
                             // 侧车缺失或失败时退回 AnyDoc 直读，仍不打断队列。
@@ -625,7 +713,20 @@ pub fn convert_with_media(
                     },
                     DocEngine::Word => {
                         let guard = convert_doc_to_temp_docx_with_word(&input_path)?;
-                        docx_to_md::convert(guard.path(), &output_path)?;
+                        if let Err(docx_err) = docx_to_md::convert(guard.path(), &output_path) {
+                            let facts = office_to_markdown(guard.path(), &output_path)
+                                .with_context(|| {
+                                    format!(
+                                        "Word 另存后的 docx 提取失败（{docx_err:#}），AnyDoc 兜底读取也失败"
+                                    )
+                                })?;
+                            warning = office_input_warning(&ext, &facts).or_else(|| {
+                                Some(
+                                    "已使用兼容读取器导出 Markdown；个别图片或细节格式可能简化。"
+                                        .to_string(),
+                                )
+                            });
+                        }
                     }
                     DocEngine::Extract => {
                         let facts = office_to_markdown(&input_path, &output_path)?;
@@ -779,7 +880,7 @@ pub(crate) fn safe_export_url(url: &str, image: bool) -> bool {
     true
 }
 
-fn percent_decode_path_segment(segment: &str) -> String {
+pub(crate) fn percent_decode_path_segment(segment: &str) -> String {
     let bytes = segment.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1165,6 +1266,62 @@ mod tests {
         assert_eq!(json["direction"], "md_to_html");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_markdown_output_path_avoids_existing_assets_dir_collision() {
+        let dir = crate::util::fs::temp_named_path("docsy-md-assets-collision", "dir");
+        std::fs::create_dir_all(dir.join("report_assets")).unwrap();
+        let _guard = TempDirGuard::new(dir.clone()).unwrap();
+        // Even though report.md does not exist, report_assets/ exists -> must pick report-2.md.
+        let picked = unique_markdown_output_path(&dir, "report");
+        assert_eq!(picked, dir.join("report-2.md"));
+    }
+
+    #[test]
+    fn real_sample_doc_docx_md_convert_cleanly_without_touching_source() {
+        let test_pdf = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-pdf");
+        let doc = test_pdf.join("无效授权委托书-模板.doc");
+        let docx = test_pdf.join("无效授权委托书-模板.docx");
+        let md_src = test_pdf.join("无效授权委托书-模板.md");
+        if !doc.is_file() || !docx.is_file() || !md_src.is_file() {
+            return;
+        }
+        let out_dir = crate::util::fs::temp_named_path("docsy-real-md-verify", "dir");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let _guard = TempDirGuard::new(out_dir.clone()).unwrap();
+
+        let r_doc = convert(
+            doc.to_str().unwrap(),
+            Some(out_dir.to_str().unwrap()),
+            Some("extract"),
+            None,
+            None,
+        )
+        .unwrap();
+        let doc_md = std::fs::read_to_string(&r_doc.output_path).unwrap();
+        assert!(doc_md.contains("委托") && doc_md.chars().count() > 50, "doc_md:\n{doc_md}");
+
+        let r_docx = convert(
+            docx.to_str().unwrap(),
+            Some(out_dir.to_str().unwrap()),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let docx_md = std::fs::read_to_string(&r_docx.output_path).unwrap();
+        assert!(docx_md.contains("委托") && docx_md.chars().count() > 50, "docx_md:\n{docx_md}");
+
+        let r_md = convert(
+            md_src.to_str().unwrap(),
+            Some(out_dir.to_str().unwrap()),
+            None,
+            Some("docx"),
+            Some("legal"),
+        )
+        .unwrap();
+        assert!(Path::new(&r_md.output_path).is_file() && r_md.output_size > 1000);
     }
 
     #[test]

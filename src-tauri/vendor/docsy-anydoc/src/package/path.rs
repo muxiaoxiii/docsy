@@ -28,14 +28,15 @@ pub(crate) fn resolve(base_part: &str, reference: &str) -> Result<Target, Conver
         return Ok(Target { path: base_part.to_string(), fragment });
     }
 
+    let normalized = reference.replace('\\', "/");
     let mut segments: Vec<String> = Vec::new();
-    if !reference.starts_with('/') {
+    if !normalized.starts_with('/') {
         // Start from the base part's directory.
         if let Some((dir, _)) = base_part.rsplit_once('/') {
             segments.extend(dir.split('/').filter(|s| !s.is_empty()).map(str::to_string));
         }
     }
-    for raw in reference.split('/') {
+    for raw in normalized.split('/') {
         match raw {
             "" | "." => {}
             ".." => {
@@ -160,5 +161,11 @@ mod tests {
         let t = resolve("OEBPS/ch1.xhtml", "#local").unwrap();
         assert_eq!(t.path, "OEBPS/ch1.xhtml");
         assert_eq!(t.fragment.as_deref(), Some("local"));
+    }
+
+    #[test]
+    fn raw_windows_backslashes_normalize_while_encoded_stay_rejected() {
+        assert_eq!(path("word/document.xml", r"media\image1.png"), "word/media/image1.png");
+        assert!(resolve("word/document.xml", "media%5Cimage1.png").is_err());
     }
 }

@@ -104,6 +104,9 @@ fn parse_plf_lst(table: &[u8], fc: usize, lcb: usize) -> HashMap<u32, [LevelDef;
     let Some(count) = get_u16(plf, 0).map(|v| v as usize) else {
         return out;
     };
+    if count > plf.len().saturating_sub(2) / LSTF_SIZE {
+        return out;
+    }
     let mut lstfs: Vec<(u32, bool)> = Vec::with_capacity(count);
     let mut pos = 2usize;
     for _ in 0..count {
@@ -194,6 +197,9 @@ fn parse_plf_lfo(plf: &[u8], by_lsid: &HashMap<u32, [LevelDef; LEVELS]>, lists: 
     let Some(count) = get_u32(plf, 0).map(|v| v as usize) else {
         return;
     };
+    if count > plf.len().saturating_sub(4) / LFO_SIZE {
+        return;
+    }
     let mut lfos: Vec<(u32, usize)> = Vec::with_capacity(count);
     let mut pos = 4;
     for _ in 0..count {
@@ -315,5 +321,15 @@ mod tests {
         lvl.extend_from_slice(&0u16.to_le_bytes());
         let (def, _) = parse_lvl(&lvl, 0).unwrap();
         assert_eq!(def.restart, None);
+    }
+
+    #[test]
+    fn absurd_plf_counts_do_not_oom() {
+        let mut lists = Lists::default();
+        // u32::MAX LFO count on a 4-byte slice must safely return empty instead of OOMing.
+        parse_plf_lfo(&u32::MAX.to_le_bytes(), &HashMap::new(), &mut lists);
+        assert!(lists.get(1).is_none());
+        let lst = parse_plf_lst(&u16::MAX.to_le_bytes(), 0, 2);
+        assert!(lst.is_empty());
     }
 }

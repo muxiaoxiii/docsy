@@ -9,7 +9,9 @@ struct Node {
     attrs: Vec<(String, String)>,
 }
 fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
+    let clean = super::md_to_docx::strip_xml_control_chars(text);
+    clean
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -20,8 +22,18 @@ fn attr<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
 }
+fn run_with_sty(text: &str, sty: Option<&str>, bold: bool) -> String {
+    let m_rpr = sty
+        .map(|val| format!("<m:rPr><m:sty m:val=\"{val}\"/></m:rPr>"))
+        .unwrap_or_default();
+    let b = if bold { "<w:b/>" } else { "" };
+    format!(
+        "<m:r>{m_rpr}<w:rPr>{b}<w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr><m:t xml:space=\"preserve\">{}</m:t></m:r>",
+        escape(text)
+    )
+}
 fn run(text: &str, plain: bool) -> String {
-    format!("<m:r>{}<w:rPr><w:rFonts w:ascii=\"Cambria Math\" w:hAnsi=\"Cambria Math\"/></w:rPr><m:t xml:space=\"preserve\">{}</m:t></m:r>", if plain { "<m:rPr><m:sty m:val=\"p\"/></m:rPr>" } else { "" }, escape(text))
+    run_with_sty(text, plain.then_some("p"), false)
 }
 fn children(node: &Node) -> Option<String> {
     node.children
@@ -53,11 +65,12 @@ fn convert(node: &Node) -> Option<String> {
             if variant.is_some_and(|v| !matches!(v, "normal" | "italic" | "bold" | "bold-italic")) {
                 return None;
             }
-            let mut r = run(&node.text, variant == Some("normal"));
-            if matches!(variant, Some("bold" | "bold-italic")) {
-                r = r.replace("<w:rPr>", "<w:rPr><w:b/>");
+            match variant {
+                Some("normal") => run_with_sty(&node.text, Some("p"), false),
+                Some("bold") => run_with_sty(&node.text, Some("b"), true),
+                Some("bold-italic") => run_with_sty(&node.text, Some("bi"), true),
+                _ => run_with_sty(&node.text, None, false),
             }
-            r
         }
         "mn" | "mo" | "mtext" => run(&node.text, true),
         "mspace" => run(" ", true),
@@ -148,12 +161,33 @@ fn convert(node: &Node) -> Option<String> {
             }
             format!("<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val=\"{columns}\"/><m:mcJc m:val=\"center\"/></m:mcPr></m:mc></m:mcs></m:mPr>{rows}</m:m>")
         }
-        "mfenced" => format!(
-            "<m:d><m:dPr><m:begChr m:val=\"{}\"/><m:endChr m:val=\"{}\"/></m:dPr>{}</m:d>",
-            escape(attr(node, "open").unwrap_or("(")),
-            escape(attr(node, "close").unwrap_or(")")),
-            operand("e", children(node)?)
-        ),
+        "mfenced" => {
+            let open = escape(attr(node, "open").unwrap_or("("));
+            let close = escape(attr(node, "close").unwrap_or(")"));
+            let sep_attr = attr(node, "separators").unwrap_or(",");
+            let sep_chars: Vec<char> = sep_attr.chars().filter(|c| !c.is_whitespace()).collect();
+            if c.len() <= 1 {
+                format!(
+                    "<m:d><m:dPr><m:begChr m:val=\"{open}\"/><m:endChr m:val=\"{close}\"/></m:dPr>{}</m:d>",
+                    operand("e", children(node)?)
+                )
+            } else {
+                // OMML <m:sepChr> holds a single uniform separator; distinct per-slot
+                // separators fall back to PNG rendering to avoid misrendering.
+                if sep_chars.len() > 1 && sep_chars.iter().any(|&ch| ch != sep_chars[0]) {
+                    return None;
+                }
+                let sep = sep_chars.first().copied().unwrap_or(',').to_string();
+                let mut operands = String::new();
+                for child in c {
+                    operands.push_str(&operand("e", convert(child)?));
+                }
+                format!(
+                    "<m:d><m:dPr><m:begChr m:val=\"{open}\"/><m:sepChr m:val=\"{}\"/><m:endChr m:val=\"{close}\"/></m:dPr>{operands}</m:d>",
+                    escape(&sep)
+                )
+            }
+        }
         _ => return None,
     })
 }
@@ -196,7 +230,11 @@ pub fn from_mathml(xml: &str) -> Option<String> {
             Event::Text(e) => {
                 let decoded = e.decode().ok()?;
                 let unescaped = quick_xml::escape::unescape(&decoded).ok()?;
-                stack.last_mut()?.text.push_str(&unescaped);
+                if let Some(top) = stack.last_mut() {
+                    top.text.push_str(&unescaped);
+                } else if !unescaped.trim().is_empty() {
+                    return None;
+                }
             }
             Event::GeneralRef(e) => {
                 let reference = format!("&{};", e.decode().ok()?);

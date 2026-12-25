@@ -72,17 +72,6 @@ fn tauri_runtime_dir() -> Option<PathBuf> {
     None
 }
 
-fn contains_utf16_le_ascii(haystack: &[u8], ascii: &str) -> bool {
-    let needle: Vec<u8> = ascii
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
-    haystack.windows(needle.len()).any(|window| window == needle)
-}
-
 /// Classify buffer: ZIP passthrough, CFB Word binary, or reject.
 pub fn classify_input(bytes: &[u8]) -> Result<InputKind> {
     if bytes.len() < 8 {
@@ -94,13 +83,18 @@ pub fn classify_input(bytes: &[u8]) -> Result<InputKind> {
     if bytes[..8] != CFB_MAGIC {
         bail!("该文件既不是 .doc（OLE 复合文档）也不是 .docx（OOXML），请确认文件未损坏");
     }
-    if contains_utf16_le_ascii(bytes, "EncryptedPackage") {
-        bail!("该文件受密码保护／已加密，无法解析。请先去除密码");
+    match docsy_anydoc::docsy::probe_ole_word(bytes) {
+        docsy_anydoc::docsy::OleWordProbe::WordDoc => Ok(InputKind::Doc),
+        docsy_anydoc::docsy::OleWordProbe::Encrypted => {
+            bail!("该文件受密码保护／已加密，无法解析。请先去除密码")
+        }
+        docsy_anydoc::docsy::OleWordProbe::NotWord => {
+            bail!("该文件是旧版 Office 二进制文档，但不是 Word 文档（未找到 WordDocument 流）")
+        }
+        docsy_anydoc::docsy::OleWordProbe::Malformed => {
+            bail!("该 .doc 文件的 OLE 复合文档结构已损坏，无法解析")
+        }
     }
-    if !contains_utf16_le_ascii(bytes, "WordDocument") {
-        bail!("该文件是旧版 Office 二进制文档，但不是 Word 文档（未找到 WordDocument 流）");
-    }
-    Ok(InputKind::Doc)
 }
 
 fn validate_docx(bytes: &[u8]) -> Result<()> {
@@ -155,11 +149,6 @@ fn describe_output(stdout: &str, stderr: &str, killed: bool, limit_ms: u64) -> S
     }
 }
 
-#[cfg(test)]
-fn utf16le(ascii: &str) -> Vec<u8> {
-    ascii.encode_utf16().flat_map(|unit| unit.to_le_bytes()).collect()
-}
-
 fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
     let limit = timeout();
     let limit_ms = limit.as_millis() as u64;
@@ -182,28 +171,25 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
         .spawn()
         .with_context(|| format!("无法启动 doc2x 转换器：{}", bin.display()))?;
 
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(pipe) = stdout_pipe.as_mut() {
-            use std::io::Read;
-            let _ = pipe.read_to_string(&mut buf);
-        }
-        buf
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            use std::io::Read;
-            let _ = pipe.read_to_string(&mut buf);
-        }
-        buf
-    });
+    let mut stdout_reader = child
+        .stdout
+        .take()
+        .map(crate::external::spawn_bounded_output_reader);
+    let mut stderr_reader = child
+        .stderr
+        .take()
+        .map(crate::external::spawn_bounded_output_reader);
 
     let deadline = Instant::now() + limit;
     let mut killed = false;
     let status = loop {
+        if let Err(cancel_err) = crate::operations::check_current_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = crate::external::finish_bounded_output_reader(stdout_reader.take());
+            let _ = crate::external::finish_bounded_output_reader(stderr_reader.take());
+            return Err(cancel_err);
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
@@ -218,13 +204,17 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = crate::external::finish_bounded_output_reader(stdout_reader.take());
+                let _ = crate::external::finish_bounded_output_reader(stderr_reader.take());
                 bail!("等待 doc2x 失败：{e}");
             }
         }
     };
 
-    let stdout_buf = stdout_reader.join().unwrap_or_default();
-    let stderr_buf = stderr_reader.join().unwrap_or_default();
+    let stdout_bytes = crate::external::finish_bounded_output_reader(stdout_reader.take());
+    let stderr_bytes = crate::external::finish_bounded_output_reader(stderr_reader.take());
+    let stdout_buf = String::from_utf8_lossy(&stdout_bytes);
+    let stderr_buf = String::from_utf8_lossy(&stderr_bytes);
 
     if killed || !status.success() {
         bail!(
@@ -246,10 +236,13 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
     Ok(produced)
 }
 
-/// Convert `.doc` bytes to `.docx` bytes. ZIP input is passed through unchanged.
+/// Convert `.doc` bytes to `.docx` bytes. Valid DOCX ZIP inputs pass through unchanged.
 pub fn convert_doc_to_docx(bytes: &[u8]) -> Result<Vec<u8>> {
     match classify_input(bytes)? {
-        InputKind::Docx => Ok(bytes.to_vec()),
+        InputKind::Docx => {
+            validate_docx(bytes)?;
+            Ok(bytes.to_vec())
+        }
         InputKind::Doc => {
             let bin = converter_path().ok_or_else(|| {
                 anyhow!("未找到旧版 .doc 转换组件（doc2x），请先在 Word/WPS 中将文档另存为 .docx 格式后重试")
@@ -271,36 +264,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_zip_as_docx_passthrough() {
+    fn classifies_zip_as_docx_passthrough_and_validates_payload() {
         let mut bytes = ZIP_MAGIC.to_vec();
         bytes.extend_from_slice(b"PK\x03\x04rest");
         assert_eq!(classify_input(&bytes).unwrap(), InputKind::Docx);
+        // Non-DOCX ZIP must be rejected on passthrough instead of returned blindly.
+        assert!(convert_doc_to_docx(&bytes).is_err());
     }
 
     #[test]
-    fn rejects_non_word_cfb_and_encrypted() {
+    fn rejects_malformed_cfb_and_classifies_real_doc() {
         assert!(classify_input(b"short").is_err());
         assert!(classify_input(&[0u8; 16]).is_err());
-        let mut cfb = CFB_MAGIC.to_vec();
-        cfb.extend_from_slice(&[0u8; 32]);
-        cfb.extend_from_slice(&utf16le("Workbook"));
-        let err = classify_input(&cfb).unwrap_err().to_string();
-        assert!(err.contains("不是 Word 文档"), "{err}");
+        let mut bogus_cfb = CFB_MAGIC.to_vec();
+        bogus_cfb.extend_from_slice(&[0u8; 64]);
+        assert!(classify_input(&bogus_cfb).is_err());
 
-        let mut encrypted = CFB_MAGIC.to_vec();
-        encrypted.extend_from_slice(&[0u8; 8]);
-        encrypted.extend_from_slice(&utf16le("EncryptedPackage"));
-        let err = classify_input(&encrypted).unwrap_err().to_string();
-        assert!(err.contains("加密"), "{err}");
-    }
-
-    #[test]
-    fn accepts_cfb_with_worddocument_stream_anywhere() {
-        let mut bytes = CFB_MAGIC.to_vec();
-        bytes.extend_from_slice(&[0u8; 64]);
-        bytes.extend_from_slice(&vec![0u8; 4096]);
-        bytes.extend_from_slice(&utf16le("WordDocument"));
-        assert_eq!(classify_input(&bytes).unwrap(), InputKind::Doc);
+        let real_doc = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-pdf/无效授权委托书-模板.doc");
+        if real_doc.is_file() {
+            let bytes = std::fs::read(&real_doc).unwrap();
+            assert_eq!(classify_input(&bytes).unwrap(), InputKind::Doc);
+        }
     }
 
     #[test]
