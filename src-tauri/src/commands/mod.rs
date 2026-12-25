@@ -106,6 +106,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         pdf::detect_pdf_header_footer,
         pdf::inspect_merged_evidence_pdf,
         pdf::render_pdf_preview,
+        pdf::read_pdf_preview_bytes,
         pdf::get_pdf_page_count,
         pdf::detect_anti_copy,
         pdf::apply_anti_copy,

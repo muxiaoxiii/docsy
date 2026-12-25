@@ -100,10 +100,10 @@ pub fn render_preview(args: &PreviewArgs) -> Result<PreviewResult> {
     let page_infos = cached_page_infos(input, &version, args.force_refresh)?;
     let pages = page_infos.len() as u32;
     let page = args.page.clamp(1, pages);
-    let rendered = render_pdf_page_to_png(input, page, args.dpi)?;
-    let bytes_result = fs::read(&rendered).context("读取预览图片失败");
-    let _ = fs::remove_file(&rendered);
-    let bytes = bytes_result?;
+    let safe_dpi = args.dpi.clamp(36, 300);
+    let rendered = render_pdf_page_to_png(input, page, safe_dpi)?;
+    let _png_guard = crate::util::fs::TempPathGuard::new(rendered.clone());
+    let bytes = fs::read(&rendered).context("读取预览图片失败")?;
     let (width_px, height_px) = read_preview_dimensions(&bytes).context("解析预览图片尺寸失败")?;
     if version.is_some() && PreviewFileVersion::read(input) != version {
         anyhow::bail!("文件在预览期间发生变化，请重新预览");
@@ -158,6 +158,7 @@ pub(crate) fn render_pdf_page_to_png(input: &Path, page: u32, dpi: u32) -> Resul
 }
 
 fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32) -> Result<PathBuf> {
+    let safe_dpi = dpi.clamp(36, 300);
     let prefix = temp_named_path("docsy_pdf_preview", "");
     let output = PathBuf::from(format!("{}.png", prefix.display()));
 
@@ -169,7 +170,7 @@ fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32) -> Result<Pa
         .arg("-cropbox")
         .arg("-singlefile")
         .arg("-r")
-        .arg(dpi.to_string())
+        .arg(safe_dpi.to_string())
         .arg("-f")
         .arg(page.to_string())
         .arg("-l")
@@ -178,9 +179,11 @@ fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32) -> Result<Pa
         .arg(&prefix);
     // 设置字体配置路径，让 poppler 能找到系统字体（日语、韩语等 CJK 字体）
     configure_fontconfig_env(&mut command);
-    let command_output = command.output().context("执行 pdftoppm 失败")?;
+    let command_output =
+        super::qpdf::run_cancellable("pdftoppm 预览渲染", command).context("执行 pdftoppm 失败")?;
 
     if !command_output.status.success() {
+        let _ = fs::remove_file(&output);
         anyhow::bail!(
             "pdftoppm 渲染失败（{}）：{}",
             pdftoppm.display(),
@@ -197,11 +200,10 @@ fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32) -> Result<Pa
 fn repair_pdf_for_preview(input: &Path, output: &Path) -> Result<()> {
     let qpdf = crate::external::QpdfTool;
     let bin = qpdf.binary_path()?;
-    let command_output = crate::external::hidden_command(&bin)
-        .arg(input)
-        .arg(output)
-        .output()
-        .context("执行 qpdf 预览修复失败")?;
+    let mut cmd = crate::external::hidden_command(&bin);
+    cmd.arg(input).arg(output);
+    let command_output =
+        super::qpdf::run_cancellable("qpdf 预览修复", cmd).context("执行 qpdf 预览修复失败")?;
     if !super::qpdf::status_is_success(&command_output.status) || !output.exists() {
         anyhow::bail!(
             "qpdf 预览修复失败（{}）：{}",
@@ -306,6 +308,14 @@ mod tests {
             "preview must not rewrite the source PDF"
         );
     }
+
+    #[test]
+    fn generate_fontconfig_xml_escapes_special_path_characters() {
+        let xml = generate_fontconfig_xml(&[PathBuf::from("/Users/A&B/<Fonts>/\"test\"")]);
+        assert!(xml.contains("&amp;"));
+        assert!(xml.contains("&lt;Fonts&gt;"));
+        assert!(xml.contains("&quot;test&quot;"));
+    }
 }
 
 /// 为 poppler 工具设置字体配置环境变量，让自管理的 poppler 能找到系统字体
@@ -330,28 +340,35 @@ fn configure_fontconfig_env(command: &mut std::process::Command) {
             return None;
         }
         let config_xml = generate_fontconfig_xml(&font_dirs);
-        let config_path = std::env::temp_dir().join("docsy-fontconfig.xml");
-        let needs_write = std::fs::read_to_string(&config_path)
-            .map(|existing| existing != config_xml)
-            .unwrap_or(true);
-        if !needs_write || std::fs::write(&config_path, config_xml).is_ok() {
-            Some(config_path)
-        } else {
-            None
-        }
+        // Use a PID-scoped path + atomic temp write to avoid cross-process races on shared /tmp/docsy-fontconfig.xml.
+        let config_path = std::env::temp_dir().join(format!("docsy-fontconfig-{}.xml", std::process::id()));
+        write_fontconfig_atomic(&config_path, &config_xml).then_some(config_path)
     });
 
     if let Some(config_path) = cached {
         if !config_path.exists() {
             let font_dirs = system_font_dirs();
             if !font_dirs.is_empty() {
-                let _ = std::fs::write(config_path, generate_fontconfig_xml(&font_dirs));
+                let _ = write_fontconfig_atomic(config_path, &generate_fontconfig_xml(&font_dirs));
             }
         }
         if config_path.exists() {
             command.env("FONTCONFIG_FILE", config_path.to_string_lossy().to_string());
         }
     }
+}
+
+fn write_fontconfig_atomic(target: &Path, xml: &str) -> bool {
+    let temp = crate::util::fs::sibling_temp_path(target, "docsy-fc");
+    let guard = crate::util::fs::TempPathGuard::new(temp.clone());
+    if std::fs::write(&temp, xml).is_err() {
+        return false;
+    }
+    if crate::util::fs::replace_file(&temp, target).is_err() {
+        return false;
+    }
+    drop(guard);
+    true
 }
 
 /// 获取系统字体目录列表
@@ -406,6 +423,15 @@ fn system_font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+fn escape_xml_text(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 /// 生成 fontconfig XML 配置
 fn generate_fontconfig_xml(font_dirs: &[PathBuf]) -> String {
     let mut xml = String::from(
@@ -415,7 +441,8 @@ fn generate_fontconfig_xml(font_dirs: &[PathBuf]) -> String {
 "#,
     );
     for dir in font_dirs {
-        xml.push_str(&format!("  <dir>{}</dir>\n", dir.display()));
+        let escaped = escape_xml_text(&dir.to_string_lossy());
+        xml.push_str(&format!("  <dir>{escaped}</dir>\n"));
     }
     xml.push_str("</fontconfig>\n");
     xml

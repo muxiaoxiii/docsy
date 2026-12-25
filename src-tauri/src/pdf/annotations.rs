@@ -207,8 +207,22 @@ fn delete_annotations_whole(
     // Remove back-references from retained annotations and tagged-PDF metadata
     // before dropping the objects. Stream bytes (page text/images) are untouched.
     if !removed_ids.is_empty() {
+        // Collect indirect `/Nums` and `/Names` array ObjectIds so their [key, value] pairs
+        // are pruned pairwise rather than single-element filtered (which would corrupt ParentTree).
+        let mut pair_array_ids = BTreeSet::new();
+        for (id, object) in &doc.objects {
+            if !removed_ids.contains(id) {
+                collect_indirect_pair_array_ids(object, &mut pair_array_ids);
+            }
+        }
         for (id, object) in &mut doc.objects {
             if !removed_ids.contains(id) {
+                if pair_array_ids.contains(id) {
+                    if let Object::Array(values) = object {
+                        strip_pair_array_references(values, &removed_ids, 0)?;
+                        continue;
+                    }
+                }
                 strip_removed_references(object, &removed_ids, 0)?;
             }
         }
@@ -247,10 +261,11 @@ fn page_annotations(doc: &Document, page_id: ObjectId) -> Result<Vec<Object>> {
     let Ok(annots) = page.get(b"Annots") else {
         return Ok(Vec::new());
     };
-    Ok(doc
-        .dereference(annots)
-        .context("批注列表引用无效")?
-        .1
+    let resolved = doc.dereference(annots).context("批注列表引用无效")?.1;
+    if matches!(resolved, Object::Null) {
+        return Ok(Vec::new());
+    }
+    Ok(resolved
         .as_array()
         .context("批注列表不是数组，已停止处理")?
         .clone())
@@ -261,14 +276,111 @@ fn annotation_dictionary<'a>(doc: &'a Document, annot: &'a Object) -> Option<&'a
 }
 
 fn is_annotation_dictionary(doc: &Document, dict: &Dictionary) -> bool {
+    // Reject dictionaries that carry non-annotation structural keys (Action, Font, Stream filter).
+    if dict.get(b"BaseFont").is_ok() || dict.get(b"Filter").is_ok() {
+        return false;
+    }
     match dict.get(b"Type") {
-        Err(_) => true, // /Type is optional on an annotation dictionary.
+        // /Type is optional on an annotation dictionary (ISO 32000-1 Table 164).
+        // When omitted, require /Subtype AND either /Rect or a recognized PDF annotation subtype
+        // (and reject dicts with /S which indicate Action dictionaries).
+        Err(_) => {
+            if dict.get(b"S").is_ok() {
+                return false;
+            }
+            let Some(subtype) = dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|v| doc.dereference(v).ok())
+                .and_then(|(_, v)| v.as_name().ok())
+                .and_then(|b| std::str::from_utf8(b).ok())
+            else {
+                return false;
+            };
+            dict.get(b"Rect").is_ok()
+                || matches!(
+                    subtype,
+                    "Text"
+                        | "Highlight"
+                        | "Underline"
+                        | "StrikeOut"
+                        | "Squiggly"
+                        | "FreeText"
+                        | "Ink"
+                        | "Square"
+                        | "Circle"
+                        | "Line"
+                        | "Polygon"
+                        | "PolyLine"
+                        | "Caret"
+                        | "Popup"
+                        | "Stamp"
+                        | "Widget"
+                        | "Link"
+                        | "FileAttachment"
+                        | "Redact"
+                )
+        }
         Ok(value) => doc
             .dereference(value)
             .ok()
             .and_then(|(_, value)| value.as_name().ok())
             .is_some_and(|kind| kind == b"Annot"),
     }
+}
+
+fn collect_indirect_pair_array_ids(object: &Object, out: &mut BTreeSet<ObjectId>) {
+    match object {
+        Object::Dictionary(dict) => {
+            for (key, value) in dict.iter() {
+                if key == b"Nums" || key == b"Names" {
+                    if let Object::Reference(id) = value {
+                        out.insert(*id);
+                    }
+                } else {
+                    collect_indirect_pair_array_ids(value, out);
+                }
+            }
+        }
+        Object::Stream(stream) => {
+            for (key, value) in stream.dict.iter() {
+                if key == b"Nums" || key == b"Names" {
+                    if let Object::Reference(id) = value {
+                        out.insert(*id);
+                    }
+                }
+            }
+        }
+        Object::Array(items) => {
+            for item in items {
+                collect_indirect_pair_array_ids(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_pair_array_references(
+    values: &mut Vec<Object>,
+    removed: &BTreeSet<ObjectId>,
+    depth: usize,
+) -> Result<()> {
+    let mut paired = Vec::with_capacity(values.len());
+    let mut iter = std::mem::take(values).into_iter();
+    while let Some(k_obj) = iter.next() {
+        if let Some(mut v_obj) = iter.next() {
+            if matches!(v_obj, Object::Reference(id) if removed.contains(&id)) {
+                continue;
+            }
+            strip_removed_references(&mut v_obj, removed, depth + 1)?;
+            paired.push(k_obj);
+            paired.push(v_obj);
+        } else {
+            paired.push(k_obj);
+        }
+    }
+    *values = paired;
+    Ok(())
 }
 
 fn reference_id(doc: &Document, object: &Object) -> Option<ObjectId> {

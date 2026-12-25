@@ -355,7 +355,7 @@ pub fn suggest_split_ranges(args: &SplitSuggestionArgs) -> Result<SplitSuggestio
         input_path: args.input_path.clone(),
         max_pages,
         header_zone_ratio: default_header_zone_ratio(),
-        footer_zone_ratio: 0.03,
+        footer_zone_ratio: default_footer_zone_ratio(),
         header_zone_mm: args.header_zone_mm,
         footer_zone_mm: args.footer_zone_mm,
         // 与分项证据处理保持同一套三层检测：启用 artifact 层，
@@ -653,10 +653,16 @@ fn run_command_output(mut command: Command, label: &str) -> Result<Output> {
 }
 
 fn parse_pdftotext_bbox(xml: &str) -> Result<Vec<WordBox>> {
-    let page_re = Regex::new(r#"<page\b[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"[^>]*>"#)?;
-    let word_re = Regex::new(
-        r#"<word\b[^>]*\bxMin="([0-9.]+)"[^>]*\byMin="([0-9.]+)"[^>]*\bxMax="([0-9.]+)"[^>]*\byMax="([0-9.]+)"[^>]*>(.*?)</word>"#,
-    )?;
+    static PAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<page\b[^>]*\bwidth="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*\bheight="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*>"#)
+            .expect("valid pdftotext page regex")
+    });
+    static WORD_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"<word\b[^>]*\bxMin="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*\byMin="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*\bxMax="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*\byMax="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*>(.*?)</word>"#,
+        )
+        .expect("valid pdftotext word regex")
+    });
 
     let mut words = Vec::new();
     let mut page = 0_u32;
@@ -664,13 +670,13 @@ fn parse_pdftotext_bbox(xml: &str) -> Result<Vec<WordBox>> {
     let mut height = 0_f32;
 
     for line in xml.lines() {
-        if let Some(caps) = page_re.captures(line) {
+        if let Some(caps) = PAGE_RE.captures(line) {
             page += 1;
             width = parse_f32(&caps[1]);
             height = parse_f32(&caps[2]);
             continue;
         }
-        if let Some(caps) = word_re.captures(line) {
+        if let Some(caps) = WORD_RE.captures(line) {
             if page == 0 {
                 continue;
             }
@@ -700,9 +706,12 @@ fn parse_pdftotext_bbox(xml: &str) -> Result<Vec<WordBox>> {
 }
 
 fn parse_pdftotext_page_sizes(xml: &str) -> Result<Vec<ParsedPageSize>> {
-    let page_re = Regex::new(r#"<page\b[^>]*\bwidth="([0-9.]+)"[^>]*\bheight="([0-9.]+)"[^>]*>"#)?;
+    static PAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<page\b[^>]*\bwidth="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*\bheight="(-?[0-9]+(?:\.[0-9]+)?)"[^>]*>"#)
+            .expect("valid pdftotext page size regex")
+    });
     let mut pages = Vec::new();
-    for caps in page_re.captures_iter(xml) {
+    for caps in PAGE_RE.captures_iter(xml) {
         let page = pages.len() as u32 + 1;
         pages.push(ParsedPageSize {
             page,
@@ -812,10 +821,17 @@ fn fallback_page_sizes(words: &[WordBox]) -> Vec<ParsedPageSize> {
 }
 
 fn resolve_zone_pt(zone_mm: Option<f32>, ratio: f32, page_height_pt: f32) -> f32 {
-    let ratio_pt = page_height_pt * ratio.clamp(0.03, 0.30);
+    let safe_height = if page_height_pt.is_finite() && page_height_pt > 0.0 {
+        page_height_pt
+    } else {
+        0.0
+    };
+    let ratio_pt = safe_height * ratio.clamp(0.03, 0.30);
+    let max_pt = (safe_height * 0.30).max(0.0);
+    let min_pt = 8.0_f32.min(max_pt);
     zone_mm
-        .filter(|value| *value > 0.0)
-        .map(|value| mm_to_pt(value).clamp(8.0, page_height_pt * 0.30))
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| mm_to_pt(value).clamp(min_pt, max_pt))
         .unwrap_or(ratio_pt)
 }
 
@@ -909,56 +925,19 @@ fn estimate_font_size_from_bbox(bbox: BBox) -> f32 {
 }
 
 /// Split a line that contains both header text and a trailing page number pattern.
-/// Also split if the line spans more than 30% of page width (likely two separate groups).
-fn split_mixed_page_number_line(line: LineBox, page_width: f32) -> Vec<LineBox> {
+fn split_mixed_page_number_line(line: LineBox, _page_width: f32) -> Vec<LineBox> {
     static PAGE_NUM_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"(?ix)\s\d+\s*/\s*\d+\s*页?$|\s第\s*\d+\s*页\s*/\s*共\s*\d+\s*页$|\spage\s*\d+\s*(?:of|/)\s*\d+$").unwrap()
+        Regex::new(r"(?ix)\s\d+\s*/\s*\d+\s*页?$|\s第\s*\d+\s*页\s*[/,，]\s*共\s*\d+\s*页$|\spage\s*\d+\s*(?:of|/)\s*\d+$").unwrap()
     });
     let text = line.text.trim();
-    // Position-based split: line spans > 30% of page width
-    let line_width = line.bbox.x1 - line.bbox.x0;
-    if line_width > page_width * 0.30 {
-        // Try to find a page number pattern at the end
-        if let Some(m) = PAGE_NUM_RE.find(text) {
-            let prefix = text[..m.start()].trim();
-            let suffix = text[m.start()..].trim();
-            if !prefix.is_empty() && !suffix.is_empty() {
-                // Estimate split x-position from character count ratio
-                let total_chars = text.chars().count() as f32;
-                let prefix_chars = prefix.chars().count() as f32;
-                let ratio = prefix_chars / total_chars;
-                let split_x = line.bbox.x0 + line_width * ratio;
-                return vec![
-                    LineBox {
-                        text: prefix.to_string(),
-                        bbox: BBox {
-                            x0: line.bbox.x0,
-                            x1: split_x,
-                            ..line.bbox
-                        },
-                        font_size: line.font_size,
-                    },
-                    LineBox {
-                        text: suffix.to_string(),
-                        bbox: BBox {
-                            x0: split_x,
-                            x1: line.bbox.x1,
-                            ..line.bbox
-                        },
-                        font_size: line.font_size,
-                    },
-                ];
-            }
-        }
-    }
-    // Content-based split even without position trigger: trailing page number
+    let line_width = (line.bbox.x1 - line.bbox.x0).max(0.0);
     if let Some(m) = PAGE_NUM_RE.find(text) {
         let prefix = text[..m.start()].trim();
         let suffix = text[m.start()..].trim();
         if !prefix.is_empty() && !suffix.is_empty() {
-            let total_chars = text.chars().count() as f32;
+            let total_chars = text.chars().count().max(1) as f32;
             let prefix_chars = prefix.chars().count() as f32;
-            let ratio = prefix_chars / total_chars;
+            let ratio = (prefix_chars / total_chars).clamp(0.05, 0.95);
             let split_x = line.bbox.x0 + line_width * ratio;
             return vec![
                 LineBox {
@@ -1194,15 +1173,21 @@ fn content_object_text(object: &Object) -> Option<String> {
         .or_else(|| decode_text_string(object).ok())
 }
 
+static RE_DATE_SLASH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:\d{4}\s*[/／∕]\s*\d{1,2}\s*[/／∕]\s*\d{1,2}|\d{1,2}\s*[/／∕]\s*\d{1,2}\s*[/／∕]\s*\d{4})\b")
+        .unwrap()
+});
 static RE_PAGE_TOTAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\d+\s*[/／∕]\s*\d+").unwrap());
-static RE_CN_TOTAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"第\s*\d+\s*页\s*[，,]\s*共\s*\d+\s*页").unwrap());
+    LazyLock::new(|| Regex::new(r"(\d+)\s*[/／∕]\s*(\d+)").unwrap());
+static RE_CN_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"第\s*\d+\s*页\s*[，,/／∕]\s*共\s*\d+\s*页|共\s*\d+\s*页\s*[，,]?\s*第\s*\d+\s*页")
+        .unwrap()
+});
 static RE_CN_PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"第\s*\d+\s*页").unwrap());
 static RE_CN_NUMERIC_PAGE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"第\s*[一二三四五六七八九十百千〇零两]+\s*页").unwrap());
+    LazyLock::new(|| Regex::new(r"第\s*([一二三四五六七八九十百千〇零两]+)\s*页").unwrap());
 static RE_PAGE_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)page\s+\d+\s+of\s+\d+").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)page\s+\d+\s+(?:of|/)\s+\d+").unwrap());
 static RE_STANDALONE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{1,4}$").unwrap());
 static RE_DASH_PAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^-\s*(\d{1,6})\s*-$").unwrap());
@@ -1394,32 +1379,44 @@ fn build_candidates(
                     .iter()
                     .filter_map(|l| parsed_page_number_value(&l.text))
                     .collect();
-                let has_total = lines.iter().any(|l| l.text.contains('/'));
-                let representative = if has_total && !parsed_values.is_empty() {
-                    format!(
-                        "页码 1-{}/{}",
-                        parsed_values.iter().max().copied().unwrap_or(count as u32),
-                        page_end - page_start + 1
-                    )
+                let detected_total = lines
+                    .iter()
+                    .find_map(|l| parsed_page_number_total(&l.text));
+                let min_val = parsed_values.iter().min().copied().unwrap_or(1);
+                let max_val = parsed_values
+                    .iter()
+                    .max()
+                    .copied()
+                    .unwrap_or(count as u32);
+                let representative = if let Some(total) = detected_total {
+                    format!("页码 {min_val}-{max_val}/{total}")
                 } else {
-                    format!("页码 {}-{}", page_start, page_end)
+                    format!("页码 {min_val}-{max_val}")
                 };
-                (representative.clone(), representative)
+                (representative, first.normalized_text.clone())
             } else {
                 (first.text.clone(), first.normalized_text.clone())
             };
             let mut labels = labels_for(&effective_normalized);
+            if is_seq && !labels.iter().any(|label| label == "page-number") {
+                labels.push("page-number".to_string());
+            }
             // Evidence labels such as "证据1" / "对比文件3" appear only once
-            // per item. In a merged PDF their first occurrence can be on any
-            // page, so let the strong label survive the repetition gate.
-            if is_evidence_label_text(&effective_normalized) {
+            // per item. Exclude full-width single-occurrence body lines (>65% page width)
+            // so legal narrative text never gets misclassified as a deletable header label.
+            let line_span_ratio = if first.bbox.width > 0.0 {
+                (first.bbox.x1 - first.bbox.x0).max(0.0) / first.bbox.width
+            } else {
+                0.0
+            };
+            let is_full_width_single_body = count == 1 && line_span_ratio > 0.65;
+            if !is_full_width_single_body && is_evidence_label_text(&effective_normalized) {
                 labels.push("evidence-label".to_string());
             }
             let is_page_number = labels.iter().any(|label| label == "page-number");
             let position_spread = normalized_position_spread(&lines);
             let position_stable = position_spread <= 0.025;
             let sequence_stable = !is_page_number || page_number_sequence_stable(&lines);
-            let is_page_number = labels.iter().any(|label| label == "page-number");
             let minimum_repetitions = if is_page_number || pages_analyzed <= 4 {
                 2
             } else {
@@ -1488,12 +1485,25 @@ fn build_candidates(
                 && (m.bbox.x0 - cand.bbox.x0).abs() < 20.0
                 && (m.bbox.y0 - cand.bbox.y0).abs() < 15.0
         }) {
-            // Merge: extend page range, increase count, keep higher confidence
+            // Merge: extend page range, increase count, and recompute repeating/confidence
+            // so a genuine header split across two adjacent y-buckets is not dropped!
             existing.page_range.start = existing.page_range.start.min(cand.page_range.start);
             existing.page_range.end = existing.page_range.end.max(cand.page_range.end);
-            existing.count += cand.count;
-            existing.confidence = existing.confidence.max(cand.confidence);
-            existing.repeating = existing.repeating || cand.repeating;
+            let max_possible = (existing.page_range.end.saturating_sub(existing.page_range.start) + 1) as usize;
+            existing.count = (existing.count + cand.count)
+                .min(max_possible)
+                .min(pages_analyzed.max(1) as usize);
+            let min_reps = if pages_analyzed <= 4 { 2 } else { 3 };
+            existing.repeating = existing.repeating
+                || cand.repeating
+                || (existing.count >= min_reps && existing.position_stable && cand.position_stable);
+            let merged_ratio = if pages_analyzed <= 1 {
+                0.15
+            } else {
+                (existing.count as f32 / pages_analyzed as f32).min(1.0)
+            };
+            let merged_conf = (merged_ratio + if existing.repeating { 0.25 } else { 0.0 }).min(1.0);
+            existing.confidence = existing.confidence.max(cand.confidence).max(merged_conf);
         } else {
             merged.push(cand);
         }
@@ -1587,19 +1597,31 @@ fn parsed_page_number_value(text: &str) -> Option<u32> {
         .replace('８', "8")
         .replace('９', "9");
     let trimmed = text.trim();
+    // Strip 3-part dates (YYYY/MM/DD or DD/MM/YYYY) before slash page-number extraction
+    // so browser/system print dates never get misread as page numbers.
+    let without_dates = RE_DATE_SLASH.replace_all(trimmed, " ");
     // Match the page-number pattern itself (N/M, Page N of M, 第N页, trailing
     // bare number) instead of the first number anywhere, so case numbers like
     // "（2026）X刑初123号" don't pollute sequence analysis.
     static RE_SLASH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(\d{1,6})\s*/\s*\d+").expect("valid page number regex"));
+        LazyLock::new(|| Regex::new(r"(\d{1,6})\s*[/／∕]\s*(\d{1,6})").expect("valid page number regex"));
     static RE_PAGE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\bpage\s*(\d{1,6})\b").expect("valid page number regex"));
     static RE_CN: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"第\s*(\d{1,6})\s*页").expect("valid page number regex"));
     static RE_TRAILING: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(\d{1,6})\s*页?$").expect("valid page number regex"));
-    for re in [&RE_SLASH, &RE_PAGE, &RE_CN, &RE_DASH_PAGE, &RE_TRAILING] {
-        if let Some(caps) = re.captures(trimmed) {
+    if let Some(caps) = RE_SLASH.captures(&without_dates) {
+        if let (Some(num_m), Some(tot_m)) = (caps.get(1), caps.get(2)) {
+            if let (Ok(num), Ok(tot)) = (num_m.as_str().parse::<u32>(), tot_m.as_str().parse::<u32>()) {
+                if num >= 1 && tot >= 1 && num <= tot {
+                    return Some(num);
+                }
+            }
+        }
+    }
+    for re in [&RE_PAGE, &RE_CN, &RE_DASH_PAGE] {
+        if let Some(caps) = re.captures(&without_dates) {
             if let Some(value) = caps.get(1) {
                 if let Ok(number) = value.as_str().parse() {
                     return Some(number);
@@ -1607,8 +1629,22 @@ fn parsed_page_number_value(text: &str) -> Option<u32> {
             }
         }
     }
+    if let Some(caps) = RE_CN_NUMERIC_PAGE.captures(trimmed) {
+        if let Some(cn_part) = caps.get(1) {
+            if let Some(number) = parse_chinese_page_number(cn_part.as_str()) {
+                return Some(number);
+            }
+        }
+    }
+    if let Some(caps) = RE_TRAILING.captures(&without_dates) {
+        if let Some(value) = caps.get(1) {
+            if let Ok(number) = value.as_str().parse() {
+                return Some(number);
+            }
+        }
+    }
     parse_roman_page_number(&trimmed.to_ascii_uppercase())
-        .or_else(|| parse_chinese_page_number(trimmed))
+        .or_else(|| is_pure_chinese_numeral(trimmed).then(|| parse_chinese_page_number(trimmed)).flatten())
 }
 
 /// Classify a page-number's normalized form so format switches (roman → arabic,
@@ -1697,22 +1733,79 @@ fn split_page_number_sequence<'a>(
     segments
 }
 
-/// Extract the denominator (total) from a page number string like "1/3 页" or "2/13".
-/// Returns None if the text doesn't contain a "/" total separator.
+/// Extract the denominator (total) from a page number string like "1/3 页", "第1页，共5页",
+/// "第1页/共5页", or "Page 1 of 5". Rejects 3-part dates (`YYYY/MM/DD`) and invalid `page > total`.
 fn parsed_page_number_total(text: &str) -> Option<u32> {
     let normalized = text
         .replace('／', "/")
+        .replace('∕', "/")
         .chars()
         .map(|ch| match ch {
             '０'..='９' => char::from_u32(ch as u32 - '０' as u32 + '0' as u32).unwrap_or(ch),
             _ => ch,
         })
         .collect::<String>();
+    let without_dates = RE_DATE_SLASH.replace_all(&normalized, " ");
+    static RE_CN_TOTAL_CAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"共\s*(\d{1,6})\s*页").expect("valid cn total regex"));
+    static RE_OF_TOTAL_CAP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bpage\s*(\d{1,6})\s*(?:of|/)\s*(\d{1,6})\b")
+            .expect("valid page-of-total regex")
+    });
     static RE_SLASH_TOTAL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\d+\s*/\s*(\d+)").expect("valid slash-total regex"));
-    RE_SLASH_TOTAL
-        .captures(&normalized)
-        .and_then(|caps| caps.get(1)?.as_str().parse().ok())
+        LazyLock::new(|| Regex::new(r"(\d{1,6})\s*/\s*(\d{1,6})").expect("valid slash-total regex"));
+    if let Some(caps) = RE_CN_TOTAL_CAP.captures(&without_dates) {
+        if let Some(tot) = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok()) {
+            if tot >= 1 {
+                return Some(tot);
+            }
+        }
+    }
+    if let Some(caps) = RE_OF_TOTAL_CAP.captures(&without_dates) {
+        if let (Ok(num), Ok(tot)) = (
+            caps[1].parse::<u32>(),
+            caps[2].parse::<u32>(),
+        ) {
+            if num >= 1 && tot >= 1 && num <= tot {
+                return Some(tot);
+            }
+        }
+    }
+    if let Some(caps) = RE_SLASH_TOTAL.captures(&without_dates) {
+        if let (Ok(num), Ok(tot)) = (
+            caps[1].parse::<u32>(),
+            caps[2].parse::<u32>(),
+        ) {
+            if num >= 1 && tot >= 1 && num <= tot {
+                return Some(tot);
+            }
+        }
+    }
+    None
+}
+
+fn is_pure_chinese_numeral(text: &str) -> bool {
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().all(|ch| {
+            matches!(
+                ch,
+                '零' | '〇'
+                    | '一'
+                    | '二'
+                    | '两'
+                    | '三'
+                    | '四'
+                    | '五'
+                    | '六'
+                    | '七'
+                    | '八'
+                    | '九'
+                    | '十'
+                    | '百'
+                    | '千'
+            )
+        })
 }
 
 fn parse_chinese_page_number(text: &str) -> Option<u32> {
@@ -1742,7 +1835,7 @@ fn parse_chinese_page_number(text: &str) -> Option<u32> {
         return None;
     }
     let digit = |ch| match ch {
-        '零' | '〇' => Some(0),
+        '零' | '〇' => Some(0_u32),
         '一' => Some(1),
         '二' | '两' => Some(2),
         '三' => Some(3),
@@ -1756,7 +1849,8 @@ fn parse_chinese_page_number(text: &str) -> Option<u32> {
     };
     if !value.iter().any(|ch| matches!(ch, '十' | '百' | '千')) {
         return value.into_iter().try_fold(0_u32, |result, ch| {
-            digit(ch).map(|value| result * 10 + value)
+            let d = digit(ch)?;
+            result.checked_mul(10)?.checked_add(d)
         });
     }
     let mut total = 0_u32;
@@ -1767,15 +1861,16 @@ fn parse_chinese_page_number(text: &str) -> Option<u32> {
             continue;
         }
         let unit = match ch {
-            '十' => 10,
+            '十' => 10_u32,
             '百' => 100,
             '千' => 1000,
             _ => return None,
         };
-        total += current.max(1) * unit;
+        let term = current.max(1).checked_mul(unit)?;
+        total = total.checked_add(term)?;
         current = 0;
     }
-    Some(total + current)
+    total.checked_add(current)
 }
 
 fn normalize_header_footer_text(text: &str) -> String {
@@ -1808,8 +1903,30 @@ fn normalize_header_footer_text(text: &str) -> String {
     value = RE_PAGE_WORD
         .replace_all(&value, "Page {page} of {total}")
         .to_string();
+    // Replace N/M with {page}/{total} ONLY when it is NOT inside a 3-part date (YYYY/MM/DD)
+    // and satisfies 1 <= N <= M.
+    let date_spans: Vec<(usize, usize)> = RE_DATE_SLASH
+        .find_iter(&value)
+        .map(|m| (m.start(), m.end()))
+        .collect();
     value = RE_PAGE_TOTAL
-        .replace_all(&value, "{page}/{total}")
+        .replace_all(&value, |caps: &regex::Captures| {
+            let whole = caps.get(0).unwrap();
+            let inside_date = date_spans
+                .iter()
+                .any(|(s, e)| whole.start() >= *s && whole.end() <= *e);
+            if inside_date {
+                return whole.as_str().to_string();
+            }
+            let num = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok());
+            let tot = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok());
+            if let (Some(n), Some(t)) = (num, tot) {
+                if n >= 1 && t >= 1 && n <= t {
+                    return "{page}/{total}".to_string();
+                }
+            }
+            whole.as_str().to_string()
+        })
         .to_string();
     value = RE_CN_PAGE.replace_all(&value, "第{page}页").to_string();
     value = RE_CN_NUMERIC_PAGE
@@ -1832,18 +1949,30 @@ fn labels_for(normalized_text: &str) -> Vec<String> {
         labels.push("page-number".to_string());
     }
     // Recognize actual page number formats: "1/3 页", "第2页/共19页", "Page 5 of 20", "2/19"
+    // Strip 3-part dates (YYYY/MM/DD) first so dates like "2026/03/15" never match `03/15$`.
+    let without_dates = RE_DATE_SLASH.replace_all(normalized_text, " ");
     static PAGE_NUM_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(
             r"(?ix)
-            \d+\s*/\s*\d+\s*页?$
-            | 第\s*\d+\s*页\s*/\s*共\s*\d+\s*页
+            (?:^|\s)(\d{1,6})\s*/\s*(\d{1,6})\s*页?$
+            | 第\s*\d+\s*页\s*[/,，]\s*共\s*\d+\s*页
             | page\s*\d+\s*(?:of|/)\s*\d+
             | ^-\s*\d+\s*-$
         ",
         )
         .unwrap()
     });
-    if !labels.contains(&"page-number".to_string()) && PAGE_NUM_RE.is_match(normalized_text) {
+    let matched_page_num = PAGE_NUM_RE.captures(&without_dates).is_some_and(|caps| {
+        if let (Some(n), Some(t)) = (caps.get(1), caps.get(2)) {
+            match (n.as_str().parse::<u32>(), t.as_str().parse::<u32>()) {
+                (Ok(num), Ok(tot)) => num >= 1 && tot >= 1 && num <= tot,
+                _ => false,
+            }
+        } else {
+            true
+        }
+    });
+    if !labels.contains(&"page-number".to_string()) && matched_page_num {
         labels.push("page-number".to_string());
     }
     if normalized_text.to_lowercase().contains("confidential") {
@@ -1864,15 +1993,82 @@ fn is_noise(text: &str, normalized_text: &str) -> bool {
     !(2..=120).contains(&char_count)
 }
 
-/// Match first-page evidence label text such as "证据1"、"对比文件3"、"证据一".
-/// Identifiers may be Arabic digits, Chinese numerals, or Latin letters;
-/// anything may follow the identifier
-/// (e.g. "证据1（合同）").
+/// Match concise evidence label headers such as "证据1"、"对比文件3"、"证据一"、"证据1（合同）"、"原告证据2".
+/// Rejects legal narrative body sentences (e.g. "证据 3.16：北京市方圆公证处出具的...", "证据1.6涉及一种涂覆的钢带材")
+/// so body text is NEVER misclassified as a deletable header or bogus split boundary.
 fn is_evidence_label_text(normalized_text: &str) -> bool {
-    static RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(证据|对比文件)\s*[0-9０-９A-Za-z一二三四五六七八九十百千]+").unwrap()
+    let trimmed = normalized_text.trim();
+    let char_count = trimmed.chars().count();
+    if char_count == 0 || char_count > 24 {
+        return false;
+    }
+    // Narrative sentences with clause/sentence punctuation are never standalone evidence labels.
+    if trimmed
+        .chars()
+        .any(|ch| matches!(ch, '。' | '；' | ';' | '，' | ',' | '？' | '?' | '！' | '!'))
+    {
+        return false;
+    }
+    static RE_LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:原告|被告|第三人|申请人|被申请人|请求人|专利权人)?(?:反证|证据|对比文件)\s*(?:[0-9０-９一二三四五六七八九十百千]+(?:[.\-][0-9０-９]+)*|[A-Za-z][0-9０-９]*)(.*)$",
+        )
+        .expect("valid evidence label regex")
     });
-    RE.is_match(normalized_text.trim())
+    let Some(caps) = RE_LABEL.captures(trimmed) else {
+        return false;
+    };
+    let tail = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    if tail.is_empty() {
+        return true;
+    }
+    let tail_trimmed = tail.trim();
+    if tail_trimmed.is_empty() {
+        return true;
+    }
+    // Parenthetical or bracketed short tag like "证据1（合同）" or "证据1[复印件]"
+    static RE_BRACKET_TAIL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[（(【\[][^）)】\]]{1,20}[）)】\]]$").expect("valid bracket tail regex")
+    });
+    if RE_BRACKET_TAIL.is_match(tail_trimmed) {
+        return true;
+    }
+    // Directly attached known short document-kind suffixes (e.g. "证据6译文", "证据1附件1", "证据2之一")
+    static RE_DIRECT_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:译文|原文|中文译文|英文原文|续|续页|附件[0-9０-９一二三四五六七八九十]*|副本|复印件|扫描件|节选|首页|末页|之[一二三四五六七八九十0-9０-９]+)(?:\s*[（(【\[][^）)】\]]{1,12}[）)】\]])?$",
+        )
+        .expect("valid direct suffix regex")
+    });
+    if RE_DIRECT_SUFFIX.is_match(tail_trimmed) {
+        return true;
+    }
+    // Delimited short title like "证据1：买卖合同", "证据 6 译文", "证据1-专利文本"
+    // Reject if tail starts directly with prose without a separator (e.g. "证据1.6涉及...", "证据1.8为...")
+    let has_separator = tail.starts_with(char::is_whitespace)
+        || tail.starts_with('：')
+        || tail.starts_with(':')
+        || tail.starts_with('-')
+        || tail.starts_with('—')
+        || tail.starts_with('·');
+    if !has_separator {
+        return false;
+    }
+    let after_sep = tail_trimmed
+        .trim_start_matches(['：', ':', '-', '—', '·'])
+        .trim();
+    if after_sep.is_empty() || after_sep.chars().count() > 14 {
+        return false;
+    }
+    // Reject common narrative/legal prose starters even when short
+    const PROSE_STARTERS: [&str; 18] = [
+        "涉及", "公开", "记载", "显示", "证明", "出具", "形成", "请求", "认为", "应当",
+        "可以", "已经", "并未", "没有", "用于", "属于", "系", "为",
+    ];
+    if PROSE_STARTERS.iter().any(|p| after_sep.starts_with(p)) {
+        return false;
+    }
+    true
 }
 
 /// 对拆分页段名称进行规范化清洗：
@@ -2237,14 +2433,26 @@ fn evidence_boundary_preference(candidate: &HeaderFooterCandidate) -> u8 {
     }
 }
 
-/// 自动分组只把简短的“证据X / 对比文件X”标签当作强边界。正文中也可能有
-/// “证据 2.3：……”之类的句子，虽然检测层仍保留它供用户查看，但不能据此切段。
+/// 自动分组只把简短的“证据X / 对比文件X”标签当作强边界。
+/// Artifact 标记来源的证据标签（含“证据1：合同”）直接放行；普通正文来源须通过严格标签校验。
 fn is_strong_evidence_boundary(candidate: &HeaderFooterCandidate) -> bool {
+    if candidate.source == "artifact" {
+        return is_evidence_label_text(&candidate.normalized_text);
+    }
     let text = candidate.normalized_text.trim();
-    text.chars().count() <= 24
-        && !text
-            .chars()
-            .any(|ch| matches!(ch, '：' | ':' | '，' | ',' | '；' | ';' | '。'))
+    if !is_evidence_label_text(text) {
+        return false;
+    }
+    // Exclude wide body-like lines from acting as split boundaries
+    if candidate.bbox.width > 0.0
+        && candidate.count <= 1
+        && (candidate.bbox.x1 - candidate.bbox.x0) > candidate.bbox.width * 0.65
+    {
+        return false;
+    }
+    !text
+        .chars()
+        .any(|ch| matches!(ch, '：' | ':' | '，' | ',' | '；' | ';' | '。'))
 }
 
 /// 返回某页的页眉身份 (文本, source)。
@@ -2329,15 +2537,26 @@ fn augment_splits_with_page_number_boundaries(
     let mut prev_numbered_page = 0_u32;
     let mut boundaries: Vec<u32> = Vec::new();
     for page in pages {
-        let page_num_info = page.footers.iter().find_map(|line| {
-            let labels = labels_for(&line.normalized_text);
-            if labels.iter().any(|l| l == "page-number") {
-                parsed_page_number_total(&line.text)
-                    .map(|total| (parsed_page_number_value(&line.text), total))
-            } else {
-                None
-            }
-        });
+        // Scan both footers and headers for page-number total signals (e.g. patents put `1/12` in header).
+        let page_num_info = page
+            .footers
+            .iter()
+            .chain(page.headers.iter())
+            .find_map(|line| {
+                let labels = labels_for(&line.normalized_text);
+                if labels.iter().any(|l| l == "page-number") {
+                    let total = parsed_page_number_total(&line.text)?;
+                    let page_num = parsed_page_number_value(&line.text);
+                    if let Some(n) = page_num {
+                        if n == 0 || n > total {
+                            return None;
+                        }
+                    }
+                    Some((page_num, total))
+                } else {
+                    None
+                }
+            });
         if let Some((page_num, total)) = page_num_info {
             let total_changed = prev_total.is_some() && prev_total != Some(total);
             let num_reset = prev_total.is_some()
@@ -2466,11 +2685,24 @@ fn best_split_header(page: &PageDetection) -> Option<String> {
 }
 
 fn decode_xml_text(text: &str) -> String {
-    text.replace("&lt;", "<")
+    static RE_NUM_ENTITY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&#(?:x([0-9A-Fa-f]+)|([0-9]+));").expect("valid xml entity regex"));
+    let decoded_numeric = RE_NUM_ENTITY.replace_all(text, |caps: &regex::Captures| {
+        let code = caps
+            .get(1)
+            .and_then(|m| u32::from_str_radix(m.as_str(), 16).ok())
+            .or_else(|| caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok()));
+        code.and_then(char::from_u32)
+            .map(|ch| ch.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    // Decode named entities first and `&amp;` LAST so literal `&amp;quot;` decodes to `&quot;`, not `"`.
+    decoded_numeric
+        .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 fn parse_f32(value: &str) -> f32 {
@@ -4116,5 +4348,39 @@ mod tests {
         let result = augment_splits_with_page_number_boundaries(base, &pages);
         let ranges: Vec<(u32, u32)> = result.iter().map(|i| (i.page_start, i.page_end)).collect();
         assert_eq!(ranges, vec![(1, 3), (4, 8), (9, 10)]);
+    }
+
+    #[test]
+    fn rejects_legal_body_sentences_as_evidence_labels() {
+        assert!(!is_evidence_label_text("证据 3.16：北京市方圆公证处出具的（2021）京方圆内经证字第18276号公证书"));
+        assert!(!is_evidence_label_text("证据1.6涉及一种涂覆的钢带材"));
+        assert!(!is_evidence_label_text("证据1.8为名称为一种涂覆方法"));
+        assert!(!is_evidence_label_text("证据2.2：被告于2023年提交的补充说明。"));
+        assert!(is_evidence_label_text("证据1"));
+        assert!(is_evidence_label_text("证据1（合同）"));
+        assert!(is_evidence_label_text("证据6译文"));
+        assert!(is_evidence_label_text("原告证据2"));
+        assert!(is_evidence_label_text("反证1"));
+        assert!(is_evidence_label_text("证据1：买卖合同"));
+    }
+
+    #[test]
+    fn resolve_zone_pt_and_chinese_page_number_are_panic_free() {
+        assert_eq!(resolve_zone_pt(Some(25.0), 0.12, 10.0), 3.0);
+        assert_eq!(resolve_zone_pt(Some(f32::NAN), 0.12, 842.0), 842.0 * 0.12);
+        assert_eq!(parse_chinese_page_number("一一一一一一一一一一一一"), None);
+        assert_eq!(parsed_page_number_value("二零二四年 第一页"), Some(1));
+        assert_eq!(parsed_page_number_value("中国第一中级人民法院 第三页"), Some(3));
+    }
+
+    #[test]
+    fn print_date_is_not_page_number_and_cn_or_en_totals_are_parsed() {
+        assert_eq!(normalize_header_footer_text("2026/03/15"), "2026/03/15");
+        assert!(!labels_for(&normalize_header_footer_text("2026/03/15")).contains(&"page-number".to_string()));
+        assert_eq!(parsed_page_number_total("2026/03/15"), None);
+        assert_eq!(parsed_page_number_total("第 1 页，共 5 页"), Some(5));
+        assert_eq!(parsed_page_number_total("第1页/共8页"), Some(8));
+        assert_eq!(parsed_page_number_total("Page 2 of 12"), Some(12));
+        assert_eq!(decode_xml_text("&amp;quot;&#65;&#x42;"), "&quot;AB");
     }
 }

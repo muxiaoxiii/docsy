@@ -39,13 +39,20 @@ impl PageSize {
     }
 }
 
+const MAX_NATIVE_PAGE_INFO_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn get_page_infos(input: &str) -> Result<Vec<PageSize>> {
     let input_path = Path::new(input);
-    if let Ok(pages) = get_page_infos_with_pdfcraft(input_path) {
-        return Ok(pages);
-    }
-    if let Ok(pages) = get_page_infos_with_lopdf(input_path) {
-        return Ok(pages);
+    let within_budget = std::fs::metadata(input_path)
+        .map(|m| m.len() <= MAX_NATIVE_PAGE_INFO_BYTES)
+        .unwrap_or(false);
+    if within_budget {
+        if let Ok(pages) = get_page_infos_with_pdfcraft(input_path) {
+            return Ok(pages);
+        }
+        if let Ok(pages) = get_page_infos_with_lopdf(input_path) {
+            return Ok(pages);
+        }
     }
     get_page_infos_with_qpdf(input).with_context(|| {
         format!(

@@ -23,15 +23,17 @@ pub(crate) fn is_docsy_separator(page: &pdfcraft_cos::Dict) -> bool {
 
 pub fn write_blank_page(size: &PageSize) -> Result<TempPathGuard> {
     let path = crate::util::fs::temp_named_path("docsy-blank", "pdf");
+    let guard = TempPathGuard::new(path.clone());
     write_blank_pdf(&path, size, true)?;
-    Ok(TempPathGuard::new(path))
+    Ok(guard)
 }
 
 /// 作为实际证据页处理的分隔页，不标记为可自动删除的空白分隔页。
 pub fn write_numbered_separator_page(size: &PageSize) -> Result<TempPathGuard> {
     let path = crate::util::fs::temp_named_path("docsy-numbered-blank", "pdf");
+    let guard = TempPathGuard::new(path.clone());
     write_blank_pdf(&path, size, false)?;
-    Ok(TempPathGuard::new(path))
+    Ok(guard)
 }
 
 /// 写入一份最小化的单页空白 PDF。
@@ -66,7 +68,13 @@ fn write_blank_pdf(path: &Path, size: &PageSize, mark_separator: bool) -> Result
     ];
 
     let mut buf: Vec<u8> = Vec::with_capacity(512);
-    buf.extend_from_slice(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+    // /UserUnit was introduced in PDF 1.6 (ISO 32000-1 Table 30).
+    let header = if user_unit.is_empty() {
+        b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"
+    } else {
+        b"%PDF-1.6\n%\xe2\xe3\xcf\xd3\n"
+    };
+    buf.extend_from_slice(header);
     let mut offsets = vec![0u64];
     for (index, object) in objects.iter().enumerate() {
         offsets.push(buf.len() as u64);

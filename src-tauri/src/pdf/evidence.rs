@@ -99,6 +99,70 @@ fn collect_supported_files(
     Ok(())
 }
 
+/// Evidence folder filename comparator:
+/// Keeps pure-numeric-prefixed files (`01 ...`, `03 证据 3`, `04 证据 4`) grouped BEFORE
+/// alphanumeric-code-prefixed files (`4W122723-请求书正文2.pdf`) so `4W...` does not wedge
+/// between `03` and `04`; within each bucket falls back to natural numeric ordering.
+fn evidence_name_cmp(left: &str, right: &str) -> std::cmp::Ordering {
+    fn leading_numeric_prefix_kind(name: &str) -> u8 {
+        let trimmed = name.trim_start();
+        let bytes = trimmed.as_bytes();
+        let mut idx = 0;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx == 0 {
+            return 2; // non-numeric start
+        }
+        // Pure numeric sequence prefix if digits are followed by end or non-ASCII-letter
+        // (e.g. "03 证据", "04.", "12-", "01_"). Digits followed immediately by ASCII letter
+        // (e.g. "4W122723") are treated as an alphanumeric case code.
+        if idx == bytes.len() || !bytes[idx].is_ascii_alphabetic() {
+            0
+        } else {
+            1
+        }
+    }
+    let lk = leading_numeric_prefix_kind(left);
+    let rk = leading_numeric_prefix_kind(right);
+    if lk != rk && (lk == 0 || rk == 0) && (lk == 1 || rk == 1) {
+        return lk.cmp(&rk);
+    }
+    natural_cmp(left, right)
+}
+
+fn collect_direct_supported_files(
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf, FileType, u64)>,
+) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() || file_type.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        if !has_supported_ext(&path) {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if let Some(ft) = FileType::from_ext(&ext) {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push((name, path, ft, size));
+        }
+    }
+    Ok(())
+}
+
 pub fn scan_folder(root: &str) -> Result<serde_json::Value> {
     let root_path = Path::new(root);
     if !root_path.is_dir() {
@@ -130,16 +194,15 @@ pub fn scan_folder(root: &str) -> Result<serde_json::Value> {
         if files.is_empty() {
             continue;
         }
-        files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        files.sort_by(|a, b| evidence_name_cmp(&a.0, &b.0));
         groups.insert(dir_name, files);
     }
 
     {
+        // Enumerate direct root-level files only (avoid double-recursing subdirectories).
         let mut root_files = Vec::new();
-        collect_supported_files(root_path, &mut root_files)?;
-        // Filter out files in subdirectories (only keep root-level files)
-        root_files.retain(|(_, path, _, _)| path.parent().is_some_and(|p| p == root_path));
-        root_files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        collect_direct_supported_files(root_path, &mut root_files)?;
+        root_files.sort_by(|a, b| evidence_name_cmp(&a.0, &b.0));
         if !root_files.is_empty() {
             let group_name = root_path
                 .file_name()
@@ -252,7 +315,7 @@ pub fn build_group_pdfs(
                 "pdf" => {
                     pdf_paths.push(file_path.to_string());
                 }
-                "word" => match convert_word_to_pdf(file_path, &evidence_dir, conversion_state) {
+                "word" => match convert_word_to_pdf(file_path, &staging, conversion_state) {
                     Ok(converted) => pdf_paths.push(converted),
                     Err(err) => {
                         if crate::operations::check_current_cancelled().is_err() { return Err(err); }
@@ -537,5 +600,27 @@ mod tests {
         let out_path = Path::new(result["results"][0]["outputPath"].as_str().unwrap());
         assert!(out_path.starts_with(&custom_out));
         assert!(out_path.is_file());
+    }
+
+    #[test]
+    fn evidence_name_cmp_keeps_numbered_evidence_before_alphanumeric_case_codes() {
+        let mut names = vec![
+            "04 证据 4.pdf",
+            "4W122723-请求书正文2.pdf",
+            "03 证据 3.pdf",
+            "10 证据 10.pdf",
+            "4W122724-请求书正文2.pdf",
+        ];
+        names.sort_by(|a, b| evidence_name_cmp(a, b));
+        assert_eq!(
+            names,
+            vec![
+                "03 证据 3.pdf",
+                "04 证据 4.pdf",
+                "10 证据 10.pdf",
+                "4W122723-请求书正文2.pdf",
+                "4W122724-请求书正文2.pdf",
+            ]
+        );
     }
 }

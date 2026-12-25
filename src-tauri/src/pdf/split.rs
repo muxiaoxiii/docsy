@@ -95,33 +95,40 @@ pub struct SplitFailure {
 }
 
 pub fn split_merged(args: &SplitMergedArgs) -> Result<SplitMergedResult> {
+    split_merged_with_state(args, None)
+}
+
+pub fn split_merged_with_state(
+    args: &SplitMergedArgs,
+    conversion_state: Option<std::sync::Arc<crate::ConversionState>>,
+) -> Result<SplitMergedResult> {
     if args.items.is_empty() {
         anyhow::bail!("缺少拆分页段");
     }
     if !Path::new(&args.input_path).exists() {
         anyhow::bail!("合并 PDF 不存在: {}", args.input_path);
     }
+    crate::operations::check_current_cancelled()?;
     std::fs::create_dir_all(&args.output_dir).context("创建拆分输出目录失败")?;
 
     let mut _temp_guards: Vec<crate::util::fs::TempPathGuard> = Vec::new();
     let effective_input_path = if super::word_convert::is_word_file(&args.input_path) {
         let temp_pdf = crate::util::fs::temp_named_path("docsy_split_word", "pdf");
-        let state = std::sync::Arc::new(crate::ConversionState::new());
-        let converted = super::word_convert::convert_word_to_pdf_file(
-            &args.input_path,
-            &temp_pdf,
-            &state,
-        )
-        .context("拆分前转换 Word 文档为 PDF 失败")?;
-        _temp_guards.push(crate::util::fs::TempPathGuard::new(temp_pdf));
-        converted
+        // Register TempPathGuard BEFORE conversion so mid-conversion failure cleans up.
+        _temp_guards.push(crate::util::fs::TempPathGuard::new(temp_pdf.clone()));
+        let state = conversion_state
+            .unwrap_or_else(|| std::sync::Arc::new(crate::ConversionState::new()));
+        super::word_convert::convert_word_to_pdf_file(&args.input_path, &temp_pdf, &state)
+            .context("拆分前转换 Word 文档为 PDF 失败")?
     } else {
         args.input_path.clone()
     };
 
+    crate::operations::check_current_cancelled()?;
     let total_pages = super::qpdf::page_count(&effective_input_path)?;
     let mut warnings = validate_split_layout(&args.items, total_pages);
     let blank_pages = if args.remove_blank_pages {
+        crate::operations::check_current_cancelled()?;
         detect_blank_pages(&effective_input_path)?
     } else {
         BTreeSet::new()
@@ -254,16 +261,24 @@ pub fn split_merged(args: &SplitMergedArgs) -> Result<SplitMergedResult> {
     let mut failed = Vec::new();
 
     for item in &args.items {
+        crate::operations::check_current_cancelled()?;
         match validate_range(item, total_pages)
             .and_then(|_| extract_range(&source, &args.output_dir, item, &blank_pages))
         {
-            Ok((output_path, removed_blank_pages)) => outputs.push(SplitOutput {
-                name: item.name.clone(),
-                page_start: item.page_start,
-                page_end: item.page_end,
-                output_path,
-                removed_blank_pages,
-            }),
+            Ok((output_path, removed_blank_pages, extract_warnings)) => {
+                for w in extract_warnings {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                }
+                outputs.push(SplitOutput {
+                    name: item.name.clone(),
+                    page_start: item.page_start,
+                    page_end: item.page_end,
+                    output_path,
+                    removed_blank_pages,
+                });
+            }
             Err(err) => failed.push(SplitFailure {
                 name: item.name.clone(),
                 page_start: item.page_start,
@@ -303,9 +318,14 @@ fn validate_split_layout(items: &[SplitRange], total_pages: u32) -> Vec<String> 
 
     let mut cursor = 1_u32;
     for item in ranges {
-        if item.page_start == 0 || item.page_end == 0 || item.page_start > item.page_end {
+        if item.page_start == 0
+            || item.page_end == 0
+            || item.page_start > item.page_end
+            || item.page_start > total_pages
+        {
             continue;
         }
+        let clamped_end = item.page_end.min(total_pages);
         if item.page_start > cursor {
             warnings.push(format!(
                 "第 {cursor}-{} 页未包含在任何拆分页段中",
@@ -314,7 +334,7 @@ fn validate_split_layout(items: &[SplitRange], total_pages: u32) -> Vec<String> 
         } else if item.page_start < cursor {
             warnings.push(format!("页段「{}」与前面的页段存在重叠", item.name.trim()));
         }
-        cursor = cursor.max(item.page_end.saturating_add(1));
+        cursor = cursor.max(clamped_end.saturating_add(1));
     }
 
     if cursor <= total_pages {
@@ -330,7 +350,7 @@ fn extract_range(
     output_dir: &str,
     item: &SplitRange,
     blank_pages: &BTreeSet<u32>,
-) -> Result<(String, usize)> {
+) -> Result<(String, usize, Vec<String>)> {
     let output_path = unique_output_path(Path::new(output_dir), &safe_file_stem(&item.name), "pdf");
 
     // 页段内排除空白页；若空白页占了整段（不会发生），回退保留全部页。
@@ -354,10 +374,16 @@ fn extract_range(
     };
     let res = super::backend::dispatch_extract(&req)
         .map_err(|err| anyhow::anyhow!("页段拆分失败: {err}"))?;
+    let extract_warnings = res
+        .warnings
+        .iter()
+        .map(|w| format!("{w:?}"))
+        .collect::<Vec<_>>();
 
     Ok((
         res.output_path.to_string_lossy().to_string(),
         removed_blank_pages,
+        extract_warnings,
     ))
 }
 

@@ -55,16 +55,23 @@ pub fn inspect(path: &str) -> Result<InspectResult> {
     Ok(InspectResult { encrypted, pages })
 }
 
+const MAX_NATIVE_QPDF_READ_BYTES: u64 = 64 * 1024 * 1024;
+
 fn is_encrypted(path: &str) -> Result<bool> {
-    if let Ok(bytes) = std::fs::read(path) {
-        match pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-            Ok(doc) => return Ok(doc.security().is_some()),
-            Err(
-                pdfcraft_cos::CosError::NeedsPassword
-                | pdfcraft_cos::CosError::WrongPassword
-                | pdfcraft_cos::CosError::Security(_),
-            ) => return Ok(true),
-            Err(_) => {}
+    let within_budget = std::fs::metadata(path)
+        .map(|m| m.len() <= MAX_NATIVE_QPDF_READ_BYTES)
+        .unwrap_or(false);
+    if within_budget {
+        if let Ok(bytes) = std::fs::read(path) {
+            match pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                Ok(doc) => return Ok(doc.security().is_some()),
+                Err(
+                    pdfcraft_cos::CosError::NeedsPassword
+                    | pdfcraft_cos::CosError::WrongPassword
+                    | pdfcraft_cos::CosError::Security(_),
+                ) => return Ok(true),
+                Err(_) => {}
+            }
         }
     }
 

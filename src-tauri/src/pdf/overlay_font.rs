@@ -71,12 +71,16 @@ pub(crate) fn prepare_embedded_overlay_fonts(
 ) -> BTreeMap<String, EmbeddedOverlayFont> {
     let mut texts_by_family: BTreeMap<String, String> = BTreeMap::new();
     for page_index in 0..page_count {
+        let local_page = (page_index + 1) as u32;
         let current_page = page_start + page_index as u32;
         for config in header
             .into_iter()
             .chain(footer)
             .chain(extra_overlays.iter())
         {
+            if !super::overlay_pdf::overlay_applies_to_page(config, local_page) {
+                continue;
+            }
             let text = expand_config_placeholders(config, current_page, total_pages);
             if requires_embedded_font(&text) {
                 texts_by_family
@@ -168,7 +172,8 @@ fn try_create_embedded_overlay_font(
 
     let mut glyph_ids = vec![0_u16];
     let mut char_to_original_gid = BTreeMap::new();
-    for ch in text.chars().filter(|ch| !ch.is_control()) {
+    let sanitized_text = sanitize_overlay_text(text);
+    for ch in sanitized_text.chars() {
         let (gid, _) = font.lookup_glyph_index(ch, MatchingPresentation::NotRequired, None);
         if gid == 0 && !ch.is_whitespace() {
             anyhow::bail!("字体缺少字符「{}」", ch);
@@ -176,6 +181,14 @@ fn try_create_embedded_overlay_font(
         if gid != 0 {
             char_to_original_gid.entry(ch).or_insert(gid);
             glyph_ids.push(gid);
+        }
+    }
+    // Include ASCII space glyph when text contains whitespace so unmapped whitespace never renders as `.notdef` □.
+    if sanitized_text.chars().any(char::is_whitespace) {
+        let (space_gid, _) = font.lookup_glyph_index(' ', MatchingPresentation::NotRequired, None);
+        if space_gid != 0 {
+            char_to_original_gid.entry(' ').or_insert(space_gid);
+            glyph_ids.push(space_gid);
         }
     }
     glyph_ids.sort_unstable();
@@ -299,7 +312,10 @@ fn add_subset_font_to_doc(
         .clone()
         .unwrap_or_else(|| resource_name.to_string())
         .replace(' ', "");
-    let face_name = format!("{}+{font_name}", subset_font_prefix(resource_name));
+    let face_name = format!(
+        "{}+{font_name}",
+        subset_font_prefix(resource_name, &to_unicode)
+    );
     let (subtype, font_file_key, font_stream) = match &font.font_type {
         FontType::OpenTypeCFF(_) => (
             "CIDFontType0",
@@ -359,16 +375,27 @@ fn add_subset_font_to_doc(
     })
 }
 
-fn subset_font_prefix(resource_name: &str) -> String {
-    let index = resource_name
-        .chars()
-        .filter(char::is_ascii_digit)
-        .collect::<String>()
-        .parse::<usize>()
-        .unwrap_or(1)
-        .saturating_sub(1);
-    let suffix = (b'A' + (index % 26) as u8) as char;
-    format!("DCSYA{suffix}")
+fn subset_font_prefix(resource_name: &str, glyph_seed: &str) -> String {
+    // Generate a 6-uppercase-letter PDF subset tag derived from resource name + glyph content
+    // so multi-pass CJK overlays in the same PDF never collide on a hardcoded `DCSYAA+` prefix.
+    let mut hash = fnv1a_hash(&format!("{resource_name}|{glyph_seed}"));
+    let mut tag = String::with_capacity(6);
+    for _ in 0..6 {
+        let letter = (b'A' + (hash % 26) as u8) as char;
+        tag.push(letter);
+        hash /= 26;
+    }
+    tag
+}
+
+fn sanitize_overlay_text(text: &str) -> String {
+    text.chars()
+        .filter_map(|ch| match ch {
+            '\t' | '\r' | '\n' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 fn contiguous_cid_set(max_cid: u16) -> Vec<u8> {
@@ -528,11 +555,19 @@ pub(crate) fn utf16be_pdf_text(text: &str) -> Vec<u8> {
 }
 
 fn encode_subset_glyph_text(text: &str, char_to_gid: &BTreeMap<char, u16>) -> Vec<u8> {
-    text.chars()
-        .flat_map(|ch| {
-            let gid = char_to_gid.get(&ch).copied().unwrap_or(0);
-            gid.to_be_bytes()
+    let space_gid = char_to_gid.get(&' ').copied();
+    sanitize_overlay_text(text)
+        .chars()
+        .filter_map(|ch| {
+            if let Some(&gid) = char_to_gid.get(&ch) {
+                Some(gid)
+            } else if ch.is_whitespace() {
+                space_gid
+            } else {
+                Some(0)
+            }
         })
+        .flat_map(|gid| gid.to_be_bytes())
         .collect()
 }
 
@@ -686,7 +721,7 @@ pub(crate) fn font_paths_for_family(family: &str) -> Vec<PathBuf> {
 
 pub(crate) fn parse_hex_color(value: &str) -> Option<(f32, f32, f32)> {
     let trimmed = value.trim().trim_start_matches('#');
-    if trimmed.len() != 6 {
+    if trimmed.len() != 6 || !trimmed.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&trimmed[0..2], 16).ok()? as f32 / 255.0;
@@ -1055,5 +1090,13 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             "测试页眉".chars().collect::<BTreeSet<_>>(),
         );
+    }
+
+    #[test]
+    fn parse_hex_color_rejects_non_ascii_without_panicking() {
+        assert_eq!(parse_hex_color("#中文"), None);
+        assert_eq!(parse_hex_color("中文"), None);
+        assert_eq!(parse_hex_color("#000000"), Some((0.0, 0.0, 0.0)));
+        assert_eq!(parse_hex_color("#FFFFFF"), Some((1.0, 1.0, 1.0)));
     }
 }

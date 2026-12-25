@@ -15,23 +15,32 @@ pub struct SignatureInspection {
     pub summary: String,
 }
 
+const MAX_NATIVE_SIGNATURE_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PDFCRAFT_RECURSION_DEPTH: usize = 64;
+
 pub fn inspect_signatures(input: &Path) -> Result<SignatureInspection> {
     if !input.exists() {
         anyhow::bail!("PDF 不存在: {}", input.display());
     }
 
-    if let Ok(bytes) = std::fs::read(input) {
-        if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-            let count = count_signature_objects_pdfcraft(&doc);
-            return Ok(SignatureInspection {
-                has_signatures: count > 0,
-                count,
-                summary: if count > 0 {
-                    format!("检测到 {count} 处电子签名/签章相关对象")
-                } else {
-                    "未检测到电子签名".to_string()
-                },
-            });
+    let within_native_budget = std::fs::metadata(input)
+        .map(|m| m.len() <= MAX_NATIVE_SIGNATURE_SCAN_BYTES)
+        .unwrap_or(false);
+    if within_native_budget {
+        if let Ok(bytes) = std::fs::read(input) {
+            if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                if let Ok(count) = count_signature_objects_pdfcraft_checked(&doc) {
+                    return Ok(SignatureInspection {
+                        has_signatures: count > 0,
+                        count,
+                        summary: if count > 0 {
+                            format!("检测到 {count} 处电子签名/签章相关对象")
+                        } else {
+                            "未检测到电子签名".to_string()
+                        },
+                    });
+                }
+            }
         }
     }
 
@@ -63,16 +72,100 @@ pub fn inspect_signatures(input: &Path) -> Result<SignatureInspection> {
 }
 
 pub(crate) fn count_signature_objects_pdfcraft(doc: &pdfcraft_cos::Document) -> usize {
+    count_signature_objects_pdfcraft_checked(doc).unwrap_or_else(|_| {
+        let mut count = 0_usize;
+        for (_obj_ref, obj) in doc.scan_objects() {
+            count += count_signatures_in_pdfcraft_object(doc, &obj, 0);
+        }
+        if catalog_has_signature_markers(doc) && count == 0 {
+            count = 1;
+        }
+        count
+    })
+}
+
+fn count_signature_objects_pdfcraft_checked(doc: &pdfcraft_cos::Document) -> Result<usize> {
     let mut count = 0_usize;
-    for (_obj_ref, obj) in doc.scan_objects() {
-        let Some(dict) = obj.as_dict() else {
-            continue;
-        };
-        if pdfcraft_dict_is_signature(doc, dict) {
-            count += 1;
+    for (_obj_ref, obj_res) in doc.scan_objects_checked() {
+        let obj = obj_res.map_err(|e| anyhow::anyhow!("扫描 PDF 对象失败: {e}"))?;
+        count += count_signatures_in_pdfcraft_object(doc, &obj, 0);
+    }
+    if count == 0 && catalog_has_signature_markers(doc) {
+        count = 1;
+    }
+    Ok(count)
+}
+
+fn catalog_has_signature_markers(doc: &pdfcraft_cos::Document) -> bool {
+    let Some(root) = doc.root() else {
+        return false;
+    };
+    let root_obj = doc.get(root);
+    let Some(catalog) = root_obj.as_dict() else {
+        return false;
+    };
+    if catalog.get(b"DSS").is_some_and(|v| !matches!(doc.resolve(v).as_ref(), pdfcraft_cos::Object::Null)) {
+        return true;
+    }
+    if let Some(perms_val) = catalog.get(b"Perms") {
+        let perms = doc.resolve(perms_val);
+        if let Some(dict) = perms.as_dict() {
+            if [b"DocMDP".as_slice(), b"UR3".as_slice(), b"UR".as_slice()]
+                .iter()
+                .any(|k| dict.get(k).is_some())
+            {
+                return true;
+            }
         }
     }
-    count
+    if let Some(acro_val) = catalog.get(b"AcroForm") {
+        let acro = doc.resolve(acro_val);
+        if let Some(dict) = acro.as_dict() {
+            if dict
+                .get(b"SigFlags")
+                .and_then(|v| doc.resolve(v).as_int())
+                .is_some_and(|flags| flags > 0)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn count_signatures_in_pdfcraft_object(
+    doc: &pdfcraft_cos::Document,
+    obj: &pdfcraft_cos::Object,
+    depth: usize,
+) -> usize {
+    if depth >= MAX_PDFCRAFT_RECURSION_DEPTH {
+        return 0;
+    }
+    match obj {
+        pdfcraft_cos::Object::Dict(dict) => {
+            if pdfcraft_dict_is_signature(doc, dict) {
+                return 1;
+            }
+            let mut total = 0_usize;
+            for (_key, value) in dict.iter() {
+                // Only recurse into direct (non-Ref) children; indirect objects are visited at top level.
+                if !matches!(value, pdfcraft_cos::Object::Ref(_)) {
+                    total += count_signatures_in_pdfcraft_object(doc, value, depth + 1);
+                }
+            }
+            total
+        }
+        pdfcraft_cos::Object::Array(items) => {
+            let mut total = 0_usize;
+            for item in items {
+                if !matches!(item, pdfcraft_cos::Object::Ref(_)) {
+                    total += count_signatures_in_pdfcraft_object(doc, item, depth + 1);
+                }
+            }
+            total
+        }
+        _ => 0,
+    }
 }
 
 fn pdfcraft_name_eq_ci(doc: &pdfcraft_cos::Document, dict: &pdfcraft_cos::Dict, key: &[u8], expected: &[u8]) -> bool {
@@ -115,25 +208,81 @@ fn count_signature_objects(json: &Value) -> usize {
         return 0;
     };
     let mut count = 0_usize;
+    let mut has_catalog_sig_marker = false;
     for (_key, object) in objects {
-        // qpdf 可能直接给字典，也可能包一层 {"value": {...}}
-        let dict = object
-            .as_object()
-            .and_then(|map| {
-                if map.contains_key("/Type") || map.contains_key("/FT") || map.contains_key("/Subtype") {
-                    Some(map.clone())
-                } else {
-                    map.get("value").and_then(Value::as_object).cloned()
-                }
-            });
-        let Some(dict) = dict else {
+        // qpdf --json=1 gives the dict directly; JSON v2 wraps it under {"value": {...}}.
+        let Some(map) = object.as_object() else {
             continue;
         };
-        if object_is_signature(&dict) {
+        let dict = map
+            .get("value")
+            .and_then(Value::as_object)
+            .unwrap_or(map);
+        if object_is_signature(dict) {
             count += 1;
+        } else {
+            count += count_inline_signatures_json(dict, 0);
+        }
+        if dict_has_signature_marker_json(dict) {
+            has_catalog_sig_marker = true;
         }
     }
-    count
+    if count == 0 && has_catalog_sig_marker {
+        1
+    } else {
+        count
+    }
+}
+
+fn count_inline_signatures_json(dict: &serde_json::Map<String, Value>, depth: usize) -> usize {
+    if depth >= 32 {
+        return 0;
+    }
+    let mut total = 0_usize;
+    for (key, value) in dict {
+        if key == "/V" {
+            continue; // Already evaluated by object_is_signature for Widgets
+        }
+        match value {
+            Value::Object(child) => {
+                if object_is_signature(child) {
+                    total += 1;
+                } else {
+                    total += count_inline_signatures_json(child, depth + 1);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    if let Value::Object(child) = item {
+                        if object_is_signature(child) {
+                            total += 1;
+                        } else {
+                            total += count_inline_signatures_json(child, depth + 1);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
+fn dict_has_signature_marker_json(dict: &serde_json::Map<String, Value>) -> bool {
+    if dict
+        .get("/SigFlags")
+        .and_then(Value::as_i64)
+        .is_some_and(|flags| flags > 0)
+    {
+        return true;
+    }
+    if dict.get("/DSS").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    if ["/DocMDP", "/UR3", "/UR"].iter().any(|k| dict.contains_key(*k)) {
+        return true;
+    }
+    false
 }
 
 fn object_is_signature(dict: &serde_json::Map<String, Value>) -> bool {
@@ -154,17 +303,20 @@ fn object_is_signature(dict: &serde_json::Map<String, Value>) -> bool {
     if dict.contains_key("/ByteRange") && dict.contains_key("/Contents") {
         return true;
     }
-    // Widget 且带有签名值 /V（可能是字典或引用；对象表里 V 为 dict 时含 /Type /Sig）
+    // Widget 且带有内联签名值 /V（支持 Sig、DocTimeStamp 及无 /Type 的 ByteRange+Contents）
     if name_of("/Subtype").as_deref() == Some("widget") {
         if let Some(value) = dict.get("/V") {
             if value.as_object().is_some_and(|v| {
-                v.get("/Type")
+                let v_type = v
+                    .get("/Type")
                     .and_then(Value::as_str)
-                    .is_some_and(|t| t.trim_start_matches('/').eq_ignore_ascii_case("sig"))
+                    .map(|t| t.trim_start_matches('/').to_ascii_lowercase());
+                matches!(v_type.as_deref(), Some("sig" | "doctimestamp"))
+                    || (v.contains_key("/ByteRange") && v.contains_key("/Contents"))
             }) {
                 return true;
             }
-            // /V 为引用字符串时，同表内已由 /Type /Sig 规则计数，避免重复
+            // /V 为引用字符串时，同表内已由 /Type /Sig 或 ByteRange+Contents 规则计数，避免重复
         }
     }
     false
@@ -239,5 +391,31 @@ mod tests {
 
         let parsed = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
         assert_eq!(count_signature_objects_pdfcraft(&parsed), 2);
+    }
+
+    #[test]
+    fn counts_qpdf_json1_direct_dicts_without_type_sig_and_inline_doctimestamp() {
+        // Real `qpdf --json=1` format returns direct dictionaries without a `{"value": ...}` wrapper.
+        let sample = json!({
+            "objects": {
+                "1 0 R": { "/ByteRange": [0, 10, 20, 30], "/Contents": "deadbeef" },
+                "2 0 R": { "/Subtype": "/Widget", "/V": { "/Type": "/DocTimeStamp" } },
+                "3 0 R": { "/Type": "/Page", "/Annots": [ { "/FT": "/Sig", "/Subtype": "/Widget" } ] }
+            }
+        });
+        assert_eq!(count_signature_objects(&sample), 3);
+
+        let sigflags_only = json!({
+            "objects": {
+                "1 0 R": { "/Type": "/Catalog", "/AcroForm": { "/SigFlags": 3 } }
+            }
+        });
+        assert_eq!(count_signature_objects(&sigflags_only), 0);
+        let top_sigflags = json!({
+            "objects": {
+                "2 0 R": { "/SigFlags": 3 }
+            }
+        });
+        assert_eq!(count_signature_objects(&top_sigflags), 1);
     }
 }

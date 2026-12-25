@@ -728,8 +728,16 @@ fn pdf_bookmarks(args: &ParsedArgs) -> CliResult<Value> {
     let input = args.pos(0, "<input.pdf>")?;
     let path = Path::new(&input);
     if args.has_flag("remove") {
-        crate::pdf::bookmarks::remove_pdf_bookmarks(path)?;
-        return Ok(json!({ "inputPath": input, "removed": true }));
+        let output_path = if let Some(out) = args.opt("output") {
+            let out_path = Path::new(out);
+            crate::pdf::bookmarks::remove_pdf_bookmarks_to_output(path, out_path)?;
+            out_path.to_string_lossy().into_owned()
+        } else {
+            crate::pdf::bookmarks::remove_pdf_bookmarks(path)?
+                .to_string_lossy()
+                .into_owned()
+        };
+        return Ok(json!({ "inputPath": input, "outputPath": output_path, "removed": true }));
     }
     let has = crate::pdf::bookmarks::has_pdf_bookmarks(path)?;
     Ok(json!({ "inputPath": input, "hasBookmarks": has }))

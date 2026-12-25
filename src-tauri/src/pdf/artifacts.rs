@@ -185,12 +185,14 @@ fn inspect_meaningful_header_footer_artifacts_qpdf(
                 &path,
                 content_ref,
             );
-            attach_artifact_visual_forms(&mut direct, &stream.operations, &page.xobjects);
+            attach_artifact_visual_forms(&index, &mut direct, &stream.operations, &page.xobjects);
             page_result.merge(direct);
             inspect_qpdf_referenced_forms(
                 &index,
                 &streams,
                 &stream.operations,
+                &page.properties,
+                &page.fonts,
                 &page.xobjects,
                 page.number,
                 &font_cmaps,
@@ -249,6 +251,8 @@ fn inspect_qpdf_referenced_forms(
     index: &super::qpdf_stream::QpdfObjectIndex,
     streams: &BTreeMap<String, super::qpdf_stream::QpdfEditableStream>,
     operations: &[Operation],
+    parent_properties: &Dictionary,
+    parent_fonts: &BTreeMap<String, String>,
     xobjects: &BTreeMap<String, String>,
     page: u32,
     font_cmaps: &BTreeMap<String, ToUnicodeCMap>,
@@ -279,24 +283,38 @@ fn inspect_qpdf_referenced_forms(
         let stream = streams
             .get(object_ref)
             .with_context(|| format!("qpdf 未返回标准页眉页脚 Form {object_ref}"))?;
-        let properties = index.form_properties(object_ref);
-        let nested_xobjects = index.form_xobjects(object_ref);
+        // Per PDF spec, Form XObjects without their own /Resources inherit caller resources.
+        let (properties, form_fonts, nested_xobjects) = if index.form_has_resources(object_ref) {
+            (
+                index.form_properties(object_ref),
+                index.form_fonts(object_ref),
+                index.form_xobjects(object_ref),
+            )
+        } else {
+            (
+                parent_properties.clone(),
+                parent_fonts.clone(),
+                xobjects.clone(),
+            )
+        };
         let path = format!("{page_path}/form:{object_ref}");
         let mut inspection = inspect_artifact_operations_detailed_qpdf(
             &stream.operations,
             &properties,
-            &index.form_fonts(object_ref),
+            &form_fonts,
             font_cmaps,
             page,
             &path,
             object_ref,
         );
-        attach_artifact_visual_forms(&mut inspection, &stream.operations, &nested_xobjects);
+        attach_artifact_visual_forms(index, &mut inspection, &stream.operations, &nested_xobjects);
         result.merge(inspection);
         inspect_qpdf_referenced_forms(
             index,
             streams,
             &stream.operations,
+            &properties,
+            &form_fonts,
             &nested_xobjects,
             page,
             font_cmaps,
@@ -305,6 +323,7 @@ fn inspect_qpdf_referenced_forms(
             visited,
             result,
         )?;
+        visited.remove(object_ref);
     }
     Ok(())
 }
@@ -427,6 +446,7 @@ fn inspect_artifact_operations_detailed_inner(
 }
 
 fn attach_artifact_visual_forms(
+    index: &super::qpdf_stream::QpdfObjectIndex,
     inspection: &mut HeaderFooterArtifactInspection,
     operations: &[Operation],
     xobjects: &BTreeMap<String, String>,
@@ -441,7 +461,10 @@ fn attach_artifact_visual_forms(
             .find_map(|operation| {
                 let name = operation.operands.first().and_then(name_bytes)?;
                 let name = std::str::from_utf8(name).ok()?;
-                xobjects.get(name).cloned()
+                xobjects
+                    .get(name)
+                    .filter(|reference| index.is_form(reference))
+                    .cloned()
             });
     }
 }
@@ -775,7 +798,11 @@ pub(crate) fn edit_header_footer_artifacts_to_temp(
     input_path: &str,
     plan: &HeaderFooterArtifactEditPlan,
 ) -> Result<Option<(PathBuf, HeaderFooterArtifactEditResult)>> {
-    if !plan.remove_header && !plan.remove_footer {
+    if !plan.remove_header
+        && !plan.remove_footer
+        && plan.header_targets.is_empty()
+        && plan.footer_targets.is_empty()
+    {
         return Ok(None);
     }
     let output = temp_named_path("docsy_hf_artifacts_edited", "pdf");
@@ -941,7 +968,8 @@ fn edit_header_footer_artifacts_qpdf(
                     .find_map(|(occurrence, _)| occurrence.visual_object_ref.clone()),
             });
     }
-    validate_visual_replacements(&edits_by_object)?;
+    let index = super::qpdf_stream::QpdfObjectIndex::load(input)?;
+    validate_visual_replacements(&index, &edits_by_object, &inspection)?;
     let references = edits_by_object
         .iter()
         .flat_map(|(reference, edits)| {
@@ -957,12 +985,13 @@ fn edit_header_footer_artifacts_qpdf(
         .collect::<Vec<_>>();
     let mut streams =
         super::qpdf_stream::load_editable_streams(input, &references, "编辑标准页眉页脚")?;
-    apply_visual_replacements(&mut streams, &edits_by_object)?;
+    apply_visual_replacements(&index, &mut streams, &edits_by_object)?;
     let mut result = HeaderFooterArtifactEditResult::default();
     for (object_ref, edits) in &mut edits_by_object {
         let stream = streams
             .get_mut(object_ref)
             .with_context(|| format!("qpdf 未返回标准页眉页脚内容流 {object_ref}"))?;
+        let object_fonts = resolve_stream_fonts(&index, object_ref);
         edits.sort_by_key(|edit| std::cmp::Reverse(edit.operation_index));
         for edit in edits {
             let Some(end) = matching_marked_content_end(&stream.operations, edit.operation_index)
@@ -971,8 +1000,15 @@ fn edit_header_footer_artifacts_qpdf(
             };
             let edited = if let Some(replacement) = edit.replacement.as_deref() {
                 let mut range = stream.operations[edit.operation_index..=end].to_vec();
+                let initial_font = last_active_font_before(&stream.operations[..edit.operation_index]);
                 let visible_updated = edit.visual_object_ref.is_some()
-                    || replace_first_text_show(&mut range, replacement);
+                    || replace_first_text_show_safe(
+                        &mut range,
+                        replacement,
+                        initial_font.as_deref(),
+                        &object_fonts,
+                        Some(&index),
+                    );
                 if !visible_updated {
                     anyhow::bail!("标准页眉页脚字体编码不支持安全原位编辑；原文件已保留");
                 }
@@ -984,7 +1020,12 @@ fn edit_header_footer_artifacts_qpdf(
                 stream.operations.splice(edit.operation_index..=end, range);
                 true
             } else {
-                stream.operations.drain(edit.operation_index..=end);
+                // Preserve any graphics/text state operations outside balanced q..Q inside the
+                // artifact so removing the artifact never corrupts subsequent body text state.
+                let preserved = strip_artifact_visible_operations(
+                    &stream.operations[edit.operation_index..=end],
+                );
+                stream.operations.splice(edit.operation_index..=end, preserved);
                 false
             };
             for page in &edit.pages {
@@ -1075,15 +1116,141 @@ fn edit_target_artifact_ranges(
     (output, result)
 }
 
+/// Strip visible text/drawing operations from an `/Artifact` `BDC..EMC` range while
+/// preserving any external graphics/text state mutations (at `q_depth == 0`) and keeping
+/// `q`/`Q` and `BT`/`ET` balanced so subsequent body text is never corrupted.
+fn strip_artifact_visible_operations(range: &[Operation]) -> Vec<Operation> {
+    if range.len() <= 2 {
+        return Vec::new();
+    }
+    let inner = &range[1..range.len() - 1];
+    let mut preserved: Vec<Operation> = Vec::new();
+    let mut q_depth: i32 = 0;
+    let mut bt_depth: i32 = 0;
+    let mut in_inline_image = false;
+
+    for op in inner {
+        if in_inline_image {
+            if op.operator == "EI" {
+                in_inline_image = false;
+            }
+            continue;
+        }
+        match op.operator.as_str() {
+            "BI" => {
+                in_inline_image = true;
+            }
+            "q" => {
+                q_depth += 1;
+            }
+            "Q" => {
+                if q_depth > 0 {
+                    q_depth -= 1;
+                } else {
+                    // Unmatched Q closing an outer q: must preserve stack balance.
+                    preserved.push(op.clone());
+                }
+            }
+            "BT" => {
+                bt_depth += 1;
+            }
+            "ET" => {
+                if bt_depth > 0 {
+                    bt_depth -= 1;
+                } else {
+                    preserved.push(op.clone());
+                }
+            }
+            // Graphics & text state parameters outside local q..Q persist to subsequent body content!
+            "cm" | "w" | "J" | "j" | "M" | "d" | "ri" | "i" | "gs" | "CS" | "cs" | "SC"
+            | "SCN" | "sc" | "scn" | "G" | "g" | "RG" | "rg" | "K" | "k" | "Tc" | "Tw" | "Tz"
+            | "TL" | "Tf" | "Tr" | "Ts"
+                if q_depth == 0 =>
+            {
+                preserved.push(op.clone());
+            }
+            // All visible drawing, paths, clipping, and text-showing ops are dropped.
+            _ => {}
+        }
+    }
+    // If the artifact opened unclosed `q` or `BT`, preserve them so outer `Q`/`ET` stays balanced.
+    for _ in 0..q_depth {
+        preserved.push(Operation::new("q", Vec::new()));
+    }
+    for _ in 0..bt_depth {
+        preserved.push(Operation::new("BT", Vec::new()));
+    }
+    preserved
+}
+
+fn resolve_stream_fonts(
+    index: &super::qpdf_stream::QpdfObjectIndex,
+    object_ref: &str,
+) -> BTreeMap<String, String> {
+    if index.is_form(object_ref) && index.form_has_resources(object_ref) {
+        return index.form_fonts(object_ref);
+    }
+    for page in index.pages() {
+        if page.contents.iter().any(|c| c == object_ref) {
+            return page.fonts.clone();
+        }
+    }
+    BTreeMap::new()
+}
+
+fn last_active_font_before(operations: &[Operation]) -> Option<String> {
+    operations.iter().rev().find_map(|op| {
+        if op.operator == "Tf" {
+            op.operands
+                .first()
+                .and_then(name_bytes)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(str::to_string)
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
 fn replace_first_text_show(operations: &mut [Operation], replacement: &str) -> bool {
+    replace_first_text_show_safe(operations, replacement, None, &BTreeMap::new(), None)
+}
+
+fn replace_first_text_show_safe(
+    operations: &mut [Operation],
+    replacement: &str,
+    initial_font: Option<&str>,
+    fonts: &BTreeMap<String, String>,
+    index: Option<&super::qpdf_stream::QpdfObjectIndex>,
+) -> bool {
+    let mut active_font: Option<String> = initial_font.map(str::to_string);
     let mut replaced = false;
     for operation in operations {
+        if operation.operator == "Tf" {
+            active_font = operation
+                .operands
+                .first()
+                .and_then(name_bytes)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .map(str::to_string);
+            continue;
+        }
+        let font_allows_ascii = match (index, active_font.as_deref()) {
+            (Some(idx), Some(font_name)) => fonts
+                .get(font_name)
+                .is_some_and(|font_ref| idx.is_safe_ascii_inplace_font(font_ref)),
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
         match operation.operator.as_str() {
             "Tj" | "'" => {
                 if let Some(object) = operation.operands.first_mut() {
                     if replaced {
                         empty_string_object(object);
-                    } else if replace_string_object(object, replacement) {
+                    } else if font_allows_ascii
+                        && replace_content_string_object(object, replacement)
+                    {
                         replaced = true;
                     }
                 }
@@ -1092,7 +1259,9 @@ fn replace_first_text_show(operations: &mut [Operation], replacement: &str) -> b
                 if let Some(object) = operation.operands.get_mut(2) {
                     if replaced {
                         empty_string_object(object);
-                    } else if replace_string_object(object, replacement) {
+                    } else if font_allows_ascii
+                        && replace_content_string_object(object, replacement)
+                    {
                         replaced = true;
                     }
                 }
@@ -1101,7 +1270,7 @@ fn replace_first_text_show(operations: &mut [Operation], replacement: &str) -> b
                 if let Some(Object::Array(items)) = operation.operands.first_mut() {
                     if replaced {
                         empty_all_string_items(items);
-                    } else {
+                    } else if font_allows_ascii {
                         let Some(first_string_index) = items
                             .iter()
                             .position(|item| matches!(item, Object::String(_, _)))
@@ -1109,7 +1278,7 @@ fn replace_first_text_show(operations: &mut [Operation], replacement: &str) -> b
                             continue;
                         };
                         let Some(replacement_object) =
-                            replacement_object_like(&items[first_string_index], replacement)
+                            replacement_content_string_like(&items[first_string_index], replacement)
                         else {
                             continue;
                         };
@@ -1149,10 +1318,10 @@ pub(super) fn artifact_occurrence_matches_target(
             return false;
         }
     }
+    // When an explicit artifact_id is provided, match strictly by ID — never fall through
+    // to broad text matching that could hit an unrelated artifact on the same page.
     if let Some(expected) = target.artifact_id.as_deref() {
-        if occurrence.id == expected || occurrence.docsy_id.as_deref() == Some(expected) {
-            return true;
-        }
+        return occurrence.id == expected || occurrence.docsy_id.as_deref() == Some(expected);
     }
     occurrence
         .text
@@ -1166,11 +1335,19 @@ fn artifact_selector_text_matches(actual: &str, expected: &str) -> bool {
     if actual == expected {
         return true;
     }
-    if expected.contains("{page}") || expected.contains("{total}") {
+    if expected.contains("{page}")
+        || expected.contains("{total}")
+        || expected.contains("{roman-page}")
+        || expected.contains("{range}")
+    {
         let pattern = expected
+            .replace("{range}", "__DOCSY_RANGE__")
+            .replace("{roman-page}", "__DOCSY_ROMAN__")
             .replace("{page}", "__DOCSY_PAGE__")
             .replace("{total}", "__DOCSY_TOTAL__");
         let escaped = regex::escape(&pattern)
+            .replace("__DOCSY_RANGE__", r"\d+\s*/\s*\d+")
+            .replace("__DOCSY_ROMAN__", r"[IVXLCDMivxlcdm]+")
             .replace("__DOCSY_PAGE__", r"\d+")
             .replace("__DOCSY_TOTAL__", r"\d+");
         return regex::Regex::new(&format!("^{escaped}$"))
@@ -1221,26 +1398,59 @@ fn roman_page_number(mut value: u32) -> String {
 }
 
 fn validate_visual_replacements(
+    index: &super::qpdf_stream::QpdfObjectIndex,
     edits_by_object: &BTreeMap<String, Vec<SelectedArtifactEdit>>,
+    inspection: &HeaderFooterArtifactInspection,
 ) -> Result<()> {
     let mut replacements: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut selected_visual_pages: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
     for edit in edits_by_object.values().flatten() {
         if let (Some(reference), Some(replacement)) =
             (edit.visual_object_ref.as_ref(), edit.replacement.as_ref())
         {
+            if !index.is_form(reference) {
+                anyhow::bail!("页眉页脚可视化对象 {reference} 不是 Form XObject，不能安全原位编辑；原文件已保留");
+            }
             replacements
                 .entry(reference.clone())
                 .or_default()
                 .insert(replacement.clone());
+            selected_visual_pages
+                .entry(reference.clone())
+                .or_default()
+                .extend(edit.pages.iter().copied());
         }
     }
     if let Some((reference, _)) = replacements.iter().find(|(_, values)| values.len() > 1) {
         anyhow::bail!("共享可见文字流 {reference} 设置了不同替换文字；原文件已保留");
     }
+    // Verify that no visual Form XObject being modified in-place is referenced on unselected pages
+    // or by non-selected occurrences.
+    for (reference, selected_pages) in &selected_visual_pages {
+        let all_occurrence_pages: BTreeSet<u32> = inspection
+            .occurrences
+            .iter()
+            .filter(|occ| occ.visual_object_ref.as_deref() == Some(reference.as_str()))
+            .map(|occ| occ.page)
+            .collect();
+        if !all_occurrence_pages.is_empty() && &all_occurrence_pages != selected_pages {
+            anyhow::bail!("共享可见文字流 {reference} 在未选页面也被引用，无法安全原位编辑；原文件已保留");
+        }
+        let page_xobj_pages: BTreeSet<u32> = index
+            .pages()
+            .iter()
+            .filter(|p| p.xobjects.values().any(|v| v == reference))
+            .map(|p| p.number)
+            .collect();
+        if !page_xobj_pages.is_subset(selected_pages) {
+            anyhow::bail!("共享可见文字流 {reference} 被其他页面或正文引用，无法安全原位编辑；原文件已保留");
+        }
+    }
     Ok(())
 }
 
 fn apply_visual_replacements(
+    index: &super::qpdf_stream::QpdfObjectIndex,
     streams: &mut BTreeMap<String, super::qpdf_stream::QpdfEditableStream>,
     edits_by_object: &BTreeMap<String, Vec<SelectedArtifactEdit>>,
 ) -> Result<()> {
@@ -1253,8 +1463,15 @@ fn apply_visual_replacements(
         let stream = streams
             .get_mut(&reference)
             .with_context(|| format!("qpdf 未返回页眉页脚可见文字流 {reference}"))?;
-        if !replace_first_text_show(&mut stream.operations, &replacement) {
-            anyhow::bail!("页眉页脚可见文字位于不支持原位编辑的嵌套结构中；原文件已保留");
+        let fonts = resolve_stream_fonts(index, &reference);
+        if !replace_first_text_show_safe(
+            &mut stream.operations,
+            &replacement,
+            None,
+            &fonts,
+            Some(index),
+        ) {
+            anyhow::bail!("页眉页脚可见文字位于不支持原位编辑的字体或嵌套结构中；原文件已保留");
         }
     }
     Ok(())
@@ -1273,7 +1490,7 @@ fn replace_inline_artifact_semantic_text(operations: &mut [Operation], replaceme
     let mut found = false;
     for key in [b"ActualText".as_slice(), b"Contents".as_slice()] {
         if let Ok(value) = dictionary.get_mut(key) {
-            found |= replace_string_object(value, replacement);
+            found |= replace_semantic_string_object(value, replacement);
         }
     }
     if !found {
@@ -1288,31 +1505,58 @@ fn replace_inline_artifact_semantic_text(operations: &mut [Operation], replaceme
     true
 }
 
-fn replace_string_object(object: &mut Object, replacement: &str) -> bool {
-    let Some(replacement_object) = replacement_object_like(object, replacement) else {
+/// Replace a PDF text string inside an artifact property dictionary (`/ActualText` / `/Contents`).
+/// Metadata text strings legitimately accept UTF-16BE with BOM (`FE FF`).
+fn replace_semantic_string_object(object: &mut Object, replacement: &str) -> bool {
+    let Some(replacement_object) = replacement_semantic_string_like(object, replacement) else {
         return false;
     };
     *object = replacement_object;
     true
 }
 
-fn replacement_object_like(original: &Object, replacement: &str) -> Option<Object> {
+fn replacement_semantic_string_like(original: &Object, replacement: &str) -> Option<Object> {
     let Object::String(bytes, format) = original else {
         return None;
     };
-    if is_utf16be_pdf_string(bytes) {
+    if is_utf16be_pdf_string(bytes) || !replacement.is_ascii() {
         return Some(Object::String(
             encode_utf16be_pdf_string(replacement),
-            *format,
+            StringFormat::Hexadecimal,
         ));
     }
-    // Hexadecimal strings or non-ASCII byte strings are commonly 2-byte CID/GID codes
-    // (Type0 / Identity-H fonts from Word/WPS/Chrome). Writing raw ASCII bytes into them
-    // produces garbled glyphs; return None so the caller cleanly rebuilds via overlay_pdf.
+    if *format == StringFormat::Literal && replacement.is_ascii() {
+        return Some(Object::String(replacement.as_bytes().to_vec(), *format));
+    }
+    Some(Object::String(
+        encode_utf16be_pdf_string(replacement),
+        StringFormat::Hexadecimal,
+    ))
+}
+
+/// Replace a `Tj`/`TJ` content-stream string operand.
+/// Per PDF spec, `Tj`/`TJ` operands are font character/glyph codes, NEVER UTF-16BE BOM strings!
+/// Only pure printable ASCII literal strings on verified non-subset standard fonts are allowed.
+fn replace_content_string_object(object: &mut Object, replacement: &str) -> bool {
+    let Some(replacement_object) = replacement_content_string_like(object, replacement) else {
+        return false;
+    };
+    *object = replacement_object;
+    true
+}
+
+fn replacement_content_string_like(original: &Object, replacement: &str) -> Option<Object> {
+    let Object::String(bytes, format) = original else {
+        return None;
+    };
+    // Never write UTF-16BE BOM bytes into content-stream glyph codes, and never overwrite
+    // hexadecimal / non-ASCII / CID/GID strings in-place.
     if *format == StringFormat::Literal
         && !bytes.is_empty()
+        && !is_utf16be_pdf_string(bytes)
         && bytes.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
         && replacement.is_ascii()
+        && replacement.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
     {
         return Some(Object::String(replacement.as_bytes().to_vec(), *format));
     }
@@ -1811,7 +2055,7 @@ mod tests {
     }
 
     #[test]
-    fn edits_utf16be_header_artifact_in_place() {
+    fn refuses_in_place_utf16be_tj_and_falls_back_to_removal() {
         let utf16_old = encode_utf16be_pdf_string("旧页眉");
         let operations = vec![
             Operation::new(
@@ -1834,15 +2078,82 @@ mod tests {
             header_texts: vec!["证据一".to_string()],
             ..Default::default()
         };
-        let (edited, result) =
+        let (_edited, result) =
             edit_target_artifact_ranges(&operations, &plan, &Dictionary::new(), 0);
 
-        assert_eq!(result.edited_header, 1);
-        let Object::String(bytes, format) = &edited[1].operands[0] else {
-            panic!("expected string");
+        // Never write UTF-16BE BOM into content-stream glyph codes (spec-invalid); remove instead so overlay rebuilds cleanly.
+        assert_eq!(result.edited_header, 0);
+        assert_eq!(result.removed_header, 1);
+    }
+
+    #[test]
+    fn strip_artifact_visible_operations_preserves_state_outside_q_q() {
+        let range = vec![
+            Operation::new(
+                "BDC",
+                vec![
+                    Object::Name(b"Artifact".to_vec()),
+                    Object::Dictionary(dictionary! { "Subtype" => "Header" }),
+                ],
+            ),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 12.into()]),
+            Operation::new("rg", vec![0.into(), 0.into(), 0.into()]),
+            Operation::new("BT", vec![]),
+            Operation::new("Tj", vec![Object::string_literal("Old Header")]),
+            Operation::new("ET", vec![]),
+            Operation::new("EMC", vec![]),
+        ];
+        let preserved = strip_artifact_visible_operations(&range);
+        let ops: Vec<&str> = preserved.iter().map(|o| o.operator.as_str()).collect();
+        assert_eq!(ops, vec!["Tf", "rg"]);
+
+        // Self-contained q..Q artifact leaves zero leftover state ops.
+        let scoped = vec![
+            range[0].clone(),
+            Operation::new("q", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 10.into()]),
+            Operation::new("BT", vec![]),
+            Operation::new("Tj", vec![Object::string_literal("Old Header")]),
+            Operation::new("ET", vec![]),
+            Operation::new("Q", vec![]),
+            Operation::new("EMC", vec![]),
+        ];
+        assert!(strip_artifact_visible_operations(&scoped).is_empty());
+    }
+
+    #[test]
+    fn artifact_target_matching_respects_explicit_id_and_roman_range_placeholders() {
+        let occ = HeaderFooterArtifactOccurrence {
+            id: "page:1/content:5 0 R:artifact:0".to_string(),
+            page: 1,
+            region: "footer",
+            text: Some("IV".to_string()),
+            docsy_kind: None,
+            docsy_id: None,
+            object_ref: Some("5 0 R".to_string()),
+            operation_index: 0,
+            visual_object_ref: None,
         };
-        assert_eq!(*format, StringFormat::Hexadecimal);
-        assert_eq!(bytes, &encode_utf16be_pdf_string("证据一"));
+        let mismatched_id_target = HeaderFooterArtifactEditTarget {
+            artifact_id: Some("page:1/content:5 0 R:artifact:99".to_string()),
+            normalized_text: "{roman-page}".to_string(),
+            page_start: 1,
+            page_end: 5,
+            docsy_kind: None,
+            replacement_text: None,
+        };
+        assert!(!artifact_occurrence_matches_target(&occ, &mismatched_id_target));
+
+        let roman_target = HeaderFooterArtifactEditTarget {
+            artifact_id: None,
+            normalized_text: "{roman-page}".to_string(),
+            page_start: 1,
+            page_end: 5,
+            docsy_kind: None,
+            replacement_text: None,
+        };
+        assert!(artifact_occurrence_matches_target(&occ, &roman_target));
+        assert!(artifact_selector_text_matches("3/12", "{range}"));
     }
 
     fn create_artifact_test_pdf(path: &Path) {

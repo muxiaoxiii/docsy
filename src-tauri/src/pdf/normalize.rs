@@ -51,6 +51,7 @@ pub fn normalize_pdf_to_a4(
             mm_to_pt(content_margin_mm),
         );
         normalize_page_content(&mut doc, *page_id, &transform)?;
+        normalize_page_annotations(&mut doc, *page_id, &transform)?;
         set_page_box(
             &mut doc,
             *page_id,
@@ -90,6 +91,7 @@ fn normalize_pdf_to_a4_whole(
             mm_to_pt(content_margin_mm),
         );
         normalize_page_content(&mut doc, *page_id, &transform)?;
+        normalize_page_annotations(&mut doc, *page_id, &transform)?;
         set_page_box(
             &mut doc,
             *page_id,
@@ -398,6 +400,142 @@ fn normalize_page_content(
         .as_dict_mut()
         .context("PDF 页面对象不是字典")?
         .set("Contents", Object::Array(wrapped));
+    Ok(())
+}
+
+fn transform_point_f32(matrix: &[f32; 6], x: f32, y: f32) -> (f32, f32) {
+    (
+        matrix[0] * x + matrix[2] * y + matrix[4],
+        matrix[1] * x + matrix[3] * y + matrix[5],
+    )
+}
+
+fn object_as_f32(obj: &Object) -> Option<f32> {
+    match obj {
+        Object::Real(v) => Some(*v),
+        Object::Integer(v) => Some(*v as f32),
+        _ => None,
+    }
+}
+
+fn transform_rect_array(values: &mut [Object], matrix: &[f32; 6]) {
+    if values.len() < 4 {
+        return;
+    }
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        object_as_f32(&values[0]),
+        object_as_f32(&values[1]),
+        object_as_f32(&values[2]),
+        object_as_f32(&values[3]),
+    ) else {
+        return;
+    };
+    let corners = [
+        transform_point_f32(matrix, x0, y0),
+        transform_point_f32(matrix, x1, y0),
+        transform_point_f32(matrix, x0, y1),
+        transform_point_f32(matrix, x1, y1),
+    ];
+    let min_x = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+    let min_y = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+    let max_x = corners.iter().map(|c| c.0).fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+    values[0] = pdf_number(min_x);
+    values[1] = pdf_number(min_y);
+    values[2] = pdf_number(max_x);
+    values[3] = pdf_number(max_y);
+}
+
+fn transform_point_pairs(values: &mut [Object], matrix: &[f32; 6]) {
+    for pair in values.chunks_exact_mut(2) {
+        if let (Some(x), Some(y)) = (object_as_f32(&pair[0]), object_as_f32(&pair[1])) {
+            let (nx, ny) = transform_point_f32(matrix, x, y);
+            pair[0] = pdf_number(nx);
+            pair[1] = pdf_number(ny);
+        }
+    }
+}
+
+fn transform_annotation_dict(dict: &mut Dictionary, matrix: &[f32; 6]) {
+    if let Ok(Object::Array(rect)) = dict.get_mut(b"Rect") {
+        transform_rect_array(rect, matrix);
+    }
+    for key in [b"QuadPoints".as_slice(), b"L".as_slice(), b"Vertices".as_slice()] {
+        if let Ok(Object::Array(points)) = dict.get_mut(key) {
+            transform_point_pairs(points, matrix);
+        }
+    }
+    if let Ok(Object::Array(ink_list)) = dict.get_mut(b"InkList") {
+        for stroke in ink_list {
+            if let Object::Array(points) = stroke {
+                transform_point_pairs(points, matrix);
+            }
+        }
+    }
+}
+
+/// Transform `/Annots` coordinates (`/Rect`, `/QuadPoints`, `/L`, `/Vertices`, `/InkList`)
+/// by the same A4 placement matrix applied to `/Contents` so annotations, highlights, links,
+/// and signature stamps stay aligned with page content after normalization.
+fn normalize_page_annotations(
+    doc: &mut Document,
+    page_id: ObjectId,
+    transform: &A4Transform,
+) -> Result<()> {
+    let annots_entry = doc
+        .get_object(page_id)
+        .ok()
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Annots").ok())
+        .cloned();
+    let Some(annots_entry) = annots_entry else {
+        return Ok(());
+    };
+    let mut annot_refs: Vec<ObjectId> = Vec::new();
+    match annots_entry {
+        Object::Array(items) => {
+            for item in items {
+                if let Object::Reference(id) = item {
+                    annot_refs.push(id);
+                }
+            }
+            if let Ok(Object::Dictionary(page_dict)) = doc.get_object_mut(page_id) {
+                if let Ok(Object::Array(direct_items)) = page_dict.get_mut(b"Annots") {
+                    for item in direct_items {
+                        if let Object::Dictionary(dict) = item {
+                            transform_annotation_dict(dict, &transform.matrix);
+                        }
+                    }
+                }
+            }
+        }
+        Object::Reference(arr_id) => {
+            if let Ok(Object::Array(items)) = doc.get_object(arr_id) {
+                for item in items {
+                    if let Object::Reference(id) = item {
+                        annot_refs.push(*id);
+                    }
+                }
+            }
+            if let Ok(Object::Array(direct_items)) = doc.get_object_mut(arr_id) {
+                for item in direct_items {
+                    if let Object::Dictionary(dict) = item {
+                        transform_annotation_dict(dict, &transform.matrix);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    for id in annot_refs {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Ok(Object::Dictionary(dict)) = doc.get_object_mut(id) {
+            transform_annotation_dict(dict, &transform.matrix);
+        }
+    }
     Ok(())
 }
 

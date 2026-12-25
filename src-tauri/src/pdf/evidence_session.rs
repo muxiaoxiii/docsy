@@ -46,6 +46,8 @@ pub struct MergeResult {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed_intermediates: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl MergeResult {
@@ -57,6 +59,7 @@ impl MergeResult {
             output_mode: None,
             message: None,
             removed_intermediates: None,
+            warnings: Vec::new(),
         }
     }
     fn skipped(message: impl Into<String>) -> Self {
@@ -67,9 +70,10 @@ impl MergeResult {
             output_mode: None,
             message: Some(message.into()),
             removed_intermediates: None,
+            warnings: Vec::new(),
         }
     }
-    fn done(output: String, mode: String, removed: usize) -> Self {
+    fn done(output: String, mode: String, removed: usize, warnings: Vec<String>) -> Self {
         Self {
             enabled: true,
             status: Some("done".into()),
@@ -77,6 +81,7 @@ impl MergeResult {
             output_mode: Some(mode),
             message: None,
             removed_intermediates: Some(removed),
+            warnings,
         }
     }
 }
@@ -122,28 +127,47 @@ pub fn apply_rules_cancellable(
 
     // Extract typed data from the args struct
     let items = extract_job_items_from_args(args)?;
-    let annotation_rule = extract_annotation_rule_from_args(args);
+    let annotation_rule = extract_annotation_rule_from_args(args)?;
     let merge = extract_merge_from_args(args);
-    let optimize_output = args
-        .extra
-        .get("optimizeOutput")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let optimize_output = args.optimize_output
+        || args
+            .extra
+            .get("optimizeOutput")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
-    let mut temp_paths = Vec::new();
+    // RAII guards guarantee intermediate PDFs containing user documents are cleaned up even on panic.
+    let mut temp_guards: Vec<crate::util::fs::TempPathGuard> = Vec::new();
     let mut original_input_by_temp = BTreeMap::new();
     let mut annotation_failed: Vec<header_footer::HeaderFooterFailure> = Vec::new();
     let mut annotation_stats = BTreeMap::new();
 
-    let prepared_items = prepare_items_for_processing(
+    let (prepared_items, prep_cancelled) = prepare_items_for_processing(
         items,
         &annotation_rule,
-        &mut temp_paths,
+        token,
+        &mut temp_guards,
         &mut original_input_by_temp,
         &mut annotation_failed,
         &mut annotation_stats,
         progress,
     );
+
+    if prep_cancelled || token.is_cancelled() {
+        return Ok(ApplyRulesResult {
+            session: args.session.clone(),
+            summary: ApplyRulesSummary {
+                total: annotation_failed.len(),
+                success: 0,
+                failed: annotation_failed.len(),
+            },
+            results: Vec::new(),
+            failed: annotation_failed,
+            merge: MergeResult::skipped("操作已取消，未合并未处理的 PDF"),
+            optimize: OptimizeSummary::default(),
+            cancelled: true,
+        });
+    }
 
     let batch_result: header_footer::BatchHeaderFooterResult = if prepared_items.is_empty() {
         header_footer::BatchHeaderFooterResult::empty()
@@ -158,15 +182,7 @@ pub fn apply_rules_cancellable(
                 file_name_of(original)
             ));
         };
-        let batch =
-            header_footer::batch_overlay_cancellable(&prepared_items, token, &overlay_progress);
-        match batch {
-            Ok(result) => result,
-            Err(err) => {
-                cleanup_temp_paths(temp_paths);
-                return Err(err);
-            }
-        }
+        header_footer::batch_overlay_cancellable(&prepared_items, token, &overlay_progress)?
     };
 
     let mut results = batch_result.results;
@@ -177,11 +193,11 @@ pub fn apply_rules_cancellable(
         }
     }
     let mut results = restore_original_inputs(results, &original_input_by_temp);
-    let mut failed = batch_result.failed;
+    // Restore original input paths on overlay failures too so the frontend never gets stuck on deleted temp paths.
+    let mut failed = restore_original_failures(batch_result.failed, &original_input_by_temp);
     failed.extend(annotation_failed);
 
     if batch_result.cancelled || token.is_cancelled() {
-        cleanup_temp_paths(temp_paths);
         return Ok(ApplyRulesResult {
             session: args.session.clone(),
             summary: ApplyRulesSummary {
@@ -197,26 +213,68 @@ pub fn apply_rules_cancellable(
         });
     }
 
+    // When outputMode == "merge_only", intermediate per-file PDFs will be removed immediately after merge;
+    // skip optimizing intermediates and optimize the final merged PDF instead!
+    let skip_intermediate_optimize =
+        merge.enabled && merge.output_mode == "merge_only" && failed.is_empty();
     let mut optimize_summary = OptimizeSummary::default();
-    if optimize_output {
+    if optimize_output && !skip_intermediate_optimize {
         optimize_summary = optimize_result_outputs(&mut results, Some(token), progress);
         if token.is_cancelled() {
-            cleanup_temp_paths(temp_paths);
-            anyhow::bail!("操作已取消");
+            return Ok(ApplyRulesResult {
+                session: args.session.clone(),
+                summary: ApplyRulesSummary {
+                    total: results.len() + failed.len(),
+                    success: results.len(),
+                    failed: failed.len(),
+                },
+                results,
+                failed,
+                merge: MergeResult::skipped("操作已取消，未合并未处理的 PDF"),
+                optimize: optimize_summary,
+                cancelled: true,
+            });
         }
     }
 
     if merge.enabled {
         progress("正在合并 PDF 并写入书签".to_string());
     }
-    let merge_result = match apply_merge_if_requested(&merge, &prepared_items, &results, &failed) {
-        Ok(value) => value,
-        Err(err) => {
-            cleanup_temp_paths(temp_paths);
-            return Err(err);
+    let mut merge_result = apply_merge_if_requested(&merge, &prepared_items, &results, &failed, Some(token))?;
+    if token.is_cancelled() {
+        return Ok(ApplyRulesResult {
+            session: args.session.clone(),
+            summary: ApplyRulesSummary {
+                total: results.len() + failed.len(),
+                success: results.len(),
+                failed: failed.len(),
+            },
+            results,
+            failed,
+            merge: MergeResult::skipped("操作已取消，未合并未处理的 PDF"),
+            optimize: optimize_summary,
+            cancelled: true,
+        });
+    }
+    if optimize_output {
+        if let Some(merged_path) = merge_result.output_path.as_deref() {
+            progress(format!("正在优化合并输出: {}", file_name_of(merged_path)));
+            match qpdf::optimize_in_place(merged_path) {
+                Ok(opt) if opt.changed => {
+                    optimize_summary.count += 1;
+                    optimize_summary.input_size += opt.input_size;
+                    optimize_summary.output_size += opt.output_size;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    merge_result
+                        .warnings
+                        .push(format!("合并产物无损优化失败，已保留未优化结果: {err}"));
+                }
+            }
         }
-    };
-    cleanup_temp_paths(temp_paths);
+    }
+    drop(temp_guards);
 
     let session = args.session.clone();
 
@@ -255,7 +313,7 @@ fn extract_job_items_from_args(
 
 fn extract_annotation_rule_from_args(
     args: &crate::commands::pdf::ApplyEvidencePdfRulesArgs,
-) -> AnnotationRule {
+) -> Result<AnnotationRule> {
     // Try session.annotationRule first, then annotationRule
     let rule_value = args
         .session
@@ -263,9 +321,12 @@ fn extract_annotation_rule_from_args(
         .and_then(|s| s.get("annotationRule"))
         .or(args.annotation_rule.as_ref());
     let Some(value) = rule_value else {
-        return AnnotationRule::default();
+        return Ok(AnnotationRule::default());
     };
-    serde_json::from_value(value.clone()).unwrap_or_default()
+    if value.is_null() {
+        return Ok(AnnotationRule::default());
+    }
+    serde_json::from_value(value.clone()).context("批注删除规则格式无效，已中止处理")
 }
 
 fn extract_merge_from_args(args: &crate::commands::pdf::ApplyEvidencePdfRulesArgs) -> MergeSpec {
@@ -312,22 +373,27 @@ fn extract_merge_from_args(args: &crate::commands::pdf::ApplyEvidencePdfRulesArg
 // Processing pipeline
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_items_for_processing(
     items: Vec<header_footer::HeaderFooterJob>,
     rule: &AnnotationRule,
-    temp_paths: &mut Vec<PathBuf>,
+    token: &tokio_util::sync::CancellationToken,
+    temp_guards: &mut Vec<crate::util::fs::TempPathGuard>,
     original_input_by_temp: &mut BTreeMap<String, String>,
     failed: &mut Vec<header_footer::HeaderFooterFailure>,
     annotation_stats: &mut BTreeMap<String, (usize, usize)>,
     progress: &dyn Fn(String),
-) -> Vec<header_footer::HeaderFooterJob> {
+) -> (Vec<header_footer::HeaderFooterJob>, bool) {
     if !rule.remove {
-        return items;
+        return (items, false);
     }
 
     let total = items.len();
     let mut prepared = Vec::new();
     for (index, mut job) in items.into_iter().enumerate() {
+        if token.is_cancelled() {
+            return (prepared, true);
+        }
         if job.input_path.is_empty() {
             failed.push(header_footer::HeaderFooterFailure {
                 path: String::new(),
@@ -350,7 +416,7 @@ fn prepare_items_for_processing(
                 );
                 original_input_by_temp.insert(temp_path_string.clone(), job.input_path.clone());
                 job.input_path = temp_path_string;
-                temp_paths.push(temp_path);
+                temp_guards.push(crate::util::fs::TempPathGuard::new(temp_path));
                 prepared.push(job);
             }
             Err(err) => failed.push(header_footer::HeaderFooterFailure {
@@ -359,7 +425,7 @@ fn prepare_items_for_processing(
             }),
         }
     }
-    prepared
+    (prepared, false)
 }
 
 fn restore_original_inputs(
@@ -373,6 +439,21 @@ fn restore_original_inputs(
                 result.input_path = original.clone();
             }
             result
+        })
+        .collect()
+}
+
+fn restore_original_failures(
+    failures: Vec<header_footer::HeaderFooterFailure>,
+    original_input_by_temp: &BTreeMap<String, String>,
+) -> Vec<header_footer::HeaderFooterFailure> {
+    failures
+        .into_iter()
+        .map(|mut failure| {
+            if let Some(original) = original_input_by_temp.get(&failure.path) {
+                failure.path = original.clone();
+            }
+            failure
         })
         .collect()
 }
@@ -427,9 +508,13 @@ fn apply_merge_if_requested(
     items: &[header_footer::HeaderFooterJob],
     results: &[header_footer::HeaderFooterResult],
     failed: &[header_footer::HeaderFooterFailure],
+    token: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<MergeResult> {
     if !merge.enabled {
         return Ok(MergeResult::disabled());
+    }
+    if token.is_some_and(|t| t.is_cancelled()) {
+        return Ok(MergeResult::skipped("操作已取消，未合并未处理的 PDF"));
     }
     if !failed.is_empty() {
         return Ok(MergeResult::skipped("存在处理失败的 PDF，已跳过合并"));
@@ -458,6 +543,9 @@ fn apply_merge_if_requested(
         if merge.blank_page_jobs.len() != inputs.len() { anyhow::bail!("空白分隔页配置与证据数量不一致"); }
         let mut with_separators = Vec::new();
         for (index, input) in inputs.iter().enumerate() {
+            if token.is_some_and(|t| t.is_cancelled()) {
+                return Ok(MergeResult::skipped("操作已取消，未合并未处理的 PDF"));
+            }
             with_separators.push(input.clone());
             let pages = super::qpdf::page_count(input)?;
             if pages % 2 == 0 { continue; }
@@ -493,12 +581,14 @@ fn apply_merge_if_requested(
     };
     let merge_res = super::backend::dispatch_merge(&req).map_err(|err| anyhow::anyhow!("{err}"))?;
     let output = merge_res.output_path.to_string_lossy().to_string();
+    let merge_warnings = merge_res
+        .warnings
+        .iter()
+        .map(|w| format!("{w:?}"))
+        .collect::<Vec<_>>();
 
     let merge_bookmarks = collect_merge_bookmarks(items, results, merge.duplex_separate);
-    let remove_existing = items
-        .first()
-        .map(|j| j.bookmark_remove_existing)
-        .unwrap_or(false);
+    let remove_existing = items.iter().any(|j| j.bookmark_remove_existing);
     if !merge_bookmarks.is_empty() || remove_existing {
         header_footer::apply_bookmarks(Path::new(&output), &merge_bookmarks, remove_existing)
             .context("合并 PDF 写入书签失败")?;
@@ -514,6 +604,7 @@ fn apply_merge_if_requested(
         output,
         merge.output_mode.clone(),
         removed,
+        merge_warnings,
     ))
 }
 
@@ -567,12 +658,6 @@ fn remove_intermediate_outputs(
 // Utilities
 // ---------------------------------------------------------------------------
 
-fn cleanup_temp_paths(paths: Vec<PathBuf>) {
-    for path in paths {
-        let _ = fs::remove_file(path);
-    }
-}
-
 fn file_name_of(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
@@ -594,8 +679,7 @@ mod tests {
 
     #[test]
     fn numbered_separator_receives_header_and_page_number_only_when_enabled() {
-        use crate::external::ExternalTool;
-        if !crate::external::QpdfTool.check().available { return; }
+        // Pure-Rust verification: runs without external qpdf/pdftotext so it can never silently skip!
         let root = crate::util::fs::temp_named_path("docsy-numbered-separator-test", "dir");
         std::fs::create_dir_all(&root).unwrap();
         let _guard = crate::util::fs::TempDirGuard::new(root.clone()).unwrap();
@@ -609,21 +693,50 @@ mod tests {
                 "header": { "text": "TEST HEADER", "region": "header", "pageStart": 1, "pageEnd": 1 },
                 "extraOverlays": [{ "text": "{page}", "region": "footer", "artifactKind": "PageNumber", "pageStart": 1, "pageEnd": 1, "numberOffset": 0, "numberTotal": 2 }]
             }))]; }
-            apply_merge_if_requested(&spec, &[], &[result.clone()], &[]).unwrap();
+            apply_merge_if_requested(&spec, &[], &[result.clone()], &[], None).unwrap();
             let doc = lopdf::Document::load(&path).unwrap();
             let pages = doc.get_pages();
             assert_eq!(pages.len(), if mode == 0 { 1 } else { 2 });
             if mode != 0 {
                 let page = pages[&2];
                 let content = doc.get_page_content(page);
-                if mode == 1 { assert!(content.is_empty(), "unnumbered separator must remain empty"); }
-                else {
+                if mode == 1 {
+                    assert!(content.is_empty(), "unnumbered separator must remain empty");
+                } else {
                     assert!(!content.is_empty(), "numbered separator must contain overlays");
                     assert!(doc.get_dictionary(page).unwrap().get(b"DocsySeparator").is_err(), "numbered page must not be marked as removable blank");
-                    if let Ok(output) = std::process::Command::new("pdftotext").args(["-f", "2", "-l", "2"]).arg(&path).arg("-").output() {
-                        let text = String::from_utf8_lossy(&output.stdout);
-                        assert!(text.contains("TEST HEADER") && text.contains('2'), "header and page number missing: {text}");
+                    // Collect decoded content from page 2 and all Form XObjects referenced by page 2's Resources.
+                    let mut all_text = String::from_utf8_lossy(&content).into_owned();
+                    if let Ok(res_obj) = doc.get_dictionary(page).unwrap().get(b"Resources") {
+                        let res_dict = match res_obj {
+                            lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok(),
+                            lopdf::Object::Dictionary(d) => Some(d),
+                            _ => None,
+                        };
+                        if let Some(xobjs) = res_dict
+                            .and_then(|r| r.get(b"XObject").ok())
+                            .and_then(|o| match o {
+                                lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok(),
+                                lopdf::Object::Dictionary(d) => Some(d),
+                                _ => None,
+                            })
+                        {
+                            for (_, xobj_ref) in xobjs.iter() {
+                                if let Ok(id) = xobj_ref.as_reference() {
+                                    if let Ok(lopdf::Object::Stream(stream)) = doc.get_object(id) {
+                                        let bytes = stream
+                                            .decompressed_content()
+                                            .unwrap_or_else(|_| stream.content.clone());
+                                        all_text.push_str(&String::from_utf8_lossy(&bytes));
+                                    }
+                                }
+                            }
+                        }
                     }
+                    assert!(
+                        all_text.contains("TEST HEADER") && all_text.contains("(2)"),
+                        "header and page number missing from separator streams: {all_text}"
+                    );
                 }
             }
         }
@@ -669,7 +782,7 @@ mod tests {
             path: "/tmp/a.pdf".to_string(),
             message: "test".to_string(),
         }];
-        let result = apply_merge_if_requested(&merge, &[], &[], &failed).unwrap();
+        let result = apply_merge_if_requested(&merge, &[], &[], &failed, None).unwrap();
         assert!(result.enabled);
         assert_eq!(result.status.as_deref(), Some("skipped"));
     }
@@ -687,11 +800,37 @@ mod tests {
                 }
             })),
             annotation_rule: None,
+            optimize_output: false,
             extra: std::collections::HashMap::new(),
         };
-        let rule = extract_annotation_rule_from_args(&args);
+        let rule = extract_annotation_rule_from_args(&args).unwrap();
         assert!(rule.remove);
         assert_eq!(rule.kinds, vec!["Stamp"]);
+
+        // Malformed annotationRule must return Err instead of silently falling back to no-op.
+        let bad_args = crate::commands::pdf::ApplyEvidencePdfRulesArgs {
+            items: None,
+            jobs: None,
+            merge: None,
+            session: Some(json!({ "annotationRule": "invalid-type" })),
+            annotation_rule: None,
+            optimize_output: false,
+            extra: std::collections::HashMap::new(),
+        };
+        assert!(extract_annotation_rule_from_args(&bad_args).is_err());
+    }
+
+    #[test]
+    fn restore_original_failures_maps_temp_paths_back() {
+        let map = BTreeMap::from([("/tmp/annot-temp.pdf".to_string(), "/orig/a.pdf".to_string())]);
+        let restored = restore_original_failures(
+            vec![header_footer::HeaderFooterFailure {
+                path: "/tmp/annot-temp.pdf".to_string(),
+                message: "overlay failed".to_string(),
+            }],
+            &map,
+        );
+        assert_eq!(restored[0].path, "/orig/a.pdf");
     }
 
     #[test]
@@ -707,6 +846,7 @@ mod tests {
             })),
             session: None,
             annotation_rule: None,
+            optimize_output: false,
             extra: std::collections::HashMap::new(),
         };
         let merge = extract_merge_from_args(&args);

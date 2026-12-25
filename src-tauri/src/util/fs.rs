@@ -177,51 +177,112 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 /// - 将 `/\:*?"<>|\0` 及 `.` 替换为 `_`
 /// - 去除首尾 `_`、空格、`-`
 /// - 空结果回退为 `"output"`
+fn is_windows_reserved_device_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+/// 将任意文本规范化为安全文件名主干：
+/// - 大小写不敏感去除尾部 `.pdf` 后缀
+/// - 过滤全部 ASCII/Unicode 控制字符与 `/\:*?"<>|.` 及括号
+/// - 转义 Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）
+/// - 按 UTF-8 字符边界截断至 ≤180 字节（预留后缀/哈希避免触发 255B NAME_MAX）
+/// - 空结果回退为 `"output"`
 pub fn safe_file_stem(input: &str) -> String {
-    let stripped = input.strip_suffix(".pdf").unwrap_or(input);
+    let stripped = if input.len() >= 4
+        && input.as_bytes()[input.len() - 4..].eq_ignore_ascii_case(b".pdf")
+    {
+        &input[..input.len() - 4]
+    } else {
+        input
+    };
     let mut out = String::new();
     for ch in stripped.chars() {
-        if matches!(
-            ch,
-            '/' | '\\'
-                | ':'
-                | '*'
-                | '?'
-                | '"'
-                | '<'
-                | '>'
-                | '|'
-                | '\0'
-                | '.'
-                | '（'
-                | '）'
-                | '('
-                | ')'
-        ) {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\'
+                    | ':'
+                    | '*'
+                    | '?'
+                    | '"'
+                    | '<'
+                    | '>'
+                    | '|'
+                    | '.'
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+            )
+        {
             out.push('_');
         } else {
             out.push(ch);
         }
     }
     let trimmed = out.trim_matches(|c| matches!(c, ' ' | '_' | '-'));
-    if trimmed.is_empty() {
+    let bounded = truncate_utf8_bytes(trimmed, 180).trim_matches(|c| matches!(c, ' ' | '_' | '-'));
+    if bounded.is_empty() {
         "output".to_string()
+    } else if is_windows_reserved_device_name(bounded) {
+        format!("_{bounded}")
     } else {
-        trimmed.to_string()
+        bounded.to_string()
     }
 }
 
-/// 在 `dir` 中生成一个不与已有文件冲突的路径：`{dir}/{stem}.{ext}`。
+/// 检查路径项是否存在（不跟随符号链接：悬空符号链接也视为已占用，避免与 `create_new(true)` 死循环）。
+fn path_entry_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// 在 `dir` 中生成一个不与已有文件/符号链接冲突的路径：`{dir}/{stem}.{ext}`。
 ///
 /// 若 `stem.{ext}` 已存在，则依次尝试 `stem-2.{ext}`、`stem-3.{ext}` ……；
-/// 超过 10 000 次后回退到带时间戳的文件名。
+/// 超过 10 000 次后回退到带纳秒时间戳+计数器的文件名。
 pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let candidate = if ext.is_empty() {
         dir.join(stem)
     } else {
         dir.join(format!("{stem}.{ext}"))
     };
-    if !candidate.exists() {
+    if !path_entry_exists(&candidate) {
         return candidate;
     }
     for i in 2..10_000 {
@@ -230,13 +291,13 @@ pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         } else {
             dir.join(format!("{stem}-{i}.{ext}"))
         };
-        if !candidate.exists() {
+        if !path_entry_exists(&candidate) {
             return candidate;
         }
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     if ext.is_empty() {
         dir.join(format!("{stem}-{stamp}"))
@@ -348,12 +409,10 @@ pub fn copy_unique_with_stem(
         staged_file.sync_all()?;
     }
 
-    loop {
+    for _attempt in 0..1024 {
         let path = unique_output_path(directory, stem, ext);
         match std::fs::hard_link(&stage, &path) {
             Ok(()) => {
-                // Relax permissions from 0600 temp mode to default user-readable mode if desired?
-                // Keep readable by owner; normal umask applied on fallback path.
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -384,6 +443,10 @@ pub fn copy_unique_with_stem(
             }
         }
     }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "无法在目标目录生成不冲突的输出文件（可能存在悬空符号链接或并发命名冲突）",
+    ))
 }
 
 #[cfg(test)]
@@ -451,5 +514,27 @@ mod freeze_tests {
             workers.into_iter().map(|worker| worker.join().unwrap()).collect();
         assert_eq!(outputs.len(), 8);
         assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn safe_file_stem_handles_windows_reserved_names_control_chars_and_long_utf8() {
+        assert_eq!(safe_file_stem("CON.PDF"), "_CON");
+        assert_eq!(safe_file_stem("nul"), "_nul");
+        assert_eq!(safe_file_stem("证据1\t\r\n测试.PDF"), "证据1___测试");
+        let long_cn = "证".repeat(120); // 360 UTF-8 bytes
+        let safe = safe_file_stem(&long_cn);
+        assert!(safe.len() <= 180);
+        assert!(!safe.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unique_output_path_avoids_dangling_symlink_without_looping() {
+        let dir = temp_named_path("docsy-dangling-link", "dir");
+        std::fs::create_dir(&dir).unwrap();
+        let _guard = TempDirGuard::new(dir.clone()).unwrap();
+        std::os::unix::fs::symlink(dir.join("nonexistent.pdf"), dir.join("out.pdf")).unwrap();
+        let next = unique_output_path(&dir, "out", "pdf");
+        assert_eq!(next.file_name().unwrap(), "out-2.pdf");
     }
 }

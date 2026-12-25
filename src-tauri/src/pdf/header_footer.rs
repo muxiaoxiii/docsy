@@ -473,7 +473,9 @@ fn process_job(
     if (args.cleanup.header_enabled
         || args.cleanup.footer_enabled
         || !args.cleanup.plain_header_targets.is_empty()
-        || !args.cleanup.plain_footer_targets.is_empty())
+        || !args.cleanup.plain_footer_targets.is_empty()
+        || !args.cleanup.artifact_header_targets.is_empty()
+        || !args.cleanup.artifact_footer_targets.is_empty())
         && semantic_removed == 0
     {
         warnings.push(
@@ -982,7 +984,7 @@ fn plain_text_processing_warnings(
     let bbox_used = result
         .diagnostics
         .iter()
-        .filter(|d| d.reason == content_text::DeleteSkipReason::FontUndecodable)
+        .filter(|d| d.reason == content_text::DeleteDiagnosticReason::BboxFallbackFontUndecodable)
         .count();
     if bbox_used > 0 {
         warnings.push(format!(

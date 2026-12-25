@@ -87,6 +87,14 @@ impl QpdfObjectIndex {
             .filter_map(|(page_index, page)| {
                 let page_ref = page.get("object").and_then(Value::as_str)?;
                 let resources = index.inherited_dictionary(page_ref, "/Resources");
+                let contents: Vec<String> = page
+                    .get("contents")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
                 Some(QpdfIndexedPage {
                     number: page_index as u32 + 1,
                     safe_for_blank_removal: index.object_dictionary(page_ref).is_some_and(|dict| {
@@ -98,20 +106,20 @@ impl QpdfObjectIndex {
                         };
                         let clear_contents = match dict.get("/Contents") {
                             None => true,
-                            Some(Value::String(reference)) => reference.ends_with(" R"),
-                            Some(Value::Array(values)) => values.iter().all(|v| v.as_str().is_some_and(|r| r.ends_with(" R"))),
+                            Some(Value::String(reference)) => {
+                                looks_like_indirect_ref(reference) && !contents.is_empty()
+                            }
+                            Some(Value::Array(values)) => {
+                                values.is_empty()
+                                    || (values.iter().all(|v| {
+                                        v.as_str().is_some_and(looks_like_indirect_ref)
+                                    }) && !contents.is_empty())
+                            }
                             _ => false,
                         };
                         no_actions && no_annotations && clear_contents
                     }),
-                    contents: page
-                        .get("contents")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect(),
+                    contents,
                     fonts: index.fonts_from_resources(resources),
                     xobjects: index.xobjects_from_resources(resources),
                     properties: index.properties_from_resources(resources),
@@ -156,6 +164,71 @@ impl QpdfObjectIndex {
             .and_then(|dict| dict.get("/Subtype"))
             .and_then(Value::as_str)
             == Some("/Form")
+    }
+
+    pub(crate) fn form_has_resources(&self, object_ref: &str) -> bool {
+        self.object_dictionary(object_ref)
+            .and_then(|dict| dict.get("/Resources"))
+            .and_then(|value| self.resolve_dictionary(value))
+            .is_some()
+    }
+
+    /// True when the font uses a standard single-byte PDF encoding (without custom /Differences),
+    /// so single-byte strings decoded via standard PDF encoding are reliable even without /ToUnicode.
+    pub(crate) fn is_standard_single_byte_font(&self, font_ref: &str) -> bool {
+        let Some(font) = self.object_dictionary(font_ref) else {
+            return false;
+        };
+        let subtype = font.get("/Subtype").and_then(Value::as_str);
+        if !matches!(subtype, Some("/Type1" | "/TrueType" | "/MMType1")) {
+            return false;
+        }
+        match font.get("/Encoding") {
+            None => true,
+            Some(Value::String(enc)) if enc.starts_with('/') => matches!(
+                enc.as_str(),
+                "/WinAnsiEncoding"
+                    | "/MacRomanEncoding"
+                    | "/MacExpertEncoding"
+                    | "/StandardEncoding"
+                    | "/PDFDocEncoding"
+            ),
+            // Encoding dict (custom /Differences) or indirect encoding dict is NOT guaranteed standard.
+            _ => false,
+        }
+    }
+
+    /// True only when in-place raw ASCII `Tj`/`TJ` replacement is safe for this font:
+    /// standard single-byte encoding AND not a subsetted font (`ABCDEF+FontName` or embedded subset).
+    pub(crate) fn is_safe_ascii_inplace_font(&self, font_ref: &str) -> bool {
+        if !self.is_standard_single_byte_font(font_ref) {
+            return false;
+        }
+        let Some(font) = self.object_dictionary(font_ref) else {
+            return false;
+        };
+        if let Some(base_font) = font.get("/BaseFont").and_then(Value::as_str) {
+            let trimmed = base_font.trim_start_matches('/');
+            let bytes = trimmed.as_bytes();
+            if bytes.len() > 7
+                && bytes[6] == b'+'
+                && bytes[..6].iter().all(|b| b.is_ascii_uppercase())
+            {
+                return false;
+            }
+        }
+        if let Some(desc) = font
+            .get("/FontDescriptor")
+            .and_then(|v| self.resolve_dictionary(v))
+        {
+            if desc.contains_key("/FontFile")
+                || desc.contains_key("/FontFile2")
+                || desc.contains_key("/FontFile3")
+            {
+                return false;
+            }
+        }
+        true
     }
 
     pub(crate) fn form_xobjects(&self, object_ref: &str) -> BTreeMap<String, String> {
@@ -441,7 +514,50 @@ fn qpdf_string(value: &Value) -> Option<&str> {
         .map(|value| value.strip_prefix("u:").unwrap_or(value))
 }
 
+fn looks_like_indirect_ref(value: &str) -> bool {
+    let Some(rest) = value.strip_suffix(" R") else {
+        return false;
+    };
+    let mut parts = rest.split_whitespace();
+    let Some(obj) = parts.next() else {
+        return false;
+    };
+    let Some(gen) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && !obj.is_empty()
+        && obj.bytes().all(|b| b.is_ascii_digit())
+        && !gen.is_empty()
+        && gen.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn decode_qpdf_hex_string(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for chunk in hex.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(chunk).ok()?;
+        out.push(u8::from_str_radix(s, 16).ok()?);
+    }
+    Some(out)
+}
+
 fn json_to_lopdf_object(value: &Value, objects: &Map<String, Value>) -> Option<Object> {
+    let mut visiting = BTreeSet::new();
+    json_to_lopdf_object_inner(value, objects, &mut visiting, 0)
+}
+
+fn json_to_lopdf_object_inner(
+    value: &Value,
+    objects: &Map<String, Value>,
+    visiting: &mut BTreeSet<String>,
+    depth: usize,
+) -> Option<Object> {
+    if depth >= 64 {
+        return None;
+    }
     match value {
         Value::Null => Some(Object::Null),
         Value::Bool(value) => Some(Object::Boolean(*value)),
@@ -452,9 +568,21 @@ fn json_to_lopdf_object(value: &Value, objects: &Map<String, Value>) -> Option<O
         Value::String(value) if value.starts_with('/') => {
             Some(Object::Name(value.as_bytes()[1..].to_vec()))
         }
-        Value::String(value) if value.ends_with(" R") => objects
-            .get(value)
-            .and_then(|value| json_to_lopdf_object(value, objects)),
+        Value::String(value) if looks_like_indirect_ref(value) && objects.contains_key(value) => {
+            if !visiting.insert(value.clone()) {
+                return None;
+            }
+            let resolved = objects
+                .get(value)
+                .and_then(|target| json_to_lopdf_object_inner(target, objects, visiting, depth + 1));
+            visiting.remove(value);
+            resolved
+        }
+        Value::String(value) if value.starts_with("b:") => {
+            let bytes = decode_qpdf_hex_string(&value[2..])
+                .unwrap_or_else(|| value.as_bytes()[2..].to_vec());
+            Some(Object::String(bytes, StringFormat::Hexadecimal))
+        }
         Value::String(value) => Some(Object::String(
             value
                 .strip_prefix("u:")
@@ -466,13 +594,14 @@ fn json_to_lopdf_object(value: &Value, objects: &Map<String, Value>) -> Option<O
         Value::Array(values) => Some(Object::Array(
             values
                 .iter()
-                .filter_map(|value| json_to_lopdf_object(value, objects))
+                .filter_map(|value| json_to_lopdf_object_inner(value, objects, visiting, depth + 1))
                 .collect(),
         )),
         Value::Object(values) => {
             let mut dictionary = Dictionary::new();
             for (name, value) in values {
-                if let Some(object) = json_to_lopdf_object(value, objects) {
+                if let Some(object) = json_to_lopdf_object_inner(value, objects, visiting, depth + 1)
+                {
                     dictionary.set(name.trim_start_matches('/').as_bytes().to_vec(), object);
                 }
             }
@@ -512,7 +641,24 @@ fn blank_state_operator(operation: &Operation) -> bool {
     !super::split::operation_is_visible(operation) && matches!(operation.operator.as_str(), "q" | "Q" | "cm" | "w" | "J" | "j" | "M" | "d" | "ri" | "i" | "gs" | "CS" | "cs" | "SC" | "SCN" | "sc" | "scn" | "G" | "g" | "RG" | "rg" | "K" | "k" | "BT" | "ET" | "Tc" | "Tw" | "Tz" | "TL" | "Tf" | "Tr" | "Ts" | "Td" | "TD" | "Tm" | "T*" | "BMC" | "BDC" | "EMC" | "MP" | "DP" | "BX" | "EX")
 }
 
+const MAX_NATIVE_BLANK_CHECK_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Strictly parse concatenated page content streams for blank-page detection.
+/// Uses `Content::decode_strict` (refusing unparsed trailing bytes such as `\x0c`/`\x00`/BOM/corrupt ops)
+/// and guards against `lopdf` inline-image parser panics so real content is NEVER misclassified as blank.
+fn decode_content_strict_for_blank_check(bytes: &[u8]) -> Option<Content> {
+    std::panic::catch_unwind(|| Content::decode_strict(bytes))
+        .ok()
+        .and_then(std::result::Result::ok)
+}
+
 fn detect_blank_pages_native(input: &Path) -> Result<BTreeSet<u32>> {
+    if std::fs::metadata(input)
+        .map(|m| m.len() > MAX_NATIVE_BLANK_CHECK_BYTES)
+        .unwrap_or(true)
+    {
+        anyhow::bail!("文件超过原生整档解析上限，改走流式空白页检测");
+    }
     let bytes = std::fs::read(input)?;
     let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes))
         .map_err(|e| anyhow::anyhow!("pdfcraft 解析失败: {e}"))?;
@@ -565,7 +711,9 @@ fn detect_blank_pages_native(input: &Path) -> Result<BTreeSet<u32>> {
             blank.insert(number);
             continue;
         }
-        let mut has_visible = false;
+        // Concatenate multi-stream /Contents with whitespace per ISO 32000-1 §7.7.3.3
+        // so tokens spanning stream boundaries are never falsely split.
+        let mut combined = Vec::new();
         let mut decode_failed = false;
         for r in refs {
             let stream_obj = doc.get(r);
@@ -573,38 +721,32 @@ fn detect_blank_pages_native(input: &Path) -> Result<BTreeSet<u32>> {
                 decode_failed = true;
                 break;
             };
-            // Use strict decoding so damaged/corrupt content streams never decode to an empty slice
-            // and get misclassified as blank pages.
             let Ok(decoded) = stream.decoded_strict() else {
                 decode_failed = true;
                 break;
             };
-            match lopdf::content::Content::decode(&decoded) {
-                Ok(content) => {
-                    if content
-                        .operations
-                        .iter()
-                        .any(|op| !blank_state_operator(op))
-                    {
-                        has_visible = true;
-                        break;
-                    }
-                }
-                Err(_) => {
-                    decode_failed = true;
-                    break;
-                }
+            if !combined.is_empty() {
+                combined.push(b' ');
             }
+            combined.extend_from_slice(&decoded);
         }
-        if !has_visible && !decode_failed {
+        if decode_failed {
+            continue;
+        }
+        let Some(content) = decode_content_strict_for_blank_check(&combined) else {
+            continue;
+        };
+        let has_visible = content.operations.iter().any(|op| !blank_state_operator(op));
+        if !has_visible {
             blank.insert(number);
         }
     }
     Ok(blank)
 }
 
-/// 流式检测空白页：只加载各页内容流，不载入图像/XObject 等大对象。
-/// 判定与整档 lopdf 路径一致：无文本/图像/矢量可见算子即空白；解析失败保守视为有内容。
+/// 空白页检测：≤64MB 时优先用原生 pdfcraft 路径；大文件或受保护文件走 qpdf 流式路径
+/// （仅加载各页内容流，不载入图像/XObject 等大对象）。
+/// 使用严格解析 `Content::decode_strict`：无文本/图像/矢量可见算子即空白；解析失败保守视为有内容。
 pub(crate) fn detect_blank_pages_streaming(input: &Path) -> Result<BTreeSet<u32>> {
     if let Ok(blank) = detect_blank_pages_native(input) {
         return Ok(blank);
@@ -629,31 +771,26 @@ pub(crate) fn detect_blank_pages_streaming(input: &Path) -> Result<BTreeSet<u32>
             blank.insert(number);
             continue;
         }
-        let mut has_visible = false;
+        let mut combined = Vec::new();
         let mut decode_failed = false;
         for reference in &contents {
             let Some(bytes) = streams.get(reference) else {
                 decode_failed = true;
                 break;
             };
-            match lopdf::content::Content::decode(bytes) {
-                Ok(content) => {
-                    if content
-                        .operations
-                        .iter()
-                        .any(|op| !blank_state_operator(op))
-                    {
-                        has_visible = true;
-                        break;
-                    }
-                }
-                Err(_) => {
-                    decode_failed = true;
-                    break;
-                }
+            if !combined.is_empty() {
+                combined.push(b' ');
             }
+            combined.extend_from_slice(bytes);
         }
-        if !has_visible && !decode_failed {
+        if decode_failed {
+            continue;
+        }
+        let Some(content) = decode_content_strict_for_blank_check(&combined) else {
+            continue;
+        };
+        let has_visible = content.operations.iter().any(|op| !blank_state_operator(op));
+        if !has_visible {
             blank.insert(number);
         }
     }
@@ -882,5 +1019,29 @@ mod blank_safety_tests {
         let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
         doc.trailer.set("Root", catalog); doc.save(&input).unwrap();
         assert_eq!(detect_blank_pages_streaming(&input).unwrap(), BTreeSet::from([1, 2, 7]));
+    }
+
+    #[test]
+    fn blank_check_never_misclassifies_form_feed_or_corrupt_prefix_before_visible_content() {
+        // E1-06: lopdf::Content::decode silently stops at \x0c (PDF whitespace FF) or corrupt bytes;
+        // decode_strict must treat such pages as non-blank rather than deleting scanned/text content.
+        assert!(decode_content_strict_for_blank_check(b"\x0c q 100 0 0 100 0 0 cm /Im0 Do Q").is_none());
+        assert!(decode_content_strict_for_blank_check(b"q 1 0 0 1 0 0 cm \x00 /Im0 Do Q").is_none());
+        let ok = decode_content_strict_for_blank_check(b"q 1 0 0 1 0 0 cm Q").unwrap();
+        assert!(ok.operations.iter().all(blank_state_operator));
+    }
+
+    #[test]
+    fn json_to_lopdf_object_handles_cycles_literal_r_and_hex_strings() {
+        let mut objects = Map::new();
+        objects.insert(
+            "1 0 R".to_string(),
+            serde_json::json!({ "/Self": "1 0 R", "/Label": "u:Appendix R", "/Hex": "b:4869" }),
+        );
+        let obj = json_to_lopdf_object(&serde_json::json!("1 0 R"), &objects).unwrap();
+        let dict = obj.as_dict().unwrap();
+        assert!(dict.get(b"Self").is_err(), "cyclic ref must not stack overflow");
+        assert_eq!(dict.get(b"Label").unwrap().as_str().unwrap(), b"Appendix R");
+        assert_eq!(dict.get(b"Hex").unwrap().as_str().unwrap(), b"Hi");
     }
 }

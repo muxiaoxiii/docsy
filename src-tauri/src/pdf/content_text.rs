@@ -44,13 +44,15 @@ pub(crate) struct PlainTextCleanupResult {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DeleteDiagnostic {
-    pub reason: DeleteSkipReason,
+    pub reason: DeleteDiagnosticReason,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum DeleteSkipReason {
+pub(crate) enum DeleteDiagnosticReason {
+    /// Text could not be reliably decoded (non-standard font lacking ToUnicode)
+    /// and was matched/removed via detected bbox fallback.
     #[default]
-    FontUndecodable,
+    BboxFallbackFontUndecodable,
 }
 
 impl PlainTextCleanupResult {
@@ -191,11 +193,18 @@ fn delete_plain_header_footer_file(
     for page in index.pages() {
         let has_targets = !active_targets(&plan.header_targets, page.number).is_empty()
             || !active_targets(&plan.footer_targets, page.number).is_empty();
-        let geometry = page.page_box.map(|bounds| visible_page_geometry(bounds, page.rotation, page.user_unit));
+        let geometry = page
+            .page_box
+            .map(|bounds| visible_page_geometry(bounds, page.rotation, page.user_unit));
         let page_box = geometry.map(|(bounds, _)| bounds);
         if has_targets && page_box.is_none() {
             anyhow::bail!("第 {} 页缺少可解析的页面尺寸，未修改原文件", page.number);
         }
+        // Carry CTM and q/Q stack continuously across multi-stream /Contents arrays
+        // (e.g. A4-normalized PDFs with `[prefix(q cm), original, suffix(Q)]`).
+        let base_ctm = geometry.map(|(_, matrix)| matrix).unwrap_or(IDENTITY_MATRIX);
+        let mut running_ctm = base_ctm;
+        let mut running_ctm_stack: Vec<Matrix> = Vec::new();
         for content_ref in &page.contents {
             seeds.push(QpdfStreamUsageSeed {
                 object_ref: content_ref.clone(),
@@ -203,14 +212,32 @@ fn delete_plain_header_footer_file(
                 page_box,
                 fonts: page.fonts.clone(),
                 xobjects: page.xobjects.clone(),
-                ctm: geometry.map(|(_, matrix)| matrix).unwrap_or(IDENTITY_MATRIX),
+                ctm: running_ctm,
                 depth: 0,
+                ancestors: BTreeSet::from([content_ref.clone()]),
             });
+            if let Some(stream) = streams.get(content_ref) {
+                for op in &stream.operations {
+                    match op.operator.as_str() {
+                        "q" => running_ctm_stack.push(running_ctm),
+                        "Q" => running_ctm = running_ctm_stack.pop().unwrap_or(base_ctm),
+                        "cm" => {
+                            if let Some(m) = operands_to_matrix(&op.operands) {
+                                running_ctm = mat_mul(running_ctm, m);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
     let mut usages: BTreeMap<String, Vec<QpdfStreamUsage>> = BTreeMap::new();
-    let mut visited = BTreeSet::new();
+    // Deduplicate only identical (object_ref, page, quantized_ctm) placements so a Form XObject
+    // invoked twice on the same page with different `cm` (e.g. header + body) is checked at BOTH
+    // placements and triggers the shared-stream safety bail instead of silently deleting body text.
+    let mut visited: BTreeSet<(String, u32, [i64; 6])> = BTreeSet::new();
     let mut cursor = 0;
     while cursor < seeds.len() {
         let missing = seeds[cursor..]
@@ -232,7 +259,8 @@ fn delete_plain_header_footer_file(
         if seed.depth >= 128 {
             anyhow::bail!("PDF Form 嵌套超过安全上限，未修改原文件");
         }
-        if !visited.insert((seed.object_ref.clone(), seed.page)) {
+        let ctm_key = quantize_matrix(&seed.ctm);
+        if !visited.insert((seed.object_ref.clone(), seed.page, ctm_key)) {
             continue;
         }
         let stream = streams
@@ -277,17 +305,29 @@ fn delete_plain_header_footer_file(
                     else {
                         continue;
                     };
+                    if seed.ancestors.contains(form_ref) {
+                        continue;
+                    }
                     let form_matrix = index.form_matrix(form_ref).unwrap_or(IDENTITY_MATRIX);
+                    let mut next_ancestors = seed.ancestors.clone();
+                    next_ancestors.insert(form_ref.clone());
+                    // Per PDF spec, a Form XObject without its own /Resources inherits the caller's.
+                    let (form_fonts, form_xobjects) = if index.form_has_resources(form_ref) {
+                        (index.form_fonts(form_ref), index.form_xobjects(form_ref))
+                    } else {
+                        (seed.fonts.clone(), seed.xobjects.clone())
+                    };
                     seeds.push(QpdfStreamUsageSeed {
                         object_ref: form_ref.clone(),
                         page: seed.page,
                         // 坐标经 CTM 换算到页面空间后，比较用的页面范围也应沿用
                         // 页面自身的 box，而不是 Form 的 BBox。
                         page_box: seed.page_box,
-                        fonts: index.form_fonts(form_ref),
-                        xobjects: index.form_xobjects(form_ref),
+                        fonts: form_fonts,
+                        xobjects: form_xobjects,
                         ctm: mat_mul(ctm, form_matrix),
                         depth: seed.depth + 1,
+                        ancestors: next_ancestors,
                     });
                 }
                 _ => {}
@@ -322,11 +362,13 @@ fn delete_plain_header_footer_file(
                 page_box,
             };
             let local_cmaps = local_font_cmaps(&usage.fonts, &font_cmaps);
-            let (filtered, usage_result) = filter_page_operations_with_cmaps(
+            let local_standard_fonts = local_standard_font_names(&usage.fonts, &index);
+            let (filtered, usage_result) = filter_page_operations_with_fonts(
                 &stream.operations,
                 &page_plan,
                 usage.page,
                 &local_cmaps,
+                &local_standard_fonts,
                 &usage.ctm,
             );
             let bytes = encoded_operations(&filtered)?;
@@ -372,6 +414,32 @@ struct QpdfStreamUsageSeed {
     /// 文本坐标换算回页面坐标。
     ctm: Matrix,
     depth: usize,
+    ancestors: BTreeSet<String>,
+}
+
+fn quantize_matrix(m: &Matrix) -> [i64; 6] {
+    [
+        (m[0] * 1000.0).round() as i64,
+        (m[1] * 1000.0).round() as i64,
+        (m[2] * 1000.0).round() as i64,
+        (m[3] * 1000.0).round() as i64,
+        (m[4] * 100.0).round() as i64,
+        (m[5] * 100.0).round() as i64,
+    ]
+}
+
+fn local_standard_font_names(
+    fonts: &BTreeMap<String, String>,
+    index: &super::qpdf_stream::QpdfObjectIndex,
+) -> BTreeSet<String> {
+    fonts
+        .iter()
+        .filter_map(|(name, reference)| {
+            index
+                .is_standard_single_byte_font(reference)
+                .then(|| name.clone())
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -508,24 +576,52 @@ fn filter_page_operations(
     )
 }
 
+#[cfg(test)]
 fn filter_page_operations_with_cmaps(
     operations: &[Operation],
     plan: &PagePlainTextPlan,
-    _page_number: u32,
+    page_number: u32,
     font_cmaps: &BTreeMap<String, ToUnicodeCMap>,
+    ctm: &Matrix,
+) -> (Vec<Operation>, PlainTextCleanupResult) {
+    filter_page_operations_with_fonts(
+        operations,
+        plan,
+        page_number,
+        font_cmaps,
+        &BTreeSet::new(),
+        ctm,
+    )
+}
+
+fn filter_page_operations_with_fonts(
+    operations: &[Operation],
+    plan: &PagePlainTextPlan,
+    page_number: u32,
+    font_cmaps: &BTreeMap<String, ToUnicodeCMap>,
+    standard_fonts: &BTreeSet<String>,
     ctm: &Matrix,
 ) -> (Vec<Operation>, PlainTextCleanupResult) {
     let mut output = Vec::with_capacity(operations.len());
     let mut result = PlainTextCleanupResult::default();
     let mut state = TextState::default();
     let mut current_ctm = *ctm;
-    let mut ctm_stack = Vec::new();
+    // Save/restore CTM, font_name, and leading across `q`/`Q` per ISO 32000-1 Table 52.
+    let mut graphics_stack: Vec<(Matrix, Option<String>, f32)> = Vec::new();
     let mut text_line_matrix = IDENTITY_MATRIX;
 
     for operation in operations {
         match operation.operator.as_str() {
-            "q" => ctm_stack.push(current_ctm),
-            "Q" => current_ctm = ctm_stack.pop().unwrap_or(*ctm),
+            "q" => graphics_stack.push((current_ctm, state.font_name.clone(), state.leading)),
+            "Q" => {
+                if let Some((saved_ctm, saved_font, saved_leading)) = graphics_stack.pop() {
+                    current_ctm = saved_ctm;
+                    state.font_name = saved_font;
+                    state.leading = saved_leading;
+                } else {
+                    current_ctm = *ctm;
+                }
+            }
             "cm" => if let Some(matrix) = operands_to_matrix(&operation.operands) {
                 current_ctm = mat_mul(current_ctm, matrix);
             },
@@ -579,42 +675,41 @@ fn filter_page_operations_with_cmaps(
                 remove_region = Some(TextRegion::Footer);
             }
             // 诊断：记录前2页文本操作的匹配情况
-            if _page_number <= 2 && !plan.header_targets.is_empty() {
+            if page_number <= 2 && !plan.header_targets.is_empty() {
                 log::info!(
                     "plain_delete.match page={} y={:.1} in_header={} in_footer={} text={:?} matched={:?}",
-                    _page_number, page_state.y, in_header_zone, in_footer_zone,
+                    page_number, page_state.y, in_header_zone, in_footer_zone,
                     text.chars().take(20).collect::<String>(),
                     remove_region
                 );
             }
         }
         // Only allow bbox fallback when text could NOT be decoded reliably
-        // (either undecodable bytes, or current font has no ToUnicode CMap so raw bytes may be custom GIDs).
-        // Never blindly delete text decoded through a known ToUnicode CMap when its content does not match.
+        // (no ToUnicode CMap AND not a standard single-byte PDF font such as WinAnsi/MacRoman).
+        // Never blindly delete text decoded through a ToUnicode CMap or standard font when its content does not match.
         let reliably_decoded = shown_text.is_some()
-            && state
-                .font_name
-                .as_deref()
-                .is_some_and(|font_name| font_cmaps.contains_key(font_name));
+            && state.font_name.as_deref().is_some_and(|font_name| {
+                font_cmaps.contains_key(font_name) || standard_fonts.contains(font_name)
+            });
         if remove_region.is_none()
             && !reliably_decoded
             && matches!(operation.operator.as_str(), "Tj" | "TJ" | "'" | "\"")
         {
             let page_h = plan.page_box.max_y;
             let header_by_bbox = is_in_header_zone(page_state.y, plan)
-                && matches_any_target_by_bbox(&page_state, &plan.header_targets, page_h);
+                && matches_any_target_by_bbox(&page_state, &plan.header_targets, page_number, page_h);
             let footer_by_bbox = !header_by_bbox
                 && is_in_footer_zone(page_state.y, plan)
-                && matches_any_target_by_bbox(&page_state, &plan.footer_targets, page_h);
+                && matches_any_target_by_bbox(&page_state, &plan.footer_targets, page_number, page_h);
             if header_by_bbox {
                 remove_region = Some(TextRegion::Header);
                 result.diagnostics.push(DeleteDiagnostic {
-                    reason: DeleteSkipReason::FontUndecodable,
+                    reason: DeleteDiagnosticReason::BboxFallbackFontUndecodable,
                 });
             } else if footer_by_bbox {
                 remove_region = Some(TextRegion::Footer);
                 result.diagnostics.push(DeleteDiagnostic {
-                    reason: DeleteSkipReason::FontUndecodable,
+                    reason: DeleteDiagnosticReason::BboxFallbackFontUndecodable,
                 });
             }
         }
@@ -796,11 +891,12 @@ fn matches_any_target_by_text(text: &str, targets: &[&PlainTextTarget]) -> bool 
 fn matches_any_target_by_bbox(
     state: &TextState,
     targets: &[&PlainTextTarget],
+    page_number: u32,
     page_height: f32,
 ) -> bool {
     targets
         .iter()
-        .any(|target| target_bbox_matches(state, target, page_height))
+        .any(|target| target_bbox_matches(state, target, page_number, page_height))
 }
 
 fn target_matches(text: &str, target: &PlainTextTarget) -> bool {
@@ -813,21 +909,40 @@ fn target_matches(text: &str, target: &PlainTextTarget) -> bool {
     if !target_normalized.is_empty() && normalized_text == target_normalized {
         return true;
     }
-    if target_normalized.contains("{page}") || target_normalized.contains("{total}") {
+    if target_normalized.contains("{page}")
+        || target_normalized.contains("{total}")
+        || target_normalized.contains("{roman-page}")
+        || target_normalized.contains("{range}")
+    {
         return placeholder_pattern_matches(&normalized_text, &target_normalized);
     }
     false
 }
 
-fn target_bbox_matches(state: &TextState, target: &PlainTextTarget, page_height: f32) -> bool {
+fn target_bbox_matches(
+    state: &TextState,
+    target: &PlainTextTarget,
+    page_number: u32,
+    page_height: f32,
+) -> bool {
     let Some(bbox) = target.bbox else {
         return false;
     };
     if bbox.width <= 0.0 || bbox.height <= 0.0 {
         return false;
     }
-    if bbox.page > 0 && (bbox.page < target.page_start || bbox.page > target.page_end) {
+    let start = target.page_start.max(1);
+    let end = target.page_end.max(start);
+    if page_number < start || page_number > end {
         return false;
+    }
+    if bbox.page > 0 {
+        if bbox.page < start || bbox.page > end {
+            return false;
+        }
+        if start == end && bbox.page != page_number {
+            return false;
+        }
     }
     let x_padding = 12.0;
     let y_padding = 8.0;
@@ -856,6 +971,12 @@ fn placeholder_pattern_matches(text: &str, pattern: &str) -> bool {
             rest = &rest[index + 6..];
         } else if rest[index..].starts_with("{total}") {
             regex.push_str(r"\d+");
+            rest = &rest[index + 7..];
+        } else if rest[index..].starts_with("{roman-page}") {
+            regex.push_str(r"[IVXLCDMivxlcdm]+");
+            rest = &rest[index + 12..];
+        } else if rest[index..].starts_with("{range}") {
+            regex.push_str(r"\d+\s*/\s*\d+");
             rest = &rest[index + 7..];
         } else {
             regex.push_str("\\{");
@@ -1306,7 +1427,7 @@ mod tests {
         assert!(result
             .diagnostics
             .iter()
-            .any(|d| d.reason == DeleteSkipReason::FontUndecodable));
+            .any(|d| d.reason == DeleteDiagnosticReason::BboxFallbackFontUndecodable));
         assert!(filtered.iter().all(|operation| operation.operator != "Tj"));
     }
 
@@ -1798,5 +1919,63 @@ mod tests {
         });
         doc.trailer.set("Root", catalog_id);
         doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn standard_font_non_matching_text_is_not_deleted_by_bbox_fallback() {
+        let operations = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec![Object::Name(b"F1".to_vec()), 10.into()]),
+            Operation::new(
+                "Tm",
+                vec![1.into(), 0.into(), 0.into(), 1.into(), 506.into(), 808.into()],
+            ),
+            Operation::new("Tj", vec![Object::string_literal("Unrelated Body Header")]),
+            Operation::new("ET", vec![]),
+        ];
+        let target = PlainTextTarget {
+            text: "Old Header".to_string(),
+            normalized_text: "Old Header".to_string(),
+            page_start: 1,
+            page_end: 5,
+            bbox: Some(PlainTextTargetBBox {
+                x0: 500.0,
+                y0: 15.0,
+                x1: 580.0,
+                y1: 40.0,
+                page: 1,
+                width: 595.0,
+                height: 842.0,
+            }),
+        };
+        let plan = PagePlainTextPlan {
+            header_targets: vec![&target],
+            footer_targets: vec![],
+            header_zone_pt: 60.0,
+            footer_zone_pt: 60.0,
+            page_box: PageBox {
+                width: 595.0,
+                min_y: 0.0,
+                max_y: 842.0,
+            },
+        };
+        let standard_fonts = BTreeSet::from(["F1".to_string()]);
+        let (filtered, result) = filter_page_operations_with_fonts(
+            &operations,
+            &plan,
+            2,
+            &BTreeMap::new(),
+            &standard_fonts,
+            &IDENTITY_MATRIX,
+        );
+        assert_eq!(result.removed_header, 0);
+        assert_eq!(filtered.len(), operations.len());
+    }
+
+    #[test]
+    fn placeholder_pattern_supports_roman_and_range() {
+        assert!(placeholder_pattern_matches("IV", "{roman-page}"));
+        assert!(placeholder_pattern_matches("3/12", "{range}"));
+        assert!(!placeholder_pattern_matches("not-a-page", "{roman-page}"));
     }
 }

@@ -417,7 +417,11 @@ mod tests {
                         .get(b"BaseFont")
                         .ok()
                         .and_then(|value| value.as_name().ok())
-                        .map(|name| name.starts_with(b"DCSYA"))
+                        .map(|name| {
+                            name.len() > 7
+                                && name[6] == b'+'
+                                && name[..6].iter().all(|b| b.is_ascii_uppercase())
+                        })
                         .unwrap_or(false)
             })
             .unwrap();

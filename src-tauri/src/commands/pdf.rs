@@ -2,11 +2,25 @@ use crate::commands::run_blocking;
 use crate::commands::run_managed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::Emitter;
 
+static NEXT_MANAGED_OP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn unique_managed_op_id(prefix: &str) -> String {
+    let seq = NEXT_MANAGED_OP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}:{seq}")
+}
+
 #[tauri::command]
-pub async fn crop_pdf_pages(args: crate::pdf::crop::CropArgs) -> Result<String, String> {
-    run_blocking(move || crate::pdf::crop::crop_pdf_pages(&args)).await
+pub async fn crop_pdf_pages(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    args: crate::pdf::crop::CropArgs,
+) -> Result<String, String> {
+    run_managed(&manager, "crop_pdf_pages", None, move |_token| {
+        crate::pdf::crop::crop_pdf_pages(&args)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -60,7 +74,7 @@ pub struct PreviewOverlayArgs {
     dpi: Option<u32>,
     #[serde(default)]
     annotation_rule: Option<serde_json::Value>,
-    // Keep any other payload fields flowing through to the handler.
+    // Retained only for warning/diagnostics on unexpected frontend keys.
     #[serde(flatten)]
     extra: HashMap<String, serde_json::Value>,
 }
@@ -78,6 +92,8 @@ pub struct ApplyEvidencePdfRulesArgs {
     pub session: Option<serde_json::Value>,
     #[serde(default)]
     pub annotation_rule: Option<serde_json::Value>,
+    #[serde(default)]
+    pub optimize_output: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, serde_json::Value>,
 }
@@ -182,12 +198,13 @@ pub async fn convert_image_to_pdf(
 
 #[tauri::command]
 pub async fn convert_word_to_pdf(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     input: String,
     output: Option<String>,
     conversion_state: tauri::State<'_, std::sync::Arc<crate::ConversionState>>,
 ) -> Result<String, String> {
     let state = (*conversion_state).clone();
-    run_blocking(move || {
+    run_managed(&manager, "convert_word_to_pdf", None, move |_token| {
         if let Some(out) = output {
             let target_path = std::path::PathBuf::from(out);
             crate::pdf::word_convert::convert_word_to_pdf_file(&input, &target_path, &state)
@@ -247,7 +264,7 @@ pub async fn compress_pdf(
     level: Option<u8>,
 ) -> Result<PdfOutputResult, String> {
     let progress_manager = manager.inner().clone();
-    let op_id = "compress_pdf:auto".to_string();
+    let op_id = unique_managed_op_id("compress_pdf");
     let progress_op_id = op_id.clone();
     let result = run_managed(&manager, "compress_pdf", Some(op_id), move |_token| {
         crate::pdf::qpdf::compress_with_progress(&input, output_dir.as_deref(), level, |progress| {
@@ -266,10 +283,11 @@ pub async fn compress_pdf(
 
 #[tauri::command]
 pub async fn optimize_pdf_lossless(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     input: String,
     output_dir: Option<String>,
 ) -> Result<OptimizeResult, String> {
-    let result = run_blocking(move || {
+    let result = run_managed(&manager, "optimize_pdf_lossless", None, move |_token| {
         crate::pdf::qpdf::optimize_lossless_to_dir(
             &input,
             output_dir.as_deref().map(std::path::Path::new),
@@ -288,9 +306,11 @@ pub async fn optimize_pdf_lossless(
 pub async fn split_merged_evidence_pdf(
     manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     args: crate::pdf::split::SplitMergedArgs,
+    conversion_state: tauri::State<'_, std::sync::Arc<crate::ConversionState>>,
 ) -> Result<crate::pdf::split::SplitMergedResult, String> {
+    let state = (*conversion_state).clone();
     run_managed(&manager, "split_merged_evidence_pdf", None, move |_token| {
-        crate::pdf::split::split_merged(&args)
+        crate::pdf::split::split_merged_with_state(&args, Some(state))
     })
     .await
 }
@@ -326,8 +346,14 @@ pub async fn apply_evidence_pdf_rules(
     manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     args: ApplyEvidencePdfRulesArgs,
 ) -> Result<crate::pdf::evidence_session::ApplyRulesResult, String> {
+    if !args.extra.is_empty() {
+        log::warn!(
+            "apply_evidence_pdf_rules 收到未识别字段: {:?}",
+            args.extra.keys().collect::<Vec<_>>()
+        );
+    }
     let progress_manager = manager.inner().clone();
-    let op_id = "apply_evidence_pdf_rules:auto".to_string();
+    let op_id = unique_managed_op_id("apply_evidence_pdf_rules");
     let progress_op_id = op_id.clone();
     run_managed(&manager, "apply_evidence_pdf_rules", Some(op_id), move |token| {
         crate::pdf::evidence_session::apply_rules_cancellable(&args, &token, &|label| {
@@ -341,6 +367,12 @@ pub async fn apply_evidence_pdf_rules(
 pub async fn preview_pdf_header_footer(
     args: PreviewOverlayArgs,
 ) -> Result<crate::pdf::preview::PreviewResult, String> {
+    if !args.extra.is_empty() {
+        log::warn!(
+            "preview_pdf_header_footer 收到未识别字段: {:?}",
+            args.extra.keys().collect::<Vec<_>>()
+        );
+    }
     let annotation_rule: Option<crate::pdf::header_footer::PreviewAnnotationRule> = args
         .annotation_rule
         .map(serde_json::from_value)
@@ -359,16 +391,24 @@ pub async fn preview_pdf_header_footer(
 
 #[tauri::command]
 pub async fn detect_pdf_header_footer(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     args: crate::pdf::detection::DetectionArgs,
 ) -> Result<crate::pdf::detection::DetectionResult, String> {
-    run_blocking(move || crate::pdf::detection::detect(&args)).await
+    run_managed(&manager, "detect_pdf_header_footer", None, move |_token| {
+        crate::pdf::detection::detect(&args)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn inspect_merged_evidence_pdf(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     args: crate::pdf::detection::SplitSuggestionArgs,
 ) -> Result<crate::pdf::detection::SplitSuggestionResult, String> {
-    run_blocking(move || crate::pdf::detection::suggest_split_ranges(&args)).await
+    run_managed(&manager, "inspect_merged_evidence_pdf", None, move |_token| {
+        crate::pdf::detection::suggest_split_ranges(&args)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -376,6 +416,29 @@ pub async fn render_pdf_preview(
     args: crate::pdf::preview::PreviewArgs,
 ) -> Result<crate::pdf::preview::PreviewResult, String> {
     run_blocking(move || crate::pdf::preview::render_preview(&args)).await
+}
+
+/// Read raw PDF bytes for the PDF.js fallback previewer without relying on `@tauri-apps/plugin-fs`
+/// directory allowlists (which fail for files on non-standard drives/external disks).
+#[tauri::command]
+pub async fn read_pdf_preview_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    const MAX_PDFJS_PREVIEW_BYTES: u64 = 128 * 1024 * 1024;
+    let bytes = run_blocking(move || {
+        let p = std::path::Path::new(&path);
+        if !p.is_file() {
+            anyhow::bail!("PDF 文件不存在: {}", p.display());
+        }
+        if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            anyhow::bail!("仅支持读取 PDF 文件用于预览");
+        }
+        let meta = std::fs::metadata(p)?;
+        if meta.len() > MAX_PDFJS_PREVIEW_BYTES {
+            anyhow::bail!("PDF 文件超过 PDF.js 回退预览上限（128 MB），请使用系统渲染预览");
+        }
+        Ok(std::fs::read(p)?)
+    })
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -434,9 +497,10 @@ pub async fn detect_pdf_signatures(
 }
 
 #[tauri::command]
-pub async fn remove_pdf_bookmarks(input: String) -> Result<(), String> {
+pub async fn remove_pdf_bookmarks(input: String) -> Result<String, String> {
     run_blocking(move || {
         crate::pdf::header_footer::remove_pdf_bookmarks(std::path::Path::new(&input))
+            .map(|path| path.to_string_lossy().into_owned())
     })
     .await
 }
@@ -516,7 +580,7 @@ pub(crate) fn write_merged_evidence_catalog(merged_path: &str, rows: &[EvidenceC
     if !merged.is_file() { anyhow::bail!("合并 PDF 不存在"); }
     let dir = merged.parent().unwrap_or_else(|| std::path::Path::new("."));
     let stem = format!("{}_证据目录", merged.file_stem().and_then(|s| s.to_str()).unwrap_or("合并证据"));
-    loop {
+    for _attempt in 0..1024 {
         let path = crate::util::fs::unique_output_path(dir, &stem, "docx");
         let output = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => file,
@@ -529,13 +593,26 @@ pub(crate) fn write_merged_evidence_catalog(merged_path: &str, rows: &[EvidenceC
         }
         return Ok(path.to_string_lossy().into_owned());
     }
+    anyhow::bail!("无法在输出目录创建不冲突的证据目录文件，请检查目标目录权限或悬空符号链接")
 }
 
 pub(crate) fn write_evidence_catalog(output_path: &str, rows: &[EvidenceCatalogRow]) -> anyhow::Result<()> {
     let path = std::path::Path::new(output_path);
     if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("docx")) { anyhow::bail!("请选择 .docx 文件"); }
     if rows.is_empty() { anyhow::bail!("证据列表为空"); }
-    write_evidence_catalog_to_file(std::fs::File::create(path)?, rows)
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    // Atomic write via sibling temp file + sync_all + replace_file so failures never truncate existing .docx.
+    let temp = crate::util::fs::sibling_temp_path(path, "docsy-catalog");
+    let guard = crate::util::fs::TempPathGuard::new(temp.clone());
+    let file = std::fs::File::create(&temp)?;
+    write_evidence_catalog_to_file(file, rows)?;
+    crate::util::fs::replace_file(&temp, path)?;
+    drop(guard);
+    Ok(())
 }
 
 fn write_evidence_catalog_to_file(mut output: std::fs::File, rows: &[EvidenceCatalogRow]) -> anyhow::Result<()> {

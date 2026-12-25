@@ -279,6 +279,8 @@ fn parse_bfchar(
     anyhow::bail!("ToUnicode CMap 缺少 endbfchar")
 }
 
+const MAX_CMAP_ENTRIES: usize = 131_072;
+
 fn parse_bfrange(
     tokens: &[Token],
     mut index: usize,
@@ -297,13 +299,25 @@ fn parse_bfrange(
             Some(Token::OpenBracket) => {
                 let mut source = start.clone();
                 let mut cursor = index + 3;
-                while cursor < tokens.len() && source <= end {
+                let mut done = false;
+                while cursor < tokens.len() && !done {
                     if matches!(tokens[cursor], Token::CloseBracket) {
                         break;
                     }
                     let destination = expect_hex(tokens, cursor, "bfrange 列表 Unicode 目标")?;
-                    output.insert(source.clone(), decode_unicode(&destination)?);
-                    increment_bytes(&mut source)?;
+                    if output.len() < MAX_CMAP_ENTRIES {
+                        if let Ok(decoded) = decode_unicode(&destination) {
+                            output.insert(source.clone(), decoded);
+                        }
+                    }
+                    cursor += 1;
+                    if source == end {
+                        done = true;
+                    } else {
+                        increment_bytes(&mut source)?;
+                    }
+                }
+                while cursor < tokens.len() && !matches!(tokens[cursor], Token::CloseBracket) {
                     cursor += 1;
                 }
                 if !matches!(tokens.get(cursor), Some(Token::CloseBracket)) {
@@ -313,16 +327,38 @@ fn parse_bfrange(
             }
             Some(Token::Hex(destination)) => {
                 let mut source = start.clone();
-                let mut number = numeric_value(&start);
+                let start_number = numeric_value(&start);
+                let mut number = start_number;
                 let end_number = numeric_value(&end);
+                // Decode base codepoint cleanly so full-range identity maps like `<0000> <FFFF> <0000>`
+                // can skip UTF-16 surrogate gaps (0xD800..=0xDFFF) instead of failing the entire CMap.
+                let base_decoded = decode_unicode(destination).ok();
+                let base_raw_u32 = if destination.len() == 2 {
+                    Some(u32::from(u16::from_be_bytes([destination[0], destination[1]])))
+                } else if destination.len() == 1 {
+                    Some(u32::from(destination[0]))
+                } else {
+                    None
+                };
                 while number <= end_number {
-                    output.insert(
-                        source.clone(),
-                        increment_unicode(
-                            decode_unicode(destination)?,
-                            number - numeric_value(&start),
-                        )?,
-                    );
+                    if output.len() >= MAX_CMAP_ENTRIES {
+                        break;
+                    }
+                    let offset = number - start_number;
+                    let mapped = if let Some(ref base) = base_decoded {
+                        increment_unicode(base.clone(), offset).ok()
+                    } else if let Some(raw_start) = base_raw_u32 {
+                        u32::try_from(offset)
+                            .ok()
+                            .and_then(|o| raw_start.checked_add(o))
+                            .and_then(char::from_u32)
+                            .map(|ch| ch.to_string())
+                    } else {
+                        None
+                    };
+                    if let Some(text) = mapped {
+                        output.insert(source.clone(), text);
+                    }
                     if source == end {
                         break;
                     }
@@ -366,7 +402,13 @@ fn increment_bytes(bytes: &mut [u8]) -> Result<()> {
 }
 
 fn between(value: &[u8], start: &[u8], end: &[u8]) -> bool {
-    value.len() == start.len() && value >= start && value <= end
+    // ISO 32000-1 §9.7.6.2: codespacerange bounds apply per byte (hypercube), not lexicographically.
+    value.len() == start.len()
+        && start.len() == end.len()
+        && value
+            .iter()
+            .zip(start.iter().zip(end.iter()))
+            .all(|(&v, (&s, &e))| v >= s && v <= e)
 }
 
 fn decode_unicode(bytes: &[u8]) -> Result<String> {
@@ -1163,5 +1205,27 @@ mod tests {
         }
         assert!(failures.is_empty(), "无法解析的内置 CMap: {failures:?}");
         assert!(parsed >= 160, "内置 CMap 资源数量异常: {parsed}");
+    }
+
+    #[test]
+    fn parses_full_identity_bfrange_skipping_surrogates_and_per_byte_codespace() {
+        let cmap_bytes = br#"
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+1 beginbfrange
+<0000> <FFFF> <0000>
+endbfrange
+endcmap
+"#;
+        let cmap = ToUnicodeCMap::parse(cmap_bytes).expect("identity bfrange skipping surrogates must parse");
+        assert_eq!(cmap.decode(&[0x4E, 0x2D]), Some("中".to_string()));
+        assert_eq!(cmap.decode(&[0xD8, 0x00]), None);
+        // Per-byte codespace range: <8140>..<9FFC> must reject 0x81FF (second byte 0xFF > 0xFC)
+        assert!(between(&[0x81, 0x40], &[0x81, 0x40], &[0x9F, 0xFC]));
+        assert!(!between(&[0x81, 0xFF], &[0x81, 0x40], &[0x9F, 0xFC]));
     }
 }
