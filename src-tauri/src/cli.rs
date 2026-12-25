@@ -69,20 +69,18 @@ impl ParsedArgs {
                 if let Some((k, v)) = raw_flag.split_once('=') {
                     out.options.entry(k.to_string()).or_default().push(v.to_string());
                     i += 1;
-                } else if i + 1 < tokens.len() && !is_flag_token(&tokens[i + 1]) {
-                    // Treat value-looking next token as option value when key is known value-taking,
-                    // OR fall back via value-vs-flag heuristic handled by accessors.
-                    // Store both: if a caller asks `flag(k)`, it inspects whether `k` was seen.
-                    if is_boolean_only_flag(raw_flag) {
-                        out.flags.insert(raw_flag.to_string());
-                        i += 1;
-                    } else {
-                        out.options
-                            .entry(raw_flag.to_string())
-                            .or_default()
-                            .push(tokens[i + 1].clone());
-                        i += 2;
-                    }
+                } else if is_boolean_only_flag(raw_flag) {
+                    out.flags.insert(raw_flag.to_string());
+                    i += 1;
+                } else if i + 1 < tokens.len()
+                    && tokens[i + 1] != "--"
+                    && !tokens[i + 1].starts_with("--")
+                {
+                    out.options
+                        .entry(raw_flag.to_string())
+                        .or_default()
+                        .push(tokens[i + 1].clone());
+                    i += 2;
                 } else {
                     out.flags.insert(raw_flag.to_string());
                     i += 1;
@@ -173,16 +171,6 @@ impl ParsedArgs {
     }
 }
 
-fn is_flag_token(tok: &str) -> bool {
-    if tok == "--" || tok == "-" {
-        return tok == "--";
-    }
-    if tok.starts_with("--") {
-        return true;
-    }
-    tok.starts_with('-') && tok.len() > 1 && !tok[1..].starts_with(|c: char| c.is_ascii_digit())
-}
-
 fn is_boolean_only_flag(name: &str) -> bool {
     matches!(
         name,
@@ -203,6 +191,8 @@ fn is_boolean_only_flag(name: &str) -> bool {
             | "show-filename"
             | "stdin"
             | "overwrite"
+            | "no-history"
+            | "include-sample"
     )
 }
 
@@ -224,12 +214,49 @@ pub fn execute_cli(raw_args: &[String]) -> CliOutcome {
     let mut want_version = false;
     let mut filtered = Vec::with_capacity(raw_args.len());
 
-    for arg in raw_args {
+    let mut after_double_dash = false;
+    let mut i = 0;
+    while i < raw_args.len() {
+        let arg = &raw_args[i];
+        if after_double_dash {
+            filtered.push(arg.clone());
+            i += 1;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            filtered.push(arg.clone());
+            i += 1;
+            continue;
+        }
         match arg.as_str() {
-            "--json" => json_mode = true,
-            "-h" | "--help" => want_help = true,
-            "-V" | "--version" => want_version = true,
-            _ => filtered.push(arg.clone()),
+            "--json" => {
+                json_mode = true;
+                i += 1;
+            }
+            "-h" | "--help" => {
+                want_help = true;
+                i += 1;
+            }
+            "-V" | "--version" => {
+                want_version = true;
+                i += 1;
+            }
+            _ => {
+                filtered.push(arg.clone());
+                if let Some(raw_flag) = arg.strip_prefix("--") {
+                    if !raw_flag.contains('=')
+                        && !is_boolean_only_flag(raw_flag)
+                        && i + 1 < raw_args.len()
+                    {
+                        // Pass option value through untouched so `--text --help` is not misread as global help.
+                        filtered.push(raw_args[i + 1].clone());
+                        i += 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
         }
     }
 
@@ -361,6 +388,8 @@ fn dispatch_command(tokens: &[String]) -> CliResult<Value> {
 
 // ── Utilities ──
 
+const MAX_EXPANDED_PAGES: usize = 100_000;
+
 pub fn parse_page_spec(spec: &str) -> Result<Vec<u32>> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -384,6 +413,10 @@ pub fn parse_page_spec(spec: &str) -> Result<Vec<u32>> {
             if start == 0 || end < start {
                 bail!("页码区间无效: {item}");
             }
+            let span = (end - start) as usize + 1;
+            if pages.len().saturating_add(span) > MAX_EXPANDED_PAGES {
+                bail!("页码范围过大（最多允许展开 {MAX_EXPANDED_PAGES} 页）: {item}");
+            }
             for p in start..=end {
                 pages.push(p);
             }
@@ -393,6 +426,9 @@ pub fn parse_page_spec(spec: &str) -> Result<Vec<u32>> {
                 .with_context(|| format!("无效页码: {item}"))?;
             if p == 0 {
                 bail!("页码必须从 1 开始: {item}");
+            }
+            if pages.len() >= MAX_EXPANDED_PAGES {
+                bail!("页码数量超过上限（最多 {MAX_EXPANDED_PAGES} 页）");
             }
             pages.push(p);
         }
@@ -716,9 +752,17 @@ fn pdf_anti_copy(args: &ParsedArgs) -> CliResult<Value> {
     let method = if args.has_flag("remove") {
         None
     } else {
-        Some(crate::pdf::anti_ocr::AntiCopyMethod::parse(
-            args.opt("method").unwrap_or("cmap_scramble"),
-        ))
+        let raw_method = args.opt("method").unwrap_or("cmap_scramble");
+        let parsed = match raw_method {
+            "cmap_scramble" => crate::pdf::anti_ocr::AntiCopyMethod::CmapScramble,
+            "cmap_remove" => crate::pdf::anti_ocr::AntiCopyMethod::CmapRemove,
+            other => {
+                return Err(CliError::usage(format!(
+                    "不支持的防复制模式 --method {other}（仅支持 cmap_scramble 或 cmap_remove）"
+                )));
+            }
+        };
+        Some(parsed)
     };
     let res = crate::pdf::anti_ocr::process_copy(Path::new(&input), Path::new(output), method)?;
     Ok(serde_json::to_value(res).map_err(anyhow::Error::from)?)
@@ -776,6 +820,8 @@ fn pdf_image_to_pdf(args: &ParsedArgs) -> CliResult<Value> {
         && !args.has_flag("landscape")
         && args.opt("rows").is_none()
         && args.opt("cols").is_none()
+        && args.opt("margin").is_none()
+        && args.opt("gap").is_none()
     {
         let out = crate::pdf::image_convert::convert_image_to_pdf(&args.positionals[0])?;
         return Ok(json!({ "outputPath": out }));
@@ -1314,7 +1360,10 @@ fn dispatch_image(tokens: &[String]) -> CliResult<Value> {
                 run_args.folders = folders;
                 run_args.image_paths = image_paths;
             }
-            if run_args.folder.is_empty() && run_args.image_paths.as_ref().is_none_or(Vec::is_empty) {
+            if run_args.folder.is_empty()
+                && run_args.folders.as_ref().is_none_or(Vec::is_empty)
+                && run_args.image_paths.as_ref().is_none_or(Vec::is_empty)
+            {
                 return Err(CliError::usage("image layout 需要图片文件夹或图片文件列表"));
             }
             if let Some(dir) = args.opt("output-dir") {
@@ -1525,6 +1574,30 @@ mod tests {
         assert_eq!(parse_page_spec("1, 3-5, 8").unwrap(), vec![1, 3, 4, 5, 8]);
         assert!(parse_page_spec("0").is_err());
         assert!(parse_page_spec("5-2").is_err());
+        assert!(parse_page_spec("1-999999999").is_err());
+
+        let parsed = ParsedArgs::parse(&s(&[
+            "--no-history",
+            "tpl.docsytpl",
+            "--text",
+            "- item 1",
+        ]))
+        .unwrap();
+        assert!(parsed.has_flag("no-history"));
+        assert_eq!(parsed.positionals, vec!["tpl.docsytpl"]);
+        assert_eq!(parsed.opt("text"), Some("- item 1"));
+
+        let bad_method = execute_cli(&s(&[
+            "--json",
+            "pdf",
+            "anti-copy",
+            "in.pdf",
+            "--output",
+            "out.pdf",
+            "--method",
+            "bogus_mode",
+        ]));
+        assert_eq!(bad_method.exit_code, 2);
 
         let ranges = parse_split_ranges("证据一=1-3;证据二=4-6").unwrap();
         assert_eq!(ranges.len(), 2);

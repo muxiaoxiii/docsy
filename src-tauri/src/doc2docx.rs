@@ -41,6 +41,15 @@ pub fn converter_path() -> Option<PathBuf> {
             return Some(candidate);
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [exe_dir.join("runtime").join(relative), exe_dir.join(relative)] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
     if cfg!(debug_assertions) {
         let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("runtime")

@@ -79,7 +79,7 @@ impl ExternalTool for QpdfTool {
         let known = vec!["/opt/homebrew/bin/qpdf", "/usr/local/bin/qpdf"];
         for p in known {
             let path = PathBuf::from(p);
-            if path.exists() {
+            if path.is_file() {
                 return Ok(path);
             }
         }

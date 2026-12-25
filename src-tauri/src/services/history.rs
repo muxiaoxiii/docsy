@@ -16,7 +16,12 @@ pub struct AppSettings {
     pub selected_gh_proxy: Option<String>,
 }
 
+static SETTINGS_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 pub fn get_settings() -> Result<AppSettings> {
+    let _lock = SETTINGS_LOCK
+        .read()
+        .map_err(|_| anyhow::anyhow!("设置读取锁异常"))?;
     read_settings(&data_dir().join("settings.json"))
 }
 
@@ -47,23 +52,31 @@ fn read_settings(path: &std::path::Path) -> Result<AppSettings> {
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = LOCK.lock().map_err(|_| anyhow::anyhow!("设置保存锁异常"))?;
+    let _lock = SETTINGS_LOCK
+        .write()
+        .map_err(|_| anyhow::anyhow!("设置保存锁异常"))?;
     write_settings(&data_dir().join("settings.json"), settings)
+}
+
+fn open_private_new_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
 }
 
 fn write_settings(path: &std::path::Path, settings: &AppSettings) -> Result<()> {
     use std::io::Write;
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     let temporary = crate::util::fs::sibling_temp_path(path, "settings");
     let _guard = crate::util::fs::TempPathGuard::new(temporary.clone());
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
-    crate::util::fs::set_private_permissions(&temporary)?;
+    let mut file = open_private_new_file(&temporary)?;
     let mut persisted = settings.clone();
     persisted.recovery_warning = None;
     file.write_all(&serde_json::to_vec_pretty(&persisted)?)?;
@@ -75,8 +88,7 @@ fn write_settings(path: &std::path::Path, settings: &AppSettings) -> Result<()> 
             let backup = path.with_extension("json.backup");
             let staged = crate::util::fs::sibling_temp_path(&backup, "settings");
             let _backup_guard = crate::util::fs::TempPathGuard::new(staged.clone());
-            let mut file = std::fs::File::create(&staged)?;
-            crate::util::fs::set_private_permissions(&staged)?;
+            let mut file = open_private_new_file(&staged)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
             drop(file);
@@ -87,8 +99,7 @@ fn write_settings(path: &std::path::Path, settings: &AppSettings) -> Result<()> 
             }
         } else {
             let corrupt = crate::util::fs::sibling_temp_path(path, "settings-corrupt");
-            std::fs::copy(path, &corrupt)?;
-            crate::util::fs::set_private_permissions(&corrupt)?;
+            crate::util::fs::write_private_file(&corrupt, &bytes)?;
         }
     }
     if path.exists() {
@@ -97,7 +108,7 @@ fn write_settings(path: &std::path::Path, settings: &AppSettings) -> Result<()> 
         std::fs::rename(&temporary, path)?;
     }
     #[cfg(unix)]
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::File::open(parent)?.sync_all()?;
     }
     Ok(())

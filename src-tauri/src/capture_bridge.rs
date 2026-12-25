@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::util::fs::{safe_file_stem, unique_output_path};
+use crate::util::fs::safe_file_stem;
 
 pub const BRIDGE_PORT_START: u16 = 17654;
 pub const BRIDGE_PORT_END: u16 = 17659;
@@ -57,10 +57,37 @@ pub fn captures_dir() -> PathBuf {
 }
 
 pub fn is_allowed_extension_origin(origin: &str) -> bool {
-    let low = origin.trim().to_ascii_lowercase();
-    low.starts_with("chrome-extension://")
-        || low.starts_with("moz-extension://")
-        || low.starts_with("edge-extension://")
+    let trimmed = origin.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let rest = low
+        .strip_prefix("chrome-extension://")
+        .or_else(|| low.strip_prefix("moz-extension://"))
+        .or_else(|| low.strip_prefix("edge-extension://"));
+    let Some(host) = rest else {
+        return false;
+    };
+    let host = host.trim_end_matches('/');
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+fn is_allowed_localhost_host(host_header: Option<&str>, port: u16) -> bool {
+    let Some(raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let low = raw.to_ascii_lowercase();
+    low == format!("127.0.0.1:{port}")
+        || low == format!("localhost:{port}")
+        || low == format!("[::1]:{port}")
 }
 
 fn send_http_response(
@@ -117,9 +144,13 @@ fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
 fn read_http_request(
     stream: &mut TcpStream,
 ) -> Result<(String, String, HashMap<String, String>, Vec<u8>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
     let (header_end, body_start) = loop {
+        if std::time::Instant::now() >= deadline {
+            bail!("HTTP 请求超时");
+        }
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             bail!("客户端提前断开连接");
@@ -147,10 +178,20 @@ fn read_http_request(
         }
     }
 
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
+    if headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        bail!("LENGTH_REQUIRED");
+    }
+
+    let content_len: usize = match headers.get("content-length") {
+        Some(raw_len) => raw_len
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| anyhow::anyhow!("BAD_CONTENT_LENGTH"))?,
+        None => 0,
+    };
     if content_len > MAX_CAPTURE_PDF_BYTES {
         bail!("PAYLOAD_TOO_LARGE");
     }
@@ -184,6 +225,9 @@ fn read_http_request(
     } else {
         body.extend_from_slice(initial);
         while body.len() < content_len {
+            if std::time::Instant::now() >= deadline {
+                bail!("HTTP 请求体超时");
+            }
             let need = (content_len - body.len()).min(chunk.len());
             let n = stream.read(&mut chunk[..need])?;
             if n == 0 {
@@ -231,17 +275,19 @@ pub fn persist_capture_bytes(
         .or_else(|| desired_name.strip_suffix(".PDF"))
         .unwrap_or(desired_name);
     let safe_stem = safe_file_stem(stem_input);
-    let final_path = unique_output_path(captures_root, &safe_stem, "pdf");
-
-    let temp_pdf = crate::util::fs::sibling_temp_path(&final_path, "docsy-web-capture");
+    let temp_pdf = crate::util::fs::sibling_temp_path(&captures_root.join(format!("{safe_stem}.pdf")), "docsy-web-capture");
     let _guard = crate::util::fs::TempPathGuard::new(temp_pdf.clone());
     crate::util::fs::write_private_file(&temp_pdf, pdf_bytes)?;
     let final_path = crate::util::fs::copy_unique_with_stem(&temp_pdf, captures_root, &safe_stem, "pdf")?;
 
     if let Some(m) = meta {
         let sidecar_path = PathBuf::from(format!("{}.docsy-capture.json", final_path.to_string_lossy()));
+        let sidecar_tmp = crate::util::fs::sibling_temp_path(&sidecar_path, "docsy-capture-meta");
+        let _sidecar_guard = crate::util::fs::TempPathGuard::new(sidecar_tmp.clone());
         let sidecar_body = serde_json::to_vec_pretty(m)?;
-        let _ = fs::write(sidecar_path, sidecar_body);
+        if crate::util::fs::write_private_file(&sidecar_tmp, &sidecar_body).is_ok() {
+            let _ = crate::util::fs::replace_file(&sidecar_tmp, &sidecar_path);
+        }
     }
 
     let name = final_path
@@ -289,8 +335,36 @@ pub fn handle_connection<F>(
             );
             return;
         }
+        Err(err) if err.to_string() == "LENGTH_REQUIRED" => {
+            let _ = send_json(
+                &mut stream,
+                "411 Length Required",
+                None,
+                serde_json::json!({ "ok": false, "error": "不支持 chunked 传输，请携带 Content-Length" }),
+            );
+            return;
+        }
+        Err(err) if err.to_string() == "BAD_CONTENT_LENGTH" => {
+            let _ = send_json(
+                &mut stream,
+                "400 Bad Request",
+                None,
+                serde_json::json!({ "ok": false, "error": "无效的 Content-Length 请求头" }),
+            );
+            return;
+        }
         Err(_) => return,
     };
+
+    if !is_allowed_localhost_host(headers.get("host").map(String::as_str), port) {
+        let _ = send_json(
+            &mut stream,
+            "403 Forbidden",
+            None,
+            serde_json::json!({ "ok": false, "error": "仅允许本机回环 Host 访问" }),
+        );
+        return;
+    }
 
     let origin = headers.get("origin").map(String::as_str);
     let path_only = target.split('?').next().unwrap_or("/");
@@ -560,5 +634,52 @@ mod tests {
         assert_eq!(events[0].url.as_deref(), Some("https://example.org/post/42"));
         assert_eq!(events[0].headings_count, 3);
         assert_eq!(events[0].action, "crop");
+    }
+
+    #[test]
+    fn loopback_capture_bridge_rejects_bad_host_and_chunked_encoding() {
+        let dir = crate::util::fs::temp_named_path("docsy_bridge_sec", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let root = dir.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3).flatten() {
+                handle_connection(stream, port, &root, &|_| {});
+            }
+        });
+
+        // 1. DNS rebinding bad Host header -> 403
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.write_all(b"GET /api/health HTTP/1.1\r\nHost: evil.attacker.example\r\nOrigin: chrome-extension://abc\r\n\r\n").unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403"), "got: {resp}");
+        }
+        // 2. Transfer-Encoding: chunked -> 411
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "POST /api/capture HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abc\r\nX-Docsy-Capture: 1\r\nTransfer-Encoding: chunked\r\n\r\n"
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 411"), "got: {resp}");
+        }
+        // 3. Invalid Content-Length -> 400
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "POST /api/capture HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: chrome-extension://abc\r\nX-Docsy-Capture: 1\r\nContent-Length: notanumber\r\n\r\n"
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 400"), "got: {resp}");
+        }
     }
 }

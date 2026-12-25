@@ -1,7 +1,6 @@
 use super::{ExternalTool, ToolStatus};
 use anyhow::Result;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub struct LibreOfficeTool;
 
@@ -46,25 +45,8 @@ impl ExternalTool for LibreOfficeTool {
             }
         }
 
-        let mut command = if cfg!(windows) {
-            let mut command = super::hidden_command("where");
-            command.arg("soffice");
-            command
-        } else {
-            let mut command = super::hidden_command("which");
-            command.arg("soffice");
-            command
-        };
-        if let Ok(output) = super::command_output_with_timeout(&mut command, Duration::from_secs(2))
-        {
-            if output.status.success() {
-                for line in String::from_utf8_lossy(&output.stdout).lines() {
-                    let path = PathBuf::from(line.trim());
-                    if path.is_file() {
-                        return Ok(path);
-                    }
-                }
-            }
+        if let Some(path) = super::managed::find_on_path("soffice") {
+            return Ok(path);
         }
 
         anyhow::bail!("LibreOffice 未找到")
@@ -87,6 +69,10 @@ fn is_plausible_libreoffice_location(path: &Path) -> bool {
         || lower.contains("openoffice")
         || lower.contains("contents/macos")
         || lower.contains("program")
+        || matches!(
+            lower.trim_end_matches('/'),
+            "/usr/bin" | "/usr/local/bin" | "/opt/homebrew/bin"
+        )
 }
 
 fn resolve_libreoffice_path(path: PathBuf) -> Option<PathBuf> {

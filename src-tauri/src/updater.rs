@@ -11,7 +11,14 @@ use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+static UPDATE_SUFFIX_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_REDIRECT_HOPS: usize = 10;
+const MAX_MACOS_APP_UNCOMPRESSED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 mod embedded_release {
     include!(concat!(env!("OUT_DIR"), "/embedded_release.rs"));
@@ -290,6 +297,35 @@ pub fn normalize_version_str(raw: &str) -> String {
     raw.trim().trim_start_matches(['v', 'V']).to_string()
 }
 
+fn compare_prerelease(cur_pre: &str, cand_pre: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut a = cur_pre.split('.');
+    let mut b = cand_pre.split('.');
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(ia), Some(ib)) => {
+                if ia == ib {
+                    continue;
+                }
+                let na = ia.parse::<u64>().ok();
+                let nb = ib.parse::<u64>().ok();
+                let ord = match (na, nb) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => ia.cmp(ib),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 pub fn is_newer_semver(current: &str, candidate: &str) -> bool {
     let Some(cur) = parse_semver(current) else {
         return false;
@@ -306,7 +342,7 @@ pub fn is_newer_semver(current: &str, candidate: &str) -> bool {
         (false, true) => true,
         (true, false) => false,
         (true, true) => false,
-        (false, false) => cand.pre > cur.pre,
+        (false, false) => compare_prerelease(&cur.pre, &cand.pre) == std::cmp::Ordering::Less,
     }
 }
 
@@ -819,17 +855,51 @@ fn read_limited_text(resp: reqwest::blocking::Response, max_bytes: u64) -> Resul
     String::from_utf8(buf).context("远端清单不是有效的 UTF-8 文本")
 }
 
-fn fetch_text_no_cache(client: &Client, url: &str) -> Result<(u16, String)> {
-    let resp = client
-        .get(url)
-        .header(reqwest::header::CACHE_CONTROL, "no-cache")
-        .header(reqwest::header::PRAGMA, "no-cache")
-        .send()?;
-    let status = resp.status().as_u16();
-    let final_url = resp.url().clone();
-    if !is_allowed_remote_url(&final_url) {
-        bail!("远端清单重定向到非 HTTPS 地址: {final_url}");
+fn send_with_safe_redirects(
+    client: &Client,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::blocking::Response> {
+    let mut current = Url::parse(url).map_err(|_| anyhow!("无效的远端地址: {url}"))?;
+    if !is_allowed_remote_url(&current) {
+        bail!("拒绝访问非 HTTPS 地址: {current}");
     }
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        let mut req = client.get(current.clone());
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.send()?;
+        if resp.status().is_redirection() {
+            if hop == MAX_REDIRECT_HOPS {
+                bail!("远端重定向次数过多");
+            }
+            let loc = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|h| h.to_str().ok())
+                .ok_or_else(|| anyhow!("远端重定向缺少有效的 Location 头"))?;
+            let next = current
+                .join(loc)
+                .map_err(|_| anyhow!("远端重定向地址无效: {loc}"))?;
+            if !is_allowed_remote_url(&next) {
+                bail!("远端重定向到非 HTTPS 地址: {next}");
+            }
+            current = next;
+            continue;
+        }
+        return Ok(resp);
+    }
+    bail!("远端重定向次数过多")
+}
+
+fn fetch_text_no_cache(client: &Client, url: &str) -> Result<(u16, String)> {
+    let resp = send_with_safe_redirects(
+        client,
+        url,
+        &[("cache-control", "no-cache"), ("pragma", "no-cache")],
+    )?;
+    let status = resp.status().as_u16();
     let body = read_limited_text(resp, MAX_MANIFEST_BYTES)?;
     Ok((status, body))
 }
@@ -892,14 +962,15 @@ fn fetch_mirror_manifest(
 fn fetch_github_latest_release(repo: &str) -> Result<(GhReleaseRaw, bool)> {
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
-        .redirect(Policy::limited(10))
+        .redirect(Policy::none())
         .user_agent(USER_AGENT)
         .build()?;
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let resp = client
-        .get(&api_url)
-        .header("Accept", "application/vnd.github+json")
-        .send();
+    let resp = send_with_safe_redirects(
+        &client,
+        &api_url,
+        &[("accept", "application/vnd.github+json")],
+    );
 
     match resp {
         Ok(r) if r.status().is_success() => {
@@ -937,11 +1008,16 @@ fn fetch_github_latest_release(repo: &str) -> Result<(GhReleaseRaw, bool)> {
         .get(reqwest::header::LOCATION)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let tag = loc
+    let loc_path = loc.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let tag = loc_path
         .rsplit('/')
         .next()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        })
         .ok_or_else(|| anyhow!("GitHub API 限流且重定向地址无有效版本标签"))?
         .to_string();
     let ver = normalize_version_str(&tag);
@@ -1108,7 +1184,7 @@ pub fn check_for_update() -> Result<AppUpdateStatus> {
 
     let client = Client::builder()
         .timeout(Duration::from_secs(12))
-        .redirect(Policy::limited(10))
+        .redirect(Policy::none())
         .user_agent(USER_AGENT)
         .build()?;
 
@@ -1283,13 +1359,14 @@ where
 
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
-        .redirect(Policy::limited(10))
+        .redirect(Policy::none())
         .user_agent(USER_AGENT)
         .build()?;
 
     let mut last_err: Option<anyhow::Error> = None;
     for (idx, url) in urls.iter().enumerate() {
-        let mut resp = match client.get(url).send() {
+        crate::operations::check_current_cancelled()?;
+        let mut resp = match send_with_safe_redirects(&client, url, &[]) {
             Ok(r) if r.status().is_success() => r,
             Ok(r) => {
                 last_err = Some(anyhow!("下载请求失败 (HTTP {})", r.status()));
@@ -1301,12 +1378,6 @@ where
             }
         };
 
-        let final_url = resp.url().clone();
-        if !is_allowed_remote_url(&final_url) {
-            last_err = Some(anyhow!("下载重定向至非 HTTPS 地址: {final_url}"));
-            continue;
-        }
-
         let total = resp.content_length().unwrap_or(expected_total);
         if total > MAX_INSTALLER_BYTES {
             last_err = Some(anyhow!("更新包体积超过安全上限"));
@@ -1315,16 +1386,16 @@ where
 
         let tmp_part = crate::util::fs::sibling_temp_path(dest_path, "docsy-dl");
         let _part_guard = crate::util::fs::TempPathGuard::new(tmp_part.clone());
-        let file = fs::File::create(&tmp_part)?;
-        let _ = crate::util::fs::set_private_permissions(&tmp_part);
+        let file = crate::util::fs::open_private_new_file(&tmp_part)?;
         let mut writer = BufWriter::new(file);
         let mut hasher = Sha256::new();
         let mut downloaded: u64 = 0;
         let mut buf = [0u8; 65536];
-        let mut last_emit = Instant::now() - Duration::from_secs(1);
+        let mut last_emit: Option<Instant> = None;
         let mut stream_err: Option<anyhow::Error> = None;
 
         loop {
+            crate::operations::check_current_cancelled()?;
             match resp.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -1335,7 +1406,7 @@ where
                     writer.write_all(&buf[..n])?;
                     hasher.update(&buf[..n]);
                     downloaded += n as u64;
-                    if last_emit.elapsed() >= Duration::from_millis(120) {
+                    if last_emit.is_none_or(|t| t.elapsed() >= Duration::from_millis(120)) {
                         let pct = if total > 0 {
                             ((downloaded.saturating_mul(75)) / total).min(75) as u8
                         } else {
@@ -1358,7 +1429,7 @@ where
                                 )
                             },
                         });
-                        last_emit = Instant::now();
+                        last_emit = Some(Instant::now());
                     }
                 }
                 Err(e) => {
@@ -1398,74 +1469,12 @@ fn unique_update_suffix() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{}-{}", std::process::id(), ts)
+    let seq = UPDATE_SUFFIX_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{}", std::process::id(), ts, seq)
 }
 
 fn validate_tar_gz_entries(archive_path: &Path) -> Result<()> {
-    let list_out = Command::new("/usr/bin/tar")
-        .arg("-tvzf")
-        .arg(archive_path)
-        .output()
-        .context("无法检查 macOS 更新包条目")?;
-    if !list_out.status.success() {
-        bail!(
-            "读取 macOS 更新包条目失败: {}",
-            String::from_utf8_lossy(&list_out.stderr).trim()
-        );
-    }
-    let listing = String::from_utf8_lossy(&list_out.stdout);
-    let mut entry_count = 0usize;
-    for raw_line in listing.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        entry_count += 1;
-        let first = line.chars().next().unwrap_or('-');
-        // Extract entry path (and symlink target after " -> " if present)
-        let (left, link_target) = match line.split_once(" -> ") {
-            Some((l, r)) => (l, Some(r.trim())),
-            None => (line, None),
-        };
-        let entry_path = left.split_whitespace().last().unwrap_or("");
-        if entry_path.starts_with('/')
-            || entry_path.split('/').any(|seg| seg == "..")
-            || entry_path.contains('\0')
-        {
-            bail!("更新包包含不安全路径条目: {entry_path}");
-        }
-        if matches!(first, 'l' | 'h') {
-            let Some(target) = link_target else {
-                bail!("更新包包含无法解析的链接条目: {entry_path}");
-            };
-            if target.starts_with('/') || target.contains('\0') {
-                bail!("更新包包含指向绝对路径的符号链接: {entry_path} -> {target}");
-            }
-            // Resolve symlink target relative to entry's parent inside archive root
-            let mut depth: isize = entry_path
-                .trim_start_matches("./")
-                .split('/')
-                .filter(|s| !s.is_empty() && *s != ".")
-                .count() as isize
-                - 1;
-            for seg in target.split('/') {
-                match seg {
-                    "" | "." => {}
-                    ".." => {
-                        depth -= 1;
-                        if depth < 0 {
-                            bail!("更新包包含越界符号链接: {entry_path} -> {target}");
-                        }
-                    }
-                    _ => depth += 1,
-                }
-            }
-        }
-    }
-    if entry_count == 0 {
-        bail!("macOS 更新包为空");
-    }
-    Ok(())
+    crate::util::fs::validate_tar_gz_archive(archive_path, MAX_MACOS_APP_UNCOMPRESSED_BYTES)
 }
 
 pub fn install_macos_tar_gz_atomically(
@@ -1485,10 +1494,7 @@ pub fn install_macos_tar_gz_atomically(
         stage_dir = stage_parent_fallback.join(format!("stage-{suffix}"));
         fs::create_dir_all(&stage_dir)?;
     }
-
-    let cleanup = |dir: &Path| {
-        let _ = fs::remove_dir_all(dir);
-    };
+    let _stage_guard = crate::util::fs::TempDirGuard::new(stage_dir.clone())?;
 
     let tar_out = Command::new("/usr/bin/tar")
         .arg("-xzf")
@@ -1499,14 +1505,12 @@ pub fn install_macos_tar_gz_atomically(
     match tar_out {
         Ok(o) if o.status.success() => {}
         Ok(o) => {
-            cleanup(&stage_dir);
             bail!(
                 "解压 macOS 更新包失败: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
             );
         }
         Err(e) => {
-            cleanup(&stage_dir);
             bail!("无法启动 tar 解压更新包: {e}");
         }
     }
@@ -1523,7 +1527,6 @@ pub fn install_macos_tar_gz_atomically(
     let staged_app = match staged_app_opt {
         Some(p) => p,
         None => {
-            cleanup(&stage_dir);
             bail!("更新包内未找到有效的 .app 应用包");
         }
     };
@@ -1532,7 +1535,6 @@ pub fn install_macos_tar_gz_atomically(
     let has_bin = staged_app.join("Contents/MacOS/docsy").exists()
         || staged_app.join("Contents/MacOS/Docsy").exists();
     if !has_info || !has_bin {
-        cleanup(&stage_dir);
         bail!("更新包结构不完整（缺少 Info.plist 或 Docsy 主程序）");
     }
 
@@ -1547,7 +1549,6 @@ pub fn install_macos_tar_gz_atomically(
             .arg(&staged_app)
             .output()?;
         if !sign_out.status.success() {
-            cleanup(&stage_dir);
             bail!(
                 "本地代码签名失败: {}",
                 String::from_utf8_lossy(&sign_out.stderr).trim()
@@ -1559,7 +1560,7 @@ pub fn install_macos_tar_gz_atomically(
         fs::create_dir_all(parent)?;
     }
 
-    let backup_app = target_app.with_extension(format!("app.backup-{}", std::process::id()));
+    let backup_app = target_app.with_extension(format!("app.backup-{suffix}"));
     if backup_app.exists() {
         let _ = fs::remove_dir_all(&backup_app);
     }
@@ -1567,7 +1568,6 @@ pub fn install_macos_tar_gz_atomically(
     let had_existing = target_app.exists();
     if had_existing {
         if let Err(e) = fs::rename(target_app, &backup_app) {
-            cleanup(&stage_dir);
             bail!("无法备份现有 Docsy.app（请确认目录可写）: {e}");
         }
     }
@@ -1595,14 +1595,12 @@ pub fn install_macos_tar_gz_atomically(
             let _ = fs::remove_dir_all(target_app);
             let _ = fs::rename(&backup_app, target_app);
         }
-        cleanup(&stage_dir);
         return Err(err);
     }
 
     if backup_app.exists() {
         let _ = fs::remove_dir_all(&backup_app);
     }
-    cleanup(&stage_dir);
     Ok(())
 }
 
@@ -1623,6 +1621,10 @@ pub fn install_update<F>(mut progress_cb: F) -> Result<(AppUpdateInstallResult, 
 where
     F: FnMut(UpdateProgressEvent),
 {
+    let _install_guard = INSTALL_LOCK
+        .try_lock()
+        .map_err(|_| anyhow!("已有更新任务正在进行中，请稍候"))?;
+
     progress_cb(UpdateProgressEvent {
         stage: "checking".into(),
         downloaded_bytes: 0,
@@ -1658,6 +1660,7 @@ where
 
     let updates_dir = crate::services::history::data_dir().join("updates");
     let archive_path = updates_dir.join(&safe_name);
+    let _archive_guard = crate::util::fs::TempPathGuard::new(archive_path.clone());
 
     let actual_sha = download_with_progress(
         &urls,
@@ -1702,6 +1705,14 @@ where
             record_installed_build_state(&status, &actual_sha);
         }
         "windows_nsis" => {
+            if let Ok(entries) = fs::read_dir(&updates_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("Docsy-setup-") && name.ends_with(".exe") {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
             let safe_ver = normalize_version_str(&status.latest_version)
                 .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
             let setup_keep = updates_dir.join(format!("Docsy-setup-{safe_ver}.exe"));
@@ -1709,7 +1720,6 @@ where
                 let _ = fs::remove_file(&setup_keep);
             }
             fs::rename(&archive_path, &setup_keep)?;
-            record_installed_build_state(&status, &actual_sha);
             return Ok((
                 AppUpdateInstallResult {
                     installed_version: status.latest_version,
@@ -1786,6 +1796,10 @@ mod tests {
         assert!(is_newer_semver("1.2.0", "1.2.1-beta.1"));
         assert!(!is_newer_semver("1.2.0", "1.2.0-beta.1"));
         assert!(is_newer_semver("1.2.0-beta.1", "1.2.0-beta.2"));
+        assert!(is_newer_semver("1.5.0-beta.2", "1.5.0-beta.10"));
+        assert!(!is_newer_semver("1.5.0-beta.10", "1.5.0-beta.2"));
+        assert!(is_newer_semver("1.5.0-alpha", "1.5.0-alpha.1"));
+        assert!(is_newer_semver("1.5.0-1", "1.5.0-alpha"));
         assert!(!is_newer_semver("1.2.0", "invalid"));
         assert!(!is_newer_semver("1.2.0", "1.2.3.4"));
     }

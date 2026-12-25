@@ -113,7 +113,10 @@ impl OperationManager {
             command: command.to_string(),
         };
         if let Ok(mut map) = self.operations.lock() {
-            map.insert(operation_id.to_string(), entry);
+            if let Some(prev) = map.insert(operation_id.to_string(), entry) {
+                // Cancel any superseded active operation with the same ID so it isn't orphaned.
+                prev.token.cancel();
+            }
         }
 
         // 发射 started 事件（供 Doclet 动画接驳）
@@ -153,6 +156,7 @@ impl OperationManager {
     }
 
     /// 检查操作是否已取消。
+    #[allow(dead_code)]
     pub fn is_cancelled(&self, operation_id: &str) -> bool {
         if let Ok(map) = self.operations.lock() {
             if let Some(entry) = map.get(operation_id) {
@@ -167,20 +171,15 @@ impl OperationManager {
     /// 自动发射 `docsy-operation-finished` 事件到前端。
     /// 通过检查 token 是否已取消来判断结束原因。
     pub fn finish(&self, operation_id: &str, failed: bool) {
-        // 先查询取消状态（使用 is_cancelled 方法），再移除条目
-        let was_cancelled = self.is_cancelled(operation_id);
-        let (command, started_at) = if let Ok(mut map) = self.operations.lock() {
-            if let Some(entry) = map.remove(operation_id) {
-                (Some(entry.command), Some(entry.started_at))
-            } else {
-                (None, None)
-            }
+        let removed = if let Ok(mut map) = self.operations.lock() {
+            map.remove(operation_id)
         } else {
-            (None, None)
+            None
         };
 
-        if let (Some(cmd), Some(start)) = (command, started_at) {
-            let elapsed_ms = start.elapsed().as_millis() as u64;
+        if let Some(entry) = removed {
+            let was_cancelled = entry.token.is_cancelled();
+            let elapsed_ms = entry.started_at.elapsed().as_millis() as u64;
             let outcome = if was_cancelled {
                 OperationOutcome::Cancelled
             } else if failed {
@@ -190,9 +189,9 @@ impl OperationManager {
             };
 
             // 诊断日志：按结果分级
-            let ctx = serde_json::json!({ "command": &cmd, "elapsed_ms": elapsed_ms });
+            let ctx = serde_json::json!({ "command": &entry.command, "elapsed_ms": elapsed_ms });
             if was_cancelled {
-                crate::app_log::warn("operations", "操作取消", ctx);
+                crate::app_log::warn_with_op("operations", "操作取消", ctx, operation_id);
             } else if failed {
                 crate::app_log::error_with_op("operations", "操作失败", ctx, operation_id);
             } else {
@@ -206,7 +205,7 @@ impl OperationManager {
                         "docsy-operation-finished",
                         OperationFinishedEvent {
                             operation_id: operation_id.to_string(),
-                            command: cmd,
+                            command: entry.command,
                             outcome,
                             elapsed_ms,
                         },

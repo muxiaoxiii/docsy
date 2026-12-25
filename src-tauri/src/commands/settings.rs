@@ -30,13 +30,29 @@ pub fn set_app_settings(settings: crate::services::history::AppSettings) -> Resu
     }
     if let Some(selected) = settings.selected_gh_proxy.as_deref() {
         let trimmed = selected.trim();
-        if !trimmed.is_empty() && trimmed != "auto" && trimmed != "direct" {
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("auto")
+            && !trimmed.eq_ignore_ascii_case("direct")
+        {
             let parsed = reqwest::Url::parse(trimmed).map_err(|_| DocsyError::Unknown {
                 message: format!("所选代理地址格式无效: {trimmed}"),
             })?;
-            if parsed.scheme() != "https" {
+            if parsed.scheme() != "https" || parsed.host_str().is_none() {
                 return Err(DocsyError::Unknown {
-                    message: format!("所选代理地址必须使用 HTTPS: {trimmed}"),
+                    message: format!("所选代理地址必须使用有效的 HTTPS 地址: {trimmed}"),
+                });
+            }
+        }
+    }
+    if let Some(manifest_url) = settings.tool_manifest_url.as_deref() {
+        let trimmed = manifest_url.trim();
+        if !trimmed.is_empty() {
+            let parsed = reqwest::Url::parse(trimmed).map_err(|_| DocsyError::Unknown {
+                message: format!("工具清单地址格式无效: {trimmed}"),
+            })?;
+            if parsed.scheme() != "https" || parsed.host_str().is_none() {
+                return Err(DocsyError::Unknown {
+                    message: format!("工具清单地址必须使用有效的 HTTPS 地址: {trimmed}"),
                 });
             }
         }
@@ -59,35 +75,34 @@ pub async fn check_external_tool(
 }
 
 #[tauri::command]
-pub async fn install_external_tool(tool_name: String) -> Result<String, DocsyError> {
-    tauri::async_runtime::spawn_blocking(move || crate::external::install_by_name(&tool_name))
-        .await
-        .map_err(|e| DocsyError::Unknown {
-            message: e.to_string(),
-        })?
-        .map_err(|e| DocsyError::Unknown {
-            message: e.to_string(),
-        })
+pub async fn install_external_tool(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    tool_name: String,
+) -> Result<String, String> {
+    super::run_managed(&manager, "install_external_tool", None, move |_token| {
+        crate::external::install_by_name(&tool_name)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn install_external_tool_from_package(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     tool_name: String,
     package_path: String,
-) -> Result<String, DocsyError> {
-    tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<String> {
-        let installed =
-            crate::external::managed::install_tool_from_package(&tool_name, &package_path)?;
-        crate::external::validate_tool(&tool_name)?;
-        Ok(installed)
-    })
+) -> Result<String, String> {
+    super::run_managed(
+        &manager,
+        "install_external_tool_from_package",
+        None,
+        move |_token| {
+            let installed =
+                crate::external::managed::install_tool_from_package(&tool_name, &package_path)?;
+            crate::external::validate_tool(&tool_name)?;
+            Ok(installed)
+        },
+    )
     .await
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })?
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })
 }
 
 #[tauri::command]
@@ -150,36 +165,31 @@ pub async fn get_extensions_status() -> Result<Vec<crate::external::extensions::
 
 #[tauri::command]
 pub async fn install_docsy_extension(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     extension_id: String,
     source: Option<String>,
-) -> Result<crate::external::extensions::ExtensionStatus, DocsyError> {
-    tauri::async_runtime::spawn_blocking(move || {
+) -> Result<crate::external::extensions::ExtensionStatus, String> {
+    super::run_managed(&manager, "install_docsy_extension", None, move |_token| {
         crate::external::extensions::install_extension(&extension_id, source.as_deref())
     })
     .await
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })?
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })
 }
 
 #[tauri::command]
 pub async fn install_docsy_extension_from_package(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     extension_id: String,
     package_path: String,
-) -> Result<crate::external::extensions::ExtensionStatus, DocsyError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::external::extensions::install_extension_from_package(&extension_id, &package_path)
-    })
+) -> Result<crate::external::extensions::ExtensionStatus, String> {
+    super::run_managed(
+        &manager,
+        "install_docsy_extension_from_package",
+        None,
+        move |_token| {
+            crate::external::extensions::install_extension_from_package(&extension_id, &package_path)
+        },
+    )
     .await
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })?
-    .map_err(|e| DocsyError::Unknown {
-        message: e.to_string(),
-    })
 }
 
 #[tauri::command]

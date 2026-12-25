@@ -5,8 +5,11 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
+
+static SUFFIX_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +155,11 @@ pub fn install_tool(name: &str) -> Result<String> {
             package.sha256 = hash;
         }
     }
+    if package.sha256.trim().is_empty() {
+        anyhow::bail!(
+            "无法获得 {name} 工具包 SHA256 校验摘要，已中止自动安装。请稍后重试，或从官方渠道下载后使用本地工具包安装。"
+        );
+    }
 
     let archive = download_with_fallback(&package.url, &package.mirrors, max_bytes)?;
     emit_tool_progress(name, "verifying", 0, None, 0);
@@ -214,11 +222,10 @@ fn install_package_file(
         fs::remove_dir_all(&staging).ok();
     }
     fs::create_dir_all(&staging).context("创建临时工具目录失败")?;
+    let _staging_guard = crate::util::fs::TempDirGuard::new(staging.clone())
+        .context("初始化临时工具目录清理守卫失败")?;
 
-    if let Err(err) = extract_archive(archive_path, &staging, package_extract_limit(name)) {
-        fs::remove_dir_all(&staging).ok();
-        return Err(err);
-    }
+    extract_archive(archive_path, &staging, package_extract_limit(name))?;
 
     for binary in &package.binaries {
         let path = find_binary_in_dir(&staging, binary)
@@ -467,6 +474,7 @@ pub(crate) fn download_package(url: &str, max_bytes: u64) -> Result<Vec<u8>> {
         reqwest::Url::parse(url).with_context(|| format!("工具下载地址无效: {url}"))?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("初始化下载客户端失败")?;
@@ -676,7 +684,7 @@ pub fn test_all_github_proxies() -> Vec<GhProxySpeedResult> {
 
     for custom in &settings.custom_gh_proxies {
         let trimmed = custom.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && validate_download_url(trimmed).is_ok() {
             candidates.push(Candidate {
                 name: format!("自定义: {trimmed}"),
                 proxy_url: trimmed.to_string(),
@@ -725,7 +733,12 @@ pub fn test_all_github_proxies() -> Vec<GhProxySpeedResult> {
                     .send();
 
                 match resp {
-                    Ok(r) if r.status().is_success() || r.status().as_u16() == 206 || r.status().as_u16() == 302 => {
+                    Ok(r)
+                        if (r.status().is_success()
+                            || r.status().as_u16() == 206
+                            || r.status().as_u16() == 302)
+                            && r.url().scheme() == "https" =>
+                    {
                         let latency = start.elapsed().as_millis() as u64;
                         GhProxySpeedResult {
                             name: c.name,
@@ -783,6 +796,7 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
         reqwest::Url::parse(url).with_context(|| format!("工具下载地址无效: {url}"))?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("初始化下载客户端失败")?;
@@ -825,9 +839,9 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
             ".zip"
         };
         let path = std::env::temp_dir().join(format!("docsy-tool-{}{}", unique_suffix(), ext));
-        let mut output = fs::File::create(&path).context("创建工具下载临时文件失败")?;
-        // 下载临时文件收紧权限（非 unix 为 no-op）
-        let _ = crate::util::fs::set_private_permissions(&path);
+        let archive_guard = TempArchive::new(path.clone());
+        let mut output = crate::util::fs::open_private_new_file(&path)
+            .context("创建工具下载临时文件失败")?;
         let total_bytes = response.content_length();
         let mut reader = response.take(max_bytes + 1);
         let mut total = 0_u64;
@@ -841,13 +855,13 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
         let mut last_progress_emit = download_start;
         emit_tool_progress("", "downloading", 0, total_bytes, 0);
         loop {
+            crate::operations::check_current_cancelled()?;
             let count = reader.read(&mut buffer).context("读取下载内容失败")?;
             if count == 0 {
                 break;
             }
             total = total.saturating_add(count as u64);
             if total > max_bytes {
-                let _ = fs::remove_file(&path);
                 anyhow::bail!("工具包过大，已中止下载");
             }
             std::io::Write::write_all(&mut output, &buffer[..count])
@@ -861,7 +875,6 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
                     let elapsed_secs = now.duration_since(last_check_time).as_secs_f64();
                     let speed = bytes_since as f64 / elapsed_secs;
                     if speed < min_speed_bps as f64 {
-                        let _ = fs::remove_file(&path);
                         anyhow::bail!("下载速度过慢 ({:.0} KB/s)，切换到其他镜像", speed / 1024.0);
                     }
                     last_check_time = now;
@@ -879,7 +892,7 @@ pub(crate) fn download_package_to_temp_file(url: &str, max_bytes: u64) -> Result
         }
         let elapsed_ms = download_start.elapsed().as_millis() as u64;
         emit_tool_progress("", "downloading", total, total_bytes.or(Some(total)), elapsed_ms);
-        return Ok(TempArchive::new(path));
+        return Ok(archive_guard);
     }
     unreachable!("重定向循环必须在上方返回或报错")
 }
@@ -955,12 +968,18 @@ fn derive_checksum_urls(package_url: &str) -> Vec<String> {
 }
 
 pub(crate) fn parse_sha256_from_text(content: &str, filename: &str) -> Option<String> {
-    let filename_lower = filename.to_ascii_lowercase();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    let filename_lower = filename.trim().to_ascii_lowercase();
+    if filename_lower.is_empty() {
+        return None;
+    }
+    let slash_suffix = format!("/{filename_lower}");
+    let backslash_suffix = format!("\\{filename_lower}");
+    let lines: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    for line in &lines {
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.is_empty() {
             continue;
@@ -968,17 +987,19 @@ pub(crate) fn parse_sha256_from_text(content: &str, filename: &str) -> Option<St
         // 形式 A: `<hash>  <filename>` 或 `<hash> *<filename>`
         if parts.len() >= 2 {
             let hash_candidate = parts[0];
-            let name_candidate = parts[1].trim_start_matches('*');
+            let name_lower = parts[1].trim_start_matches('*').to_ascii_lowercase();
             if hash_candidate.len() == 64
                 && hash_candidate.chars().all(|c| c.is_ascii_hexdigit())
-                && (name_candidate.eq_ignore_ascii_case(&filename_lower)
-                    || name_candidate.ends_with(&filename_lower))
+                && (name_lower == filename_lower
+                    || name_lower.ends_with(&slash_suffix)
+                    || name_lower.ends_with(&backslash_suffix))
             {
                 return Some(hash_candidate.to_ascii_lowercase());
             }
         }
-        // 形式 B: 独立哈希文件（仅包含 64 位十六进制哈希字符串）
-        if parts.len() == 1
+        // 形式 B: 独立哈希文件（仅在全文只有 1 条有效记录且仅含 64 位十六进制哈希时匹配）
+        if lines.len() == 1
+            && parts.len() == 1
             && parts[0].len() == 64
             && parts[0].chars().all(|c| c.is_ascii_hexdigit())
         {
@@ -1104,71 +1125,7 @@ fn extract_tar_gz_file(
     output_dir: &Path,
     max_total_uncompressed: u64,
 ) -> Result<()> {
-    let list_out = hidden_command("tar")
-        .arg("-tvzf")
-        .arg(archive_path)
-        .output()
-        .context("检查 tar.gz 压缩包条目失败")?;
-    if !list_out.status.success() {
-        anyhow::bail!(
-            "读取 tar.gz 压缩包失败: {}",
-            crate::external::command_failure_detail(&list_out)
-        );
-    }
-    let listing = String::from_utf8_lossy(&list_out.stdout);
-    let mut has_entry = false;
-    for raw_line in listing.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let first = line.chars().next().unwrap_or('-');
-        let (left, link_target) = match line.split_once(" -> ") {
-            Some((l, r)) => (l, Some(r.trim())),
-            None => (line, None),
-        };
-        let trimmed = left
-            .split_whitespace()
-            .last()
-            .unwrap_or("")
-            .trim_end_matches('/');
-        if trimmed.is_empty() || trimmed == "." {
-            continue;
-        }
-        has_entry = true;
-        if !is_safe_archive_entry_name(trimmed) {
-            anyhow::bail!("压缩包包含不安全路径: {trimmed}");
-        }
-        if matches!(first, 'l' | 'h') {
-            let Some(target) = link_target else {
-                anyhow::bail!("压缩包包含无法解析的链接条目: {trimmed}");
-            };
-            if target.starts_with('/') || target.contains('\0') {
-                anyhow::bail!("压缩包包含指向绝对路径的链接: {trimmed} -> {target}");
-            }
-            let mut depth: isize = trimmed
-                .trim_start_matches("./")
-                .split('/')
-                .filter(|s| !s.is_empty() && *s != ".")
-                .count() as isize
-                - 1;
-            for seg in target.split('/') {
-                match seg {
-                    "" | "." => {}
-                    ".." => {
-                        depth -= 1;
-                        if depth < 0 {
-                            anyhow::bail!("压缩包包含越界符号链接: {trimmed} -> {target}");
-                        }
-                    }
-                    _ => depth += 1,
-                }
-            }
-        }
-    }
-    if !has_entry {
-        anyhow::bail!("tar.gz 压缩包为空");
-    }
+    crate::util::fs::validate_tar_gz_archive(archive_path, max_total_uncompressed)?;
 
     fs::create_dir_all(output_dir).context("创建解压输出目录失败")?;
     let extract_out = hidden_command("tar")
@@ -1355,7 +1312,8 @@ pub(crate) fn unique_suffix() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    format!("{}_{}", std::process::id(), ts)
+    let seq = SUFFIX_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{}_{}_{}", std::process::id(), ts, seq)
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
@@ -1624,6 +1582,20 @@ d8e8fca1234567890abcdef1234567890abcdef1234567890abcdef1234567890  other-tool.zi
             parse_sha256_from_text(btbn_content, "non_existent.zip"),
             None
         );
+
+        // Must match mixed-case path with separator boundary, and NOT match unrelated suffix-colliding names.
+        let mixed_case = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  dist/evil-tool.zip\n\
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  SubDir/Tool.ZIP\n";
+        assert_eq!(
+            parse_sha256_from_text(mixed_case, "tool.zip").as_deref(),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        // Multi-line file containing a bare hash must NOT match unrelated filenames.
+        let multi_bare = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n";
+        assert_eq!(parse_sha256_from_text(multi_bare, "missing.zip"), None);
     }
 
     #[test]

@@ -117,6 +117,7 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         opts.mode(0o600);
     }
     let mut file = opts.open(path)?;
+    set_private_permissions(path)?;
     file.write_all(bytes)?;
     file.flush()?;
     file.sync_all()?;
@@ -169,6 +170,20 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
             }
         }
     }
+}
+
+/// Atomically create a new file with private (`0o600` on Unix) permissions from the start.
+pub fn open_private_new_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    let _ = set_private_permissions(path);
+    Ok(file)
 }
 
 /// 将文件名主干转为文件系统安全字符串。
@@ -299,10 +314,11 @@ pub fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = TEMP_PATH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     if ext.is_empty() {
-        dir.join(format!("{stem}-{stamp}"))
+        dir.join(format!("{stem}-{stamp}-{seq}"))
     } else {
-        dir.join(format!("{stem}-{stamp}.{ext}"))
+        dir.join(format!("{stem}-{stamp}-{seq}.{ext}"))
     }
 }
 
@@ -419,11 +435,14 @@ pub fn copy_unique_with_stem(
             Err(_) => {
                 // Filesystem may not support hard links (e.g. FAT32/exFAT/some network mounts);
                 // fall back to exclusive create_new + full copy + sync_all.
-                let mut output = match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
+                let mut fallback_opts = std::fs::OpenOptions::new();
+                fallback_opts.write(true).create_new(true);
+                #[cfg(unix)]
                 {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    fallback_opts.mode(0o600);
+                }
+                let mut output = match fallback_opts.open(&path) {
                     Ok(file) => file,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(e) => return Err(e),
@@ -447,6 +466,295 @@ pub fn copy_unique_with_stem(
         std::io::ErrorKind::AlreadyExists,
         "无法在目标目录生成不冲突的输出文件（可能存在悬空符号链接或并发命名冲突）",
     ))
+}
+
+/// Strictly validate a `.tar.gz` archive by streaming its raw binary USTAR/PAX/GNU tar headers
+/// via `flate2` BEFORE extraction. Rejects:
+/// - absolute paths, `..` traversal, backslashes, NUL bytes, Windows drive prefixes
+/// - special device nodes (char/block) and FIFOs
+/// - symlinks/hardlinks escaping the archive root (including multi-stage chained symlinks)
+/// - decompression bombs exceeding `max_uncompressed_bytes`
+pub fn validate_tar_gz_archive(
+    archive_path: &Path,
+    max_uncompressed_bytes: u64,
+) -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+    use std::collections::HashMap;
+    use std::io::{BufReader, Read};
+
+    const MAX_META_PAYLOAD: u64 = 1024 * 1024;
+    const MAX_SYMLINK_HOPS: usize = 32;
+
+    fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> anyhow::Result<bool> {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = reader.read(&mut buf[filled..])?;
+            if n == 0 {
+                if filled == 0 {
+                    return Ok(false);
+                }
+                bail!("tar.gz 归档在块边界处意外截断");
+            }
+            filled += n;
+        }
+        Ok(true)
+    }
+
+    fn parse_tar_size(field: &[u8]) -> anyhow::Result<u64> {
+        if field.is_empty() {
+            return Ok(0);
+        }
+        // GNU base-256 positive integer encoding (MSB set)
+        if field[0] & 0x80 != 0 {
+            if field[0] & 0x40 != 0 {
+                bail!("tar 归档包含不支持的负数大小字段");
+            }
+            let mut val = 0u64;
+            for &b in &field[1..] {
+                val = val
+                    .checked_shl(8)
+                    .ok_or_else(|| anyhow::anyhow!("tar 归档条目大小溢出"))?
+                    | u64::from(b);
+            }
+            return Ok(val);
+        }
+        let s = std::str::from_utf8(field)
+            .unwrap_or("")
+            .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+        if s.is_empty() {
+            return Ok(0);
+        }
+        u64::from_str_radix(s, 8).with_context(|| format!("tar 条目大小字段无效: {s}"))
+    }
+
+    fn parse_cstr(field: &[u8]) -> String {
+        let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+        String::from_utf8_lossy(&field[..end]).into_owned()
+    }
+
+    fn parse_pax_records(data: &[u8], out: &mut HashMap<String, String>) {
+        let mut cursor = data;
+        while !cursor.is_empty() {
+            let Some(sp) = cursor.iter().position(|&b| b == b' ') else {
+                break;
+            };
+            let Ok(len_str) = std::str::from_utf8(&cursor[..sp]) else {
+                break;
+            };
+            let Ok(len) = len_str.parse::<usize>() else {
+                break;
+            };
+            if len == 0 || len > cursor.len() || sp + 1 >= len {
+                break;
+            }
+            let record = &cursor[sp + 1..len];
+            let trimmed = record.strip_suffix(b"\n").unwrap_or(record);
+            if let Some(eq) = trimmed.iter().position(|&b| b == b'=') {
+                if let (Ok(k), Ok(v)) = (
+                    std::str::from_utf8(&trimmed[..eq]),
+                    std::str::from_utf8(&trimmed[eq + 1..]),
+                ) {
+                    out.insert(k.to_string(), v.to_string());
+                }
+            }
+            cursor = &cursor[len..];
+        }
+    }
+
+    fn validate_raw_entry_path(raw: &str) -> anyhow::Result<Vec<String>> {
+        if raw.contains('\0') || raw.contains('\\') || raw.starts_with('/') {
+            bail!("归档包含不安全路径条目: {raw}");
+        }
+        let trimmed = raw.trim_end_matches('/');
+        let mut parts = Vec::new();
+        for seg in trimmed.split('/') {
+            match seg {
+                "" | "." => continue,
+                ".." => bail!("归档包含越界目录遍历路径: {raw}"),
+                other => {
+                    if other.len() >= 2 && other.as_bytes()[1] == b':' {
+                        bail!("归档包含盘符路径条目: {raw}");
+                    }
+                    parts.push(other.to_string());
+                }
+            }
+        }
+        Ok(parts)
+    }
+
+    fn resolve_virtual_path(
+        base: &[String],
+        rel: &str,
+        symlinks: &HashMap<Vec<String>, Vec<String>>,
+        hops: usize,
+    ) -> anyhow::Result<Vec<String>> {
+        if hops > MAX_SYMLINK_HOPS {
+            bail!("归档包含循环或过深符号链接");
+        }
+        if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
+            bail!("归档包含不安全链接目标: {rel}");
+        }
+        let mut cur = base.to_vec();
+        for seg in rel.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    if cur.pop().is_none() {
+                        bail!("归档包含越界符号链接目标: {rel}");
+                    }
+                }
+                other => {
+                    if other.len() >= 2 && other.as_bytes()[1] == b':' {
+                        bail!("归档包含盘符链接目标: {rel}");
+                    }
+                    cur.push(other.to_string());
+                    if let Some(target_parts) = symlinks.get(&cur) {
+                        // Follow chained symlink relative to archive root
+                        let joined = target_parts.join("/");
+                        cur = if joined.is_empty() {
+                            Vec::new()
+                        } else {
+                            resolve_virtual_path(&[], &joined, symlinks, hops + 1)?
+                        };
+                    }
+                }
+            }
+        }
+        Ok(cur)
+    }
+
+    let file = std::fs::File::open(archive_path)
+        .with_context(|| format!("打开 tar.gz 归档失败: {}", archive_path.display()))?;
+    let mut decoder = flate2::read::GzDecoder::new(BufReader::new(file));
+    let mut header = [0u8; 512];
+    let mut entry_count: usize = 0;
+    let mut total_uncompressed: u64 = 0;
+    let mut pax_global: HashMap<String, String> = HashMap::new();
+    let mut pax_next: HashMap<String, String> = HashMap::new();
+    let mut gnu_long_name: Option<String> = None;
+    let mut gnu_long_link: Option<String> = None;
+    let mut symlinks: HashMap<Vec<String>, Vec<String>> = HashMap::new();
+
+    while read_exact_or_eof(&mut decoder, &mut header)? {
+        if header.iter().all(|&b| b == 0) {
+            break;
+        }
+        let typeflag = header[156];
+        let raw_size = parse_tar_size(&header[124..136])?;
+        let padded_size = (raw_size + 511) & !511;
+
+        match typeflag {
+            b'x' | b'g' => {
+                if raw_size > MAX_META_PAYLOAD {
+                    bail!("tar 归档 PAX 扩展头过大");
+                }
+                let mut meta = vec![0u8; raw_size as usize];
+                decoder.read_exact(&mut meta)?;
+                let pad = padded_size - raw_size;
+                if pad > 0 {
+                    std::io::copy(&mut decoder.by_ref().take(pad), &mut std::io::sink())?;
+                }
+                if typeflag == b'g' {
+                    parse_pax_records(&meta, &mut pax_global);
+                } else {
+                    parse_pax_records(&meta, &mut pax_next);
+                }
+                continue;
+            }
+            b'L' | b'K' => {
+                if raw_size > MAX_META_PAYLOAD {
+                    bail!("tar 归档 GNU 扩展名过大");
+                }
+                let mut meta = vec![0u8; raw_size as usize];
+                decoder.read_exact(&mut meta)?;
+                let pad = padded_size - raw_size;
+                if pad > 0 {
+                    std::io::copy(&mut decoder.by_ref().take(pad), &mut std::io::sink())?;
+                }
+                let text = parse_cstr(&meta);
+                if typeflag == b'L' {
+                    gnu_long_name = Some(text);
+                } else {
+                    gnu_long_link = Some(text);
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        let effective_size = pax_next
+            .get("size")
+            .or_else(|| pax_global.get("size"))
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(raw_size);
+        let effective_padded = (effective_size + 511) & !511;
+
+        let ustar_name = {
+            let name = parse_cstr(&header[0..100]);
+            let prefix = parse_cstr(&header[345..500]);
+            if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            }
+        };
+        let entry_name = pax_next
+            .remove("path")
+            .or_else(|| gnu_long_name.take())
+            .unwrap_or(ustar_name);
+        let link_name = pax_next
+            .remove("linkpath")
+            .or_else(|| gnu_long_link.take())
+            .unwrap_or_else(|| parse_cstr(&header[157..257]));
+        pax_next.clear();
+
+        if !matches!(typeflag, b'0' | 0 | b'5' | b'2' | b'1') {
+            bail!("归档包含不支持的特殊文件类型 (typeflag={typeflag}): {entry_name}");
+        }
+
+        let parts = validate_raw_entry_path(&entry_name)?;
+        if !parts.is_empty() {
+            entry_count += 1;
+            // Verify parent components don't traverse through an escaping symlink
+            let parent = &parts[..parts.len() - 1];
+            let resolved_parent = if parent.is_empty() {
+                Vec::new()
+            } else {
+                resolve_virtual_path(&[], &parent.join("/"), &symlinks, 0)?
+            };
+            let mut full_resolved = resolved_parent.clone();
+            full_resolved.push(parts[parts.len() - 1].clone());
+
+            if typeflag == b'2' {
+                let target_resolved =
+                    resolve_virtual_path(&resolved_parent, &link_name, &symlinks, 0)?;
+                symlinks.insert(full_resolved, target_resolved);
+            } else if typeflag == b'1' {
+                // Hardlink targets are archive-root-relative
+                let _ = validate_raw_entry_path(&link_name)?;
+                let _ = resolve_virtual_path(&[], &link_name, &symlinks, 0)?;
+            }
+        }
+
+        total_uncompressed = total_uncompressed.saturating_add(effective_size);
+        if total_uncompressed > max_uncompressed_bytes {
+            bail!("归档解压后体积超过安全上限（{} MB），已拒绝解压", max_uncompressed_bytes / (1024 * 1024));
+        }
+        if effective_padded > 0 {
+            let copied = std::io::copy(
+                &mut decoder.by_ref().take(effective_padded),
+                &mut std::io::sink(),
+            )?;
+            if copied < effective_padded {
+                bail!("tar.gz 归档条目数据不完整: {entry_name}");
+            }
+        }
+    }
+
+    if entry_count == 0 {
+        bail!("tar.gz 归档为空");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -536,5 +844,80 @@ mod freeze_tests {
         std::os::unix::fs::symlink(dir.join("nonexistent.pdf"), dir.join("out.pdf")).unwrap();
         let next = unique_output_path(&dir, "out", "pdf");
         assert_eq!(next.file_name().unwrap(), "out-2.pdf");
+    }
+
+    fn build_tar_gz_bytes(entries: &[(&str, u8, &[u8], &str)]) -> Vec<u8> {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut tar_data = Vec::new();
+        for (name, typeflag, payload, linkname) in entries {
+            let mut hdr = [0u8; 512];
+            let nb = name.as_bytes();
+            hdr[..nb.len().min(100)].copy_from_slice(&nb[..nb.len().min(100)]);
+            hdr[100..108].copy_from_slice(b"0000755\0");
+            hdr[108..116].copy_from_slice(b"0000000\0");
+            hdr[116..124].copy_from_slice(b"0000000\0");
+            let size_oct = format!("{:011o}\0", payload.len());
+            hdr[124..136].copy_from_slice(size_oct.as_bytes());
+            hdr[136..148].copy_from_slice(b"00000000000\0");
+            hdr[148..156].copy_from_slice(b"        ");
+            hdr[156] = *typeflag;
+            let lb = linkname.as_bytes();
+            hdr[157..157 + lb.len().min(100)].copy_from_slice(&lb[..lb.len().min(100)]);
+            hdr[257..263].copy_from_slice(b"ustar\0");
+            hdr[263..265].copy_from_slice(b"00");
+            let cksum: u32 = hdr.iter().map(|&b| b as u32).sum();
+            let cksum_str = format!("{cksum:06o}\0 ");
+            hdr[148..156].copy_from_slice(cksum_str.as_bytes());
+            tar_data.extend_from_slice(&hdr);
+            tar_data.extend_from_slice(payload);
+            let rem = payload.len() % 512;
+            if rem != 0 {
+                tar_data.extend(std::iter::repeat(0u8).take(512 - rem));
+            }
+        }
+        tar_data.extend(std::iter::repeat(0u8).take(1024));
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&tar_data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    #[test]
+    fn validate_tar_gz_archive_blocks_spaces_traversal_chained_symlinks_devices_and_bombs() {
+        let dir = temp_named_path("docsy-tar-validate", "dir");
+        std::fs::create_dir(&dir).unwrap();
+        let _guard = TempDirGuard::new(dir.clone()).unwrap();
+
+        // 1. Safe archive with spaces in filename passes
+        let safe = dir.join("safe.tar.gz");
+        std::fs::write(&safe, build_tar_gz_bytes(&[("My App/hello world.txt", b'0', b"ok", "")])).unwrap();
+        validate_tar_gz_archive(&safe, 1024 * 1024).unwrap();
+
+        // 2. Spaces-bypass traversal ("../../etc/passwd safe") MUST be rejected
+        let space_trav = dir.join("space_trav.tar.gz");
+        std::fs::write(&space_trav, build_tar_gz_bytes(&[("../../etc/passwd safe", b'0', b"bad", "")])).unwrap();
+        assert!(validate_tar_gz_archive(&space_trav, 1024 * 1024).is_err());
+
+        // 3. Chained symlink escape: a/b -> .. (resolves to a), then a/b/../../escape -> ..
+        let chained = dir.join("chained.tar.gz");
+        std::fs::write(
+            &chained,
+            build_tar_gz_bytes(&[
+                ("a/sub/link1", b'2', b"", "../.."),
+                ("a/sub/link1/out", b'2', b"", ".."),
+            ]),
+        )
+        .unwrap();
+        assert!(validate_tar_gz_archive(&chained, 1024 * 1024).is_err());
+
+        // 4. Device / FIFO special node (typeflag '6') MUST be rejected
+        let fifo = dir.join("fifo.tar.gz");
+        std::fs::write(&fifo, build_tar_gz_bytes(&[("a/pipe", b'6', b"", "")])).unwrap();
+        assert!(validate_tar_gz_archive(&fifo, 1024 * 1024).is_err());
+
+        // 5. Decompression bomb exceeding max_uncompressed_bytes MUST be rejected BEFORE extraction
+        let bomb = dir.join("bomb.tar.gz");
+        std::fs::write(&bomb, build_tar_gz_bytes(&[("big.bin", b'0', &vec![0u8; 4096], "")])).unwrap();
+        assert!(validate_tar_gz_archive(&bomb, 1024).is_err());
     }
 }

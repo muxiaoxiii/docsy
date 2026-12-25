@@ -13,13 +13,13 @@ use serde_json::{json, Value};
 static DOCUMENT_REFERENCE_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-        (?:[a-z]:\\|\\\\)[^\r\n\";<>|?*]*?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        (?:[a-z]:\\|\\\\)[^\r\n\";<>|?*]*?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|svg|heic|heif|ico|wps|ofd|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
         |
-        /(?:[^/\r\n\";]+/)+[^/\r\n\";]+?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        /(?:[^/\r\n\";]+/)+[^/\r\n\";]+?\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|svg|heic|heif|ico|wps|ofd|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
         |
-        [^\s/\\\r\n\"<>|?*:，。；：()（）]+\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
+        [^\s/\\\r\n\"<>|?*:，。；：()（）]+\.(?:pdf|docx?|docm|docsytpl|xlsx?|xlsm|pptx?|pptm|md|txt|csv|tsv|rtf|odt|ods|odp|html?|epub|json|log|jpg|jpeg|png|webp|bmp|tiff?|gif|svg|heic|heif|ico|wps|ofd|mp4|mov|mkv|avi|wmv|m4v|webm|zip|7z|rar)
         |
-        (?:(?:/Users/|/home/|/Volumes/|[A-Za-z]:\\Users\\)[^\s\"'<>|?*\r\n,;]+)
+        (?:(?:/Users/|/home/|/Volumes/|\\\\|[A-Za-z]:\\)[^\r\n\"'<>|?*,;]+)
         "#,
     )
     .expect("valid document reference regex")
@@ -69,7 +69,16 @@ pub fn create_sanitized_log_copy(source: &Path) -> Result<PathBuf, String> {
         "docsy-{}-sanitized.log",
         Local::now().format("%Y%m%d-%H%M%S")
     ));
-    let mut writer = fs::File::create(&output).map_err(|e| format!("创建脱敏日志失败：{e}"))?;
+    let mut out_opts = OpenOptions::new();
+    out_opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        out_opts.mode(0o600);
+    }
+    let mut writer = out_opts
+        .open(&output)
+        .map_err(|e| format!("创建脱敏日志失败：{e}"))?;
     let _ = crate::util::fs::set_private_permissions(&output);
 
     for line in BufReader::new(file).lines() {
@@ -195,13 +204,27 @@ fn is_sensitive_content_key(key: &str) -> bool {
             | "headertext"
             | "footertext"
             | "overlaytext"
+            | "watermarktext"
             | "rawtext"
             | "documenttext"
             | "content"
             | "body"
             | "fieldvalue"
             | "fieldvalues"
-    )
+            | "title"
+            | "subject"
+            | "casename"
+            | "url"
+            | "password"
+            | "token"
+            | "secret"
+            | "authorization"
+            | "cookie"
+            | "credential"
+            | "apikey"
+    ) || normalized.contains("password")
+        || normalized.contains("secret")
+        || normalized.contains("token")
 }
 
 fn is_private_location_key(key: &str) -> bool {
@@ -209,9 +232,12 @@ fn is_private_location_key(key: &str) -> bool {
     normalized.contains("path")
         || normalized.contains("filename")
         || normalized == "file"
+        || normalized == "files"
         || normalized == "dir"
+        || normalized == "dirs"
         || normalized == "directory"
         || normalized == "folder"
+        || normalized == "folders"
         || normalized.starts_with("input")
         || normalized.starts_with("output")
         || normalized.starts_with("source")
@@ -238,7 +264,35 @@ fn path_extension(value: &str) -> Option<&str> {
     (!extension.is_empty() && extension.len() <= 8).then_some(extension)
 }
 
+struct DocsyLogBridge;
+
+impl log::Log for DocsyLogBridge {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let level = match record.level() {
+            log::Level::Error => "error",
+            log::Level::Warn => "warn",
+            log::Level::Info => "info",
+            log::Level::Debug | log::Level::Trace => "debug",
+        };
+        let msg = format!("{}", record.args());
+        write(level, record.target(), &msg, None, None);
+    }
+
+    fn flush(&self) {}
+}
+
+static DOCSY_LOG_BRIDGE: DocsyLogBridge = DocsyLogBridge;
+
 pub fn init() {
+    let _ = log::set_logger(&DOCSY_LOG_BRIDGE);
+    log::set_max_level(log::LevelFilter::Info);
     cleanup_old_logs(14);
     info(
         "app.lifecycle",
@@ -293,6 +347,7 @@ pub fn info(target: &str, message: &str, context: Value) {
     write("info", target, message, Some(context), None);
 }
 
+#[allow(dead_code)]
 pub fn warn(target: &str, message: &str, context: Value) {
     write("warn", target, message, Some(context), None);
 }
@@ -301,6 +356,7 @@ pub fn error(target: &str, message: &str, context: Value) {
     write("error", target, message, Some(context), None);
 }
 
+#[allow(dead_code)]
 pub fn debug(target: &str, message: &str, context: Value) {
     write("debug", target, message, Some(context), None);
 }
@@ -309,10 +365,49 @@ pub fn info_with_op(target: &str, message: &str, context: Value, operation_id: &
     write("info", target, message, Some(context), Some(operation_id));
 }
 
+pub fn warn_with_op(target: &str, message: &str, context: Value, operation_id: &str) {
+    write("warn", target, message, Some(context), Some(operation_id));
+}
+
 pub fn error_with_op(target: &str, message: &str, context: Value, operation_id: &str) {
     write("error", target, message, Some(context), Some(operation_id));
 }
 
+/// Read up to `max_lines` trailing lines from the current log file while capping
+/// memory usage to the final 2 MiB of the file.
+pub fn read_recent_log_lines(max_lines: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX_TAIL_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(path) = log_file_path() else {
+        return vec![];
+    };
+    let Ok(mut file) = fs::File::open(&path) else {
+        return vec![];
+    };
+    let Ok(meta) = file.metadata() else {
+        return vec![];
+    };
+    let file_len = meta.len();
+    let skip_first_partial = if file_len > MAX_TAIL_BYTES {
+        let _ = file.seek(SeekFrom::Start(file_len - MAX_TAIL_BYTES));
+        true
+    } else {
+        false
+    };
+    let mut buf = Vec::new();
+    if file.take(MAX_TAIL_BYTES).read_to_end(&mut buf).is_err() {
+        return vec![];
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if skip_first_partial && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].iter().map(|s| (*s).to_string()).collect()
+}
+
+#[allow(dead_code)]
 pub fn list_log_files() -> Vec<PathBuf> {
     let Ok(dir) = log_dir() else {
         return vec![];
@@ -331,14 +426,26 @@ pub fn list_log_files() -> Vec<PathBuf> {
 
 fn cleanup_old_logs(retain_days: i64) {
     let cutoff = Local::now().date_naive() - chrono::Duration::days(retain_days);
-    for path in list_log_files() {
+    let Ok(dir) = log_dir() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Some(date_part) = stem.strip_prefix("docsy-") else {
-            continue;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let date_part = if ext == "log" {
+            stem.strip_prefix("docsy-")
+        } else if ext == "json" {
+            stem.strip_prefix("diagnostic-")
+        } else {
+            None
         };
-        let Some(date_token) = date_part.get(..8) else {
+        let Some(date_token) = date_part.and_then(|p| p.get(..8)) else {
             continue;
         };
         let Ok(date) = chrono::NaiveDate::parse_from_str(date_token, "%Y%m%d") else {
@@ -511,5 +618,28 @@ mod tests {
         let message = value["message"].as_str().unwrap_or_default();
         assert!(message.starts_with("处理 [文件-") && message.ends_with("].pdf 失败"));
         assert!(!message.contains("合同"));
+    }
+
+    #[test]
+    fn redacts_drive_roots_unc_paths_heic_svg_and_secret_keys() {
+        let mut redactor = LogRedactor::default();
+        let mut value = json!({
+            "password": "my-secret-password",
+            "token": "ghp_1234567890",
+            "watermarkText": "机密水印内容",
+            "message": r"failed D:\Cases\合同 01.heic and \\server\share\logo.svg"
+        });
+        redactor.redact_value(&mut value, None);
+        assert!(value["password"].as_str().unwrap_or("").starts_with("[已脱敏"));
+        assert!(value["token"].as_str().unwrap_or("").starts_with("[已脱敏"));
+        assert!(value["watermarkText"].as_str().unwrap_or("").starts_with("[已脱敏"));
+        assert!(!value["password"].as_str().unwrap_or("").contains("my-secret"));
+        assert!(!value["token"].as_str().unwrap_or("").contains("ghp_"));
+        assert!(!value["watermarkText"].as_str().unwrap_or("").contains("机密水印"));
+        let msg = value["message"].as_str().unwrap();
+        assert!(!msg.contains("Cases"), "got: {msg}");
+        assert!(!msg.contains("合同"), "got: {msg}");
+        assert!(!msg.contains("server"), "got: {msg}");
+        assert!(!msg.contains("logo"), "got: {msg}");
     }
 }

@@ -89,23 +89,64 @@ impl SubprocessRegistry {
         }
     }
 
-    /// Spawn a command, register its PID, wait for completion, unregister.
-    /// This is the primary entry point for cancellable subprocesses.
+    /// Spawn a command, register its PID, wait for completion while polling cancellation
+    /// and draining bounded stdout/stderr, then unregister.
     pub fn spawn_and_wait(
         &self,
         operation_id: &str,
         mut cmd: std::process::Command,
     ) -> std::io::Result<std::process::Output> {
-        let child = cmd
+        let mut child = cmd
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()?;
         let pid = child.id();
         let registration_id = format!("{operation_id}:{pid}");
         self.register(&registration_id, pid);
-        let result = child.wait_with_output();
+
+        let stdout_handle = child
+            .stdout
+            .take()
+            .map(crate::external::spawn_bounded_output_reader);
+        let stderr_handle = child
+            .stderr
+            .take()
+            .map(crate::external::spawn_bounded_output_reader);
+
+        let status = loop {
+            if crate::operations::check_current_cancelled().is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                self.unregister(&registration_id);
+                let _ = crate::external::finish_bounded_output_reader(stdout_handle);
+                let _ = crate::external::finish_bounded_output_reader(stderr_handle);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "操作已取消",
+                ));
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(30)),
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    self.unregister(&registration_id);
+                    let _ = crate::external::finish_bounded_output_reader(stdout_handle);
+                    let _ = crate::external::finish_bounded_output_reader(stderr_handle);
+                    return Err(err);
+                }
+            }
+        };
+
         self.unregister(&registration_id);
-        result
+        let stdout = crate::external::finish_bounded_output_reader(stdout_handle);
+        let stderr = crate::external::finish_bounded_output_reader(stderr_handle);
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
     }
 
     /// Kill all registered subprocesses (for app shutdown cleanup).
@@ -123,35 +164,49 @@ impl SubprocessRegistry {
 
 /// Kill a process by PID. SIGTERM first (graceful), SIGKILL after 2s if still alive.
 fn kill_pid(pid: u32) {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
     #[cfg(unix)]
     {
+        let pid_str = pid.to_string();
         let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
+            .args(["-TERM", &pid_str])
             .output();
 
         let start = std::time::Instant::now();
         let timeout = std::time::Duration::from_secs(2);
         while start.elapsed() < timeout {
-            if let Ok(status) = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
+            if let Ok(out) = std::process::Command::new("kill")
+                .args(["-0", &pid_str])
+                .output()
             {
-                if !status.success() {
+                if !out.status.success() {
                     return; // Process has exited
                 }
             } else {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            // Treat POSIX zombies (state 'Z') as already terminated so we don't stall for 2s.
+            if let Ok(ps_out) = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &pid_str])
+                .output()
+            {
+                let stat = String::from_utf8_lossy(&ps_out.stdout);
+                if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+                    return;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
         }
 
         let _ = std::process::Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
+            .args(["-KILL", &pid_str])
             .output();
     }
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        let _ = crate::external::hidden_command("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output();
     }
@@ -171,6 +226,7 @@ static SUBPROCESS_REGISTRY: std::sync::OnceLock<Arc<SubprocessRegistry>> =
 #[derive(Default)]
 pub struct CloseRequestState {
     allow_next_close: AtomicBool,
+    handler_ready: AtomicBool,
 }
 
 impl CloseRequestState {
@@ -180,6 +236,14 @@ impl CloseRequestState {
 
     pub fn take_allowed_close(&self) -> bool {
         self.allow_next_close.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn mark_handler_ready(&self) {
+        self.handler_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_handler_ready(&self) -> bool {
+        self.handler_ready.load(Ordering::SeqCst)
     }
 }
 
@@ -228,20 +292,24 @@ impl ConversionState {
     /// Returns true if user chose to continue, false if cancel.
     /// MDG-001: 使用 Condvar 阻塞等待，不再忙等待轮询。
     pub fn wait_for_user_response(&self, app: &tauri::AppHandle) -> bool {
+        let mut state = self.response.lock().unwrap_or_else(|e| e.into_inner());
+        *state = 0;
         self.timed_out.store(true, Ordering::SeqCst);
-        *self.response.lock().unwrap_or_else(|e| e.into_inner()) = 0;
 
-        // Emit event to frontend
+        // Emit event to frontend while holding state lock so a concurrent cancel response
+        // cannot be clobbered by `*state = 0`.
         let _ = app.emit("docsy-conversion-timeout", ());
 
-        // 此方法只从 spawn_blocking 工作线程调用；等待用户明确选择，避免
-        // 用户暂时离开时被静默当作“取消转换”。
-        let mut state = self.response.lock().unwrap_or_else(|e| e.into_inner());
         while *state == 0 {
-            state = self
+            if crate::operations::check_current_cancelled().is_err() {
+                *state = 2;
+                break;
+            }
+            let (guard, _) = self
                 .response_cvar
-                .wait(state)
+                .wait_timeout(state, std::time::Duration::from_millis(200))
                 .unwrap_or_else(|e| e.into_inner());
+            state = guard;
         }
         self.timed_out.store(false, Ordering::SeqCst);
         *state == 1 // true = continue, false = cancel
@@ -270,14 +338,15 @@ pub fn run() {
     let close_request_state = Arc::new(CloseRequestState::default());
     let operation_manager_for_setup = operation_manager.clone();
     let operation_manager_for_close = operation_manager.clone();
+    let operation_manager_for_exit = operation_manager.clone();
     let subprocess_registry_for_close = subprocess_registry.clone();
+    let subprocess_registry_for_exit = subprocess_registry.clone();
+    let conversion_state_for_exit = conversion_state.clone();
     let close_request_state_for_event = close_request_state.clone();
     let _ = SUBPROCESS_REGISTRY.set(subprocess_registry.clone());
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
         .manage(conversion_state)
         .manage(subprocess_registry)
         .manage(operation_manager)
@@ -288,9 +357,15 @@ pub fn run() {
                     return;
                 }
 
-                api.prevent_close();
                 let backend_active = !operation_manager_for_close.list_active().is_empty()
                     || subprocess_registry_for_close.has_active();
+                if !close_request_state_for_event.is_handler_ready() && !backend_active {
+                    // Frontend never finished registering its close handler and no backend task is active;
+                    // allow native close so a failed webview boot can never trap the window open.
+                    return;
+                }
+
+                api.prevent_close();
                 let _ = window.emit(
                     "docsy-close-requested",
                     serde_json::json!({ "backendActive": backend_active }),
@@ -304,19 +379,29 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(commands::build_handler())
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(move |_app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            operation_manager_for_exit.cancel_all();
+            conversion_state_for_exit.set_response(2);
+            subprocess_registry_for_exit.cancel_all();
+        }
+    });
 }
 
 fn cleanup_webkit_cache() {
-    let cache_dir = dirs::cache_dir()
+    let Some(base_cache) = dirs::cache_dir()
         .or_else(|| dirs::home_dir().map(|p| p.join("Library").join("Caches")))
-        .unwrap_or_default()
-        .join("docsy")
-        .join("WebKit")
-        .join("NetworkCache");
-    if cache_dir.exists() {
-        let _ = std::fs::remove_dir_all(&cache_dir);
+    else {
+        return;
+    };
+    for bundle in ["com.only.docsy", "com.only.docsy.diagnostic", "docsy"] {
+        let cache_dir = base_cache.join(bundle).join("WebKit").join("NetworkCache");
+        if cache_dir.exists() {
+            let _ = std::fs::remove_dir_all(&cache_dir);
+        }
     }
 }
 

@@ -46,18 +46,8 @@ fn wps_installation() -> Result<PathBuf> {
         if let Some(path) = find_wps_in_known_locations() {
             return Ok(path);
         }
-        let mut cmd = super::hidden_command("where");
-        cmd.arg("wps");
-        if let Ok(output) = super::command_output_with_timeout(&mut cmd, Duration::from_secs(2)) {
-            if output.status.success() {
-                let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if let Some(first_line) = path_str.lines().next() {
-                    let path = PathBuf::from(first_line.trim());
-                    if path.exists() {
-                        return Ok(path);
-                    }
-                }
-            }
+        if let Some(path) = super::managed::find_on_path("wps") {
+            return Ok(path);
         }
         if windows_com_registered("KWPS.Application") || windows_com_registered("kwps.Application")
         {
@@ -161,7 +151,8 @@ fn find_wps_exe_from_registry() -> Result<PathBuf> {
 #[cfg(windows)]
 fn extract_reg_path(text: &str) -> Option<PathBuf> {
     let value = registry_value(text)?;
-    let path = executable_path_from_command(&value)?;
+    let expanded = super::word::expand_windows_environment(&value);
+    let path = executable_path_from_command(&expanded)?;
     path.is_file().then_some(path)
 }
 

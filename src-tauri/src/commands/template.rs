@@ -1,7 +1,7 @@
 use super::{run_blocking, run_managed};
 use serde_json::Value;
 use std::collections::HashMap;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 
 #[tauri::command]
 pub async fn inspect_docx_template(
@@ -258,7 +258,7 @@ pub async fn validate_batch_import(
 #[allow(clippy::too_many_arguments)]
 pub async fn batch_render_from_xlsx(
     app: tauri::AppHandle,
-    manager: State<'_, crate::operations::OperationManager>,
+    manager: State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     template_path: String,
     xlsx_path: String,
     output_dir: String,
@@ -272,6 +272,7 @@ pub async fn batch_render_from_xlsx(
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| format!("batch_render_from_xlsx:{}", chrono::Utc::now().timestamp_millis()));
     let progress_app = app.clone();
+    let progress_manager = std::sync::Arc::clone(manager.inner());
     let progress_op_id = op_id.clone();
     run_managed(&manager, "batch_render_from_xlsx", Some(op_id), move |token| {
         let manifest = crate::docx_template::inspect_template_package(&template_path)?;
@@ -291,9 +292,7 @@ pub async fn batch_render_from_xlsx(
                 } else {
                     0
                 };
-                progress_app
-                    .state::<crate::operations::OperationManager>()
-                    .update(&progress_op_id, format!("批量生成文书 {done}/{total}"));
+                progress_manager.update(&progress_op_id, format!("批量生成文书 {done}/{total}"));
                 let _ = progress_app.emit(
                     "template-batch-progress",
                     serde_json::json!({

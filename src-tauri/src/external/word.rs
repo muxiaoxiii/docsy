@@ -104,24 +104,7 @@ fn find_windows_word_from_registry() -> Result<PathBuf> {
 
 #[cfg(windows)]
 fn find_windows_word_from_path() -> Result<PathBuf> {
-    let mut command = super::hidden_command("where");
-    command.arg("winword");
-    let output =
-        super::command_output_with_timeout(&mut command, std::time::Duration::from_secs(2))?;
-    if output.status.success() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        // `where` may return multiple lines; take the first valid one
-        for line in text.lines() {
-            let path_str = line.trim();
-            if !path_str.is_empty() {
-                let path = PathBuf::from(path_str);
-                if path.exists() {
-                    return Ok(path);
-                }
-            }
-        }
-    }
-    anyhow::bail!("PATH 中未找到 winword")
+    super::managed::find_on_path("winword").ok_or_else(|| anyhow::anyhow!("PATH 中未找到 winword"))
 }
 
 #[cfg(windows)]
@@ -222,13 +205,35 @@ fn registry_value_after_type<'a>(line: &'a str, value_type: &str) -> Option<&'a 
         .map(|position| &line[position + value_type.len()..])
 }
 
-#[cfg(windows)]
-fn expand_windows_environment(value: &str) -> String {
-    let mut expanded = value.to_string();
-    for (name, replacement) in std::env::vars() {
-        expanded = expanded.replace(&format!("%{name}%"), &replacement);
+#[cfg(any(windows, test))]
+pub(crate) fn expand_windows_environment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let var_name = &after_start[..end];
+            if !var_name.is_empty() {
+                if let Some((_, replacement)) = std::env::vars()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(var_name))
+                {
+                    out.push_str(&replacement);
+                    rest = &after_start[end + 1..];
+                    continue;
+                }
+            }
+            out.push('%');
+            out.push_str(var_name);
+            out.push('%');
+            rest = &after_start[end + 1..];
+        } else {
+            out.push('%');
+            rest = after_start;
+        }
     }
-    expanded
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -261,5 +266,14 @@ mod tests {
             registry_default_value(output).as_deref(),
             Some(r"%ProgramFiles%\Microsoft Office\WINWORD.EXE")
         );
+    }
+
+    #[test]
+    fn expands_windows_env_case_insensitively() {
+        let expanded = super::expand_windows_environment("%path%/bin");
+        if std::env::var_os("PATH").is_some() {
+            assert!(!expanded.starts_with("%path%"));
+        }
+        assert_eq!(super::expand_windows_environment("%NO_SUCH_DOCSY_VAR%"), "%NO_SUCH_DOCSY_VAR%");
     }
 }

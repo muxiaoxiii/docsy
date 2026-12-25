@@ -439,21 +439,24 @@ pub fn has_homebrew() -> bool {
 pub fn run_in_terminal(command: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
         let script_path = crate::util::fs::temp_named_path("docsy_run", "sh");
         let script_str = script_path.to_string_lossy().to_string();
+        // Single-quote script path to prevent $, `, or " expansion inside TMPDIR.
+        let single_quoted = format!("'{}'", script_str.replace('\'', "'\\''"));
         let script_content = format!(
-            "#!/bin/bash\nDOCSY_TEMP_SCRIPT=\"{}\"\ntrap 'rm -f \"$DOCSY_TEMP_SCRIPT\"' EXIT INT TERM\n{}\n",
-            script_str.replace('"', "\\\""),
-            command
+            "#!/bin/bash\nDOCSY_TEMP_SCRIPT={single_quoted}\ntrap 'rm -f \"$DOCSY_TEMP_SCRIPT\"' EXIT INT TERM\n{command}\n"
         );
-        std::fs::write(&script_path, script_content)?;
-
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = std::fs::metadata(&script_path) {
-            let mut perms = metadata.permissions();
-            perms.set_mode(0o700);
-            let _ = std::fs::set_permissions(&script_path, perms);
-        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&script_path)?;
+        file.write_all(script_content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
 
         let script = r#"on run argv
     set scriptPath to item 1 of argv
@@ -464,7 +467,7 @@ pub fn run_in_terminal(command: &str) -> anyhow::Result<()> {
 end run"#;
         let mut cmd = hidden_command("osascript");
         cmd.arg("-e").arg(script).arg(&script_str);
-        let output = cmd.output()?;
+        let output = command_output_with_timeout(&mut cmd, Duration::from_secs(15))?;
         if !output.status.success() {
             let _ = std::fs::remove_file(&script_path);
             anyhow::bail!(command_failure_detail(&output));
@@ -530,25 +533,29 @@ if ! command -v brew >/dev/null 2>&1 && [ ! -f "$BREW_PREFIX/bin/brew" ]; then
     if [ ! -d "$BREW_PREFIX" ] || [ ! -w "$BREW_PREFIX" ]; then
         echo "--> 1/3: 正在初始化 Homebrew 安装目录..."
         echo "⚠️  若系统提示 Password:，请直接盲敲输入电脑开机密码并按回车（输密码不显字符属于正常机制）："
-        sudo mkdir -p "$BREW_PREFIX"
-        sudo chown -R "$(whoami):admin" "$BREW_PREFIX"
+        sudo mkdir -p "$BREW_PREFIX" || { echo "❌ 创建目录 $BREW_PREFIX 失败，已安全终止"; exit 1; }
+        sudo chown -R "$(whoami):admin" "$BREW_PREFIX" || { echo "❌ 设置目录权限失败，已安全终止"; exit 1; }
     fi
 
     echo "--> 2/3: 正在通过高速 CDN 节点极速拉取部署 Homebrew 核心..."
-    cd "$BREW_PREFIX"
-    git init -q
-    git config remote.origin.url "https://mirrors.ustc.edu.cn/brew.git"
-    git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+    cd "$BREW_PREFIX" || { echo "❌ 无法进入 $BREW_PREFIX，已安全终止"; exit 1; }
+    if [ "$(pwd -P)" != "$BREW_PREFIX" ]; then
+        echo "❌ 当前工作目录与目标 $BREW_PREFIX 不一致，拒绝执行 git reset"
+        exit 1
+    fi
+    git init -q || exit 1
+    git config remote.origin.url "https://mirrors.ustc.edu.cn/brew.git" || exit 1
+    git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*" || exit 1
     git fetch --depth=1 origin main || {
         echo "中科大源受阻，自动切换为清华大学镜像重试..."
-        git config remote.origin.url "https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git"
-        git fetch --depth=1 origin main
+        git config remote.origin.url "https://mirrors.tuna.tsinghua.edu.cn/git/homebrew/brew.git" || exit 1
+        git fetch --depth=1 origin main || { echo "❌ 拉取 Homebrew 仓库失败"; exit 1; }
     }
-    git reset --hard FETCH_HEAD
+    git reset --hard FETCH_HEAD || exit 1
 
     if [ "$(uname -m)" != "arm64" ] && [ ! -f /usr/local/bin/brew ]; then
-        sudo mkdir -p /usr/local/bin
-        sudo ln -sf "$BREW_PREFIX/bin/brew" /usr/local/bin/brew
+        sudo mkdir -p /usr/local/bin || exit 1
+        sudo ln -sf "$BREW_PREFIX/bin/brew" /usr/local/bin/brew || exit 1
     fi
 
     echo "--> 3/3: 正在配置终端国内极速镜像源与环境变量..."
@@ -637,7 +644,7 @@ pub fn install_tools_via_terminal(tools: &[String]) -> anyhow::Result<()> {
     }
 
     if packages.is_empty() {
-        return Ok(());
+        anyhow::bail!("不支持通过终端安装所选组件: {}", tools.join(", "));
     }
 
     let pkgs_str = packages.join(" ");

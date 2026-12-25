@@ -32,14 +32,86 @@ mod preview_tests {
         assert_eq!(decoded.get_pixel(0, 0).0, [20, 40, 60, 80]);
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn open_path_rejects_unc_and_executable_files() {
+        assert!(super::open_path(r"\\attacker\share\doc.pdf".into()).is_err());
+        assert!(super::open_path("//attacker/share/doc.pdf".into()).is_err());
+
+        let dir = crate::util::fs::temp_named_path("docsy-open-sec", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let sh = dir.join("evil.sh");
+        std::fs::write(&sh, b"#!/bin/sh\necho hi\n").unwrap();
+        assert!(super::open_path(sh.display().to_string()).is_err());
+        let exe = dir.join("evil.EXE");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert!(super::open_path(exe.display().to_string()).is_err());
+        let app_dir = dir.join("Evil.app");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        assert!(super::open_path(app_dir.display().to_string()).is_err());
+    }
+}
+
+fn is_unc_network_path(raw: &str) -> bool {
+    raw.starts_with("\\\\") || raw.starts_with("//")
+}
+
+fn is_dangerous_executable_ext(path: &std::path::Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "msi"
+            | "msp"
+            | "ps1"
+            | "psm1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "scr"
+            | "pif"
+            | "lnk"
+            | "hta"
+            | "cpl"
+            | "reg"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "command"
+            | "app"
+            | "pkg"
+            | "dmg"
+            | "dll"
+            | "dylib"
+            | "so"
+    )
 }
 
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), DocsyError> {
+    if is_unc_network_path(&path) {
+        return Err(DocsyError::InvalidArgument {
+            message: "出于安全限制，不允许直接打开网络共享（UNC）路径".into(),
+        });
+    }
     let path = std::path::PathBuf::from(&path);
-    if !path.exists() {
-        return Err(DocsyError::FileNotFound {
-            path: path.display().to_string(),
+    let meta = std::fs::metadata(&path).map_err(|_| DocsyError::FileNotFound {
+        path: path.display().to_string(),
+    })?;
+    if (meta.is_file() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+        && is_dangerous_executable_ext(&path)
+    {
+        return Err(DocsyError::InvalidArgument {
+            message: "出于安全限制，不允许通过应用直接运行可执行程序或脚本文件".into(),
         });
     }
     open::that(&path).map_err(|e| DocsyError::Unknown {
@@ -90,13 +162,18 @@ pub fn open_document_link(url: String) -> Result<(), DocsyError> {
 
 #[tauri::command]
 pub fn write_frontend_log(level: String, target: String, message: String, context: Option<String>) {
+    const MAX_MSG_CHARS: usize = 4096;
+    const MAX_CTX_BYTES: usize = 32 * 1024;
+    let bounded_msg: String = message.chars().take(MAX_MSG_CHARS).collect();
+    let bounded_target: String = target.chars().take(128).collect();
     let ctx = context
+        .filter(|s| s.len() <= MAX_CTX_BYTES)
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(serde_json::Value::Null);
     let _ = crate::app_log::write_frontend(crate::app_log::FrontendLogEntry {
         level,
-        target,
-        message,
+        target: bounded_target,
+        message: bounded_msg,
         context: Some(ctx),
     });
 }
@@ -181,14 +258,17 @@ on run argv
     end tell
 end run
 "#;
-    let output = crate::external::hidden_command("osascript")
-        .arg("-e")
+    let mut cmd = crate::external::hidden_command("osascript");
+    cmd.arg("-e")
         .arg(script)
         .arg(recipient)
         .arg(subject)
         .arg(body)
-        .arg(log_path)
-        .output()?;
+        .arg(log_path);
+    let output = crate::external::command_output_with_timeout(
+        &mut cmd,
+        std::time::Duration::from_secs(15),
+    )?;
     if !output.status.success() {
         anyhow::bail!(crate::external::command_failure_detail(&output));
     }
@@ -202,27 +282,25 @@ fn compose_email_with_attachment(
     body: &str,
     log_path: &std::path::Path,
 ) -> anyhow::Result<()> {
-    fn ps_literal(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "''"))
-    }
-
-    let script = format!(
-        "$ErrorActionPreference='Stop'; \
+    // Pass values through environment variables to prevent PowerShell quoting/curly-quote injection.
+    let script = "$ErrorActionPreference='Stop'; \
          $outlook=New-Object -ComObject Outlook.Application; \
          $mail=$outlook.CreateItem(0); \
-         $mail.To={}; $mail.Subject={}; $mail.Body={}; \
-         [void]$mail.Attachments.Add({}); $mail.Display()",
-        ps_literal(recipient),
-        ps_literal(subject),
-        ps_literal(body),
-        ps_literal(&log_path.display().to_string()),
-    );
-    let output = crate::external::hidden_command("powershell")
-        .arg("-NoProfile")
+         $mail.To=$env:DOCSY_MAIL_TO; $mail.Subject=$env:DOCSY_MAIL_SUBJECT; $mail.Body=$env:DOCSY_MAIL_BODY; \
+         [void]$mail.Attachments.Add($env:DOCSY_MAIL_ATTACHMENT); $mail.Display()";
+    let mut cmd = crate::external::hidden_command("powershell");
+    cmd.arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
-        .arg(&script)
-        .output()?;
+        .arg(script)
+        .env("DOCSY_MAIL_TO", recipient)
+        .env("DOCSY_MAIL_SUBJECT", subject)
+        .env("DOCSY_MAIL_BODY", body)
+        .env("DOCSY_MAIL_ATTACHMENT", log_path);
+    let output = crate::external::command_output_with_timeout(
+        &mut cmd,
+        std::time::Duration::from_secs(15),
+    )?;
     if !output.status.success() {
         anyhow::bail!(crate::external::command_failure_detail(&output));
     }
@@ -328,15 +406,7 @@ fn get_diagnostic_info_internal() -> serde_json::Value {
 }
 
 fn collect_recent_logs(max_lines: usize) -> Vec<String> {
-    let Ok(path) = crate::app_log::log_file_path() else {
-        return vec![];
-    };
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return vec![];
-    };
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].iter().map(|s| s.to_string()).collect()
+    crate::app_log::read_recent_log_lines(max_lines)
 }
 
 #[tauri::command]
@@ -369,12 +439,15 @@ fn preview_image_data_url(path: &str, max_edge: Option<u32>, rotation_degrees: u
         .unwrap_or("")
         .to_ascii_lowercase();
     // 扩展名白名单（大小写不敏感）：允许全部受支持的图片格式（含 SVG / GIF / HEIC / HEIF）
-    if !crate::util::images::is_supported_image_ext(&ext) && ext != "ico" {
+    if !crate::util::images::is_supported_image_ext(&ext) {
         anyhow::bail!("不支持的图片格式");
     }
-    let file_size = std::fs::metadata(&path)
-        .map_err(|error| anyhow::anyhow!("无法读取图片文件: {error}"))?
-        .len();
+    let meta = std::fs::metadata(&path)
+        .map_err(|error| anyhow::anyhow!("无法读取图片文件: {error}"))?;
+    if !meta.is_file() {
+        anyhow::bail!("目标路径不是有效的图片文件");
+    }
+    let file_size = meta.len();
     if file_size > MAX_SOURCE_BYTES {
         anyhow::bail!("图片文件过大（超过 50MB），无法生成预览");
     }
@@ -465,6 +538,15 @@ pub struct LocalFileStat {
 /// and conflict checks on user-dragged files in any directory).
 #[tauri::command]
 pub async fn stat_local_file(path: String) -> Result<LocalFileStat, DocsyError> {
+    if is_unc_network_path(&path) {
+        return Ok(LocalFileStat {
+            exists: false,
+            is_file: false,
+            size: 0,
+            mtime_ms: None,
+            birthtime_ms: None,
+        });
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let p = std::path::Path::new(&path);
         match std::fs::metadata(p) {
@@ -516,13 +598,15 @@ pub async fn cancel_operation(
     Ok(token_cancelled || proc_cancelled)
 }
 
-/// 统一取消所有活跃操作（同时取消 OperationManager 异步任务与 SubprocessRegistry 外部子进程）
+/// 统一取消所有活跃操作（同时取消 OperationManager 异步任务、转换超时等待与 SubprocessRegistry 外部子进程）
 #[tauri::command]
 pub async fn cancel_all_operations(
     manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     registry: tauri::State<'_, std::sync::Arc<crate::SubprocessRegistry>>,
+    conversion_state: tauri::State<'_, std::sync::Arc<crate::ConversionState>>,
 ) -> Result<(), DocsyError> {
     manager.cancel_all();
+    conversion_state.set_response(2);
     let registry = std::sync::Arc::clone(registry.inner());
     tauri::async_runtime::spawn_blocking(move || registry.cancel_all())
         .await
@@ -530,6 +614,13 @@ pub async fn cancel_all_operations(
             message: format!("终止子进程失败：{err}"),
         })?;
     Ok(())
+}
+
+#[tauri::command]
+pub fn register_close_handler(
+    close_state: tauri::State<'_, std::sync::Arc<crate::CloseRequestState>>,
+) {
+    close_state.mark_handler_ready();
 }
 
 /// List all currently active operations with metadata (for debugging and UI).
@@ -628,6 +719,9 @@ pub async fn check_app_update() -> Result<crate::updater::AppUpdateStatus, Docsy
 #[tauri::command]
 pub async fn install_app_update(
     app: tauri::AppHandle,
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    registry: tauri::State<'_, std::sync::Arc<crate::SubprocessRegistry>>,
+    conversion_state: tauri::State<'_, std::sync::Arc<crate::ConversionState>>,
     auto_relaunch: Option<bool>,
 ) -> Result<crate::updater::AppUpdateInstallResult, DocsyError> {
     use tauri::Emitter;
@@ -673,8 +767,14 @@ pub async fn install_app_update(
             },
         );
         let app_exit = app.clone();
+        let manager_exit = std::sync::Arc::clone(manager.inner());
+        let registry_exit = std::sync::Arc::clone(registry.inner());
+        let conversion_exit = std::sync::Arc::clone(conversion_state.inner());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(450));
+            manager_exit.cancel_all();
+            conversion_exit.set_response(2);
+            registry_exit.cancel_all();
             crate::updater::spawn_detached_relaunch(&mode, &target_path);
             std::thread::sleep(std::time::Duration::from_millis(200));
             app_exit.exit(0);

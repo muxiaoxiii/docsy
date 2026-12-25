@@ -67,13 +67,16 @@ where
 }
 
 fn uuid_v4_lite() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+    static OP_SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let pid = std::process::id();
-    format!("{pid:x}-{nanos:x}")
+    let seq = OP_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{pid:x}-{nanos:x}-{seq:x}")
 }
 
 pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
@@ -167,6 +170,7 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         system::cancel_operation,
         system::cancel_all_operations,
         system::list_active_operations,
+        system::register_close_handler,
         system::confirm_app_close,
         system::get_update_config,
         system::save_update_config,

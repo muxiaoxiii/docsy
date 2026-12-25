@@ -224,15 +224,24 @@ pub(crate) fn build_extension_download_urls(
     urls
 }
 
+fn is_valid_extension_version(ver: &str) -> bool {
+    !ver.is_empty()
+        && ver.len() <= 64
+        && !ver.contains("..")
+        && ver
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+}
+
 fn discover_version_from_mirror(mirror_base: &str) -> Option<String> {
     let manifest_url = format!("{}/latest.json", mirror_base.trim_end_matches('/'));
     let bytes = download_package(&manifest_url, 512 * 1024).ok()?;
     let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    let ver = val.get("version").and_then(|s| s.as_str())?.trim();
-    if ver.is_empty() {
-        None
+    let ver = val.get("version").and_then(|s| s.as_str())?.trim().trim_start_matches('v');
+    if is_valid_extension_version(ver) {
+        Some(ver.to_string())
     } else {
-        Some(ver.trim_start_matches('v').to_string())
+        None
     }
 }
 
@@ -292,6 +301,14 @@ pub fn install_extension(id: &str, preferred_source: Option<&str>) -> Result<Ext
     let asset_name = extension_asset_name(id, &version)?;
     let urls = build_extension_download_urls(&asset_name, &version, mirror_base.as_deref(), source);
     let expected_sha = fetch_extension_sha256(&asset_name, &version, mirror_base.as_deref(), source);
+    let sha = expected_sha
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "无法从官方源获取 {asset_name} 的 SHA-256 校验摘要，已中止自动安装（请稍后重试或改用本地导入）"
+            )
+        })?;
 
     let mut last_err = None;
     let mut downloaded = None;
@@ -317,11 +334,6 @@ pub fn install_extension(id: &str, preferred_source: Option<&str>) -> Result<Ext
         last_err.unwrap_or_else(|| anyhow::anyhow!("无法下载扩展包 {asset_name}，请检查网络或改用本地导入"))
     })?;
 
-    let sha = expected_sha.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| {
-        anyhow::anyhow!(
-            "无法从官方源获取 {asset_name} 的 SHA-256 校验摘要，已中止自动安装（请稍后重试或改用本地导入）"
-        )
-    })?;
     verify_sha256_file_required(archive.path(), sha)?;
 
     let resolved_source = if used_url.contains("github.com") {
@@ -407,6 +419,8 @@ pub(crate) fn install_extension_archive_into(
         fs::remove_dir_all(&extract_stage).ok();
     }
     fs::create_dir_all(&extract_stage).context("创建扩展解压暂存目录失败")?;
+    let _extract_guard = crate::util::fs::TempDirGuard::new(extract_stage.clone())
+        .context("初始化扩展暂存目录守卫失败")?;
 
     let install_result = (|| -> Result<PathBuf> {
         extract_archive(archive_path, &extract_stage, MAX_EXTENSION_EXTRACT_BYTES)?;
