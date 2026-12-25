@@ -24,16 +24,35 @@ function summarizeFileNames(paths, limit = 3) {
   return names.length > limit ? `${head} 等 ${names.length} 个文件` : head
 }
 
-async function waitForMacFfmpegInstall({ callQuiet, message, maxChecks = 90, intervalMs = 2000 }) {
+function abortableDelay(ms, signal) {
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
+      resolve(true)
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true })
+  })
+}
+
+async function waitForMacFfmpegInstall({ callQuiet, message, signal, maxChecks = 90, intervalMs = 2000 }) {
   for (let i = 0; i < maxChecks; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+    const waited = await abortableDelay(intervalMs, signal)
+    if (!waited || signal?.aborted) return false
     const check = await callQuiet('check_ffmpeg')
+    if (signal?.aborted) return false
     if (check?.ok && check.data?.available) {
       message?.success?.('已检测到 FFmpeg 安装完成，继续导入 HEIC / HEIF 图片')
       return true
     }
   }
-  message?.warning?.('等待 FFmpeg 安装超时，请待终端安装完成后重新导入 HEIC / HEIF 图片')
+  if (!signal?.aborted) {
+    message?.warning?.('等待 FFmpeg 安装超时，请待终端安装完成后重新导入 HEIC / HEIF 图片')
+  }
   return false
 }
 
@@ -68,9 +87,12 @@ export async function ensureImageImportReady(paths, deps = {}) {
   const messageBox = deps.ElMessageBox || safeExportValue(elementPlus, 'ElMessageBox')
   const macPlatform = typeof deps.isMac === 'boolean' ? deps.isMac : isMac
   const installViaTerminal = deps.installToolViaTerminal || installToolViaTerminal
+  const signal = deps.signal || null
 
+  if (signal?.aborted) return false
   if (!callQuiet) return true
   const res = await callQuiet('inspect_image_import_requirements', { paths: candidates })
+  if (signal?.aborted) return false
   if (!res?.ok || !res.data) {
     return true
   }
@@ -94,6 +116,7 @@ export async function ensureImageImportReady(paths, deps = {}) {
     } catch {
       return false
     }
+    if (signal?.aborted) return false
   }
 
   if (heicFiles.length > 0 && !ffmpegAvailable && typeof messageBox?.confirm === 'function') {
@@ -110,26 +133,30 @@ export async function ensureImageImportReady(paths, deps = {}) {
     } catch {
       return false
     }
+    if (signal?.aborted) return false
 
     if (macPlatform) {
       const started = await installViaTerminal('ffmpeg', 'FFmpeg')
-      if (!started) return false
+      if (!started || signal?.aborted) return false
       message?.info?.('已在终端启动 FFmpeg 安装，完成后将自动继续导入…')
       return waitForMacFfmpegInstall({
         callQuiet,
         message,
+        signal,
         maxChecks: deps.macMaxChecks ?? 90,
         intervalMs: deps.macIntervalMs ?? 2000,
       })
     }
 
     const installRes = callSafe ? await callSafe('install_external_tool', { toolName: 'ffmpeg' }) : null
+    if (signal?.aborted) return false
     if (!installRes?.ok) {
       message?.error?.(formatError(installRes?.error, 'FFmpeg 下载安装失败，请稍后重试或在设置中手动安装'))
       return false
     }
     const verify = await callQuiet('check_ffmpeg')
-    if (verify?.ok && verify.data?.available === false) {
+    if (signal?.aborted) return false
+    if (!verify?.ok || !verify.data?.available) {
       message?.error?.('FFmpeg 安装完成后仍未检测到可执行文件，请在设置页检查外部工具状态')
       return false
     }

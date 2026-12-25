@@ -268,7 +268,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import { Delete, Rank, RefreshLeft, RefreshRight, ZoomIn } from '@element-plus/icons-vue'
 import { tauriCallQuiet } from '../../core/tauriBridge.js'
 import { fileName } from '../../core/filePath.js'
@@ -434,7 +434,21 @@ watch(
   },
   { flush: 'post' },
 )
-onBeforeUnmount(() => viewportObserver?.disconnect())
+let disposed = false
+let visibleLoadGeneration = 0
+onBeforeUnmount(() => {
+  disposed = true
+  visibleLoadGeneration += 1
+  viewportObserver?.disconnect()
+  reorder.reset()
+  stopPan()
+  for (const k of Object.keys(largeSources)) delete largeSources[k]
+})
+onDeactivated(() => {
+  reorder.reset()
+  stopPan()
+  for (const k of Object.keys(largeSources)) delete largeSources[k]
+})
 const editTitle = ref('')
 const editDescription = ref('')
 
@@ -463,6 +477,7 @@ const filteredItems = computed(() => {
 
 const reorder = usePointerReorder({
   itemCount: () => props.items.length,
+  axis: 'horizontal',
   onReorder: (payload) => {
     if (!props.disabled) emit('reorder', payload)
   },
@@ -562,13 +577,14 @@ function itemRotation(item) {
   return Number(props.rotationResolver?.(itemPath(item)) || 0)
 }
 function imageKey(item) {
-  return JSON.stringify([itemPath(item), itemRotation(item)])
+  return JSON.stringify([itemPath(item), itemRotation(item), item?.file_size ?? ''])
 }
 function rotateItem(item) {
   if (!props.disabled && item) emit('rotate', { item, path: itemPath(item) })
 }
 
 async function preloadVisibleImages() {
+  const gen = ++visibleLoadGeneration
   const keep = new Set(pagedItems.value.map(imageKey))
   for (const key of Object.keys(sources)) if (!keep.has(key)) delete sources[key]
   const queue = pagedItems.value
@@ -577,12 +593,14 @@ async function preloadVisibleImages() {
   await Promise.all(
     Array.from({ length: Math.min(3, queue.length) }, async () => {
       while (queue.length) {
+        if (disposed || gen !== visibleLoadGeneration) return
         const { key, path, rotation } = queue.shift()
+        if (!pagedItems.value.some((item) => imageKey(item) === key)) continue
         loadingPaths.add(key)
         delete previewErrors[key]
         const result = await tauriCallQuiet('read_image_data_url', { path, maxEdge: 640, rotationDegrees: rotation })
         loadingPaths.delete(key)
-        if (!pagedItems.value.some((item) => imageKey(item) === key)) continue
+        if (disposed || gen !== visibleLoadGeneration || !pagedItems.value.some((item) => imageKey(item) === key)) continue
         if (result.ok) sources[key] = result.data
         else previewErrors[key] = true
       }
@@ -607,12 +625,16 @@ async function loadLargePreview(key) {
   previewSrc.value = largeSources[key] || ''
   previewNatural.width = 0
   previewNatural.height = 0
-  if (!key || previewSrc.value || loadingLargePaths.has(key)) return
+  if (!key) {
+    for (const cachedKey of Object.keys(largeSources)) delete largeSources[cachedKey]
+    return
+  }
+  if (disposed || previewSrc.value || loadingLargePaths.has(key)) return
   loadingLargePaths.add(key)
   const [path, rotation] = JSON.parse(key)
   const result = await tauriCallQuiet('read_image_data_url', { path, maxEdge: 4096, rotationDegrees: rotation })
   loadingLargePaths.delete(key)
-  if (!previewVisible.value || !previewItem.value || imageKey(previewItem.value) !== key) return
+  if (disposed || !previewVisible.value || !previewItem.value || imageKey(previewItem.value) !== key) return
   if (!result.ok) {
     previewLoadError.value = true
     return

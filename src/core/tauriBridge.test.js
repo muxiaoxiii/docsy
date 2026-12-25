@@ -80,4 +80,10 @@ describe('Tauri Bridge', () => {
     expect(message).toHaveLength(48)
     expect(message.endsWith('…（详情见日志）')).toBe(true)
   })
+
+  it('formats structured cancelled and fileNotFound errors cleanly without raw JSON', async () => {
+    vi.mocked(invoke).mockRejectedValueOnce('{"kind":"cancelled"}')
+    expect(await tauriCallSafe('run_image_paddler')).toMatchObject({ ok: false, error: '操作已取消' })
+    expect(userFacingError('{"kind":"fileNotFound","path":"/tmp/missing.png"}')).toBe('找不到文件：/tmp/missing.png')
+  })
 })

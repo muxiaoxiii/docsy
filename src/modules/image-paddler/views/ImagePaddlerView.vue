@@ -6,19 +6,28 @@
     <ToolWorkspaceShell title="图片排版" description="将图片批量排版为 A4 文档">
       <div ref="layoutRef" class="paddler-layout">
         <div class="settings-panel" :style="settingsPanelStyle">
-          <el-form class="compact-options" label-width="90px" size="small" :disabled="generating || analyzing">
+          <el-form
+            class="compact-options"
+            label-width="90px"
+            size="small"
+            :disabled="generating || analyzing || importing"
+          >
             <div class="settings-group-title">页面</div>
 
             <el-form-item :label="isFrameSequence ? '来源' : '素材'">
               <div class="source-actions">
-                <el-button size="small" :disabled="generating || analyzing" @click="addFolders">文件夹</el-button>
-                <el-button size="small" :disabled="generating || analyzing" @click="addImages">图片</el-button>
+                <el-button size="small" :disabled="generating || analyzing || importing" @click="addFolders"
+                  >文件夹</el-button
+                >
+                <el-button size="small" :disabled="generating || analyzing || importing" @click="addImages"
+                  >图片</el-button
+                >
                 <ClearFileListButton
                   v-if="folders.length"
                   :link="false"
                   plain
                   size="small"
-                  :disabled="generating || analyzing"
+                  :disabled="generating || analyzing || importing"
                   @clear="clearAllSources"
                 />
               </div>
@@ -102,6 +111,7 @@
                 :min="0"
                 :max="30"
                 :step="1"
+                :value-on-clear="12"
                 controls-position="right"
               />
               <span class="unit-label">mm</span>
@@ -128,7 +138,7 @@
             <el-form-item label="网格">
               <div class="arrange-row">
                 <el-select
-                  :model-value="settings.arrange_mode"
+                  :model-value="effectiveArrangeMode"
                   size="small"
                   :disabled="isFlowLayout"
                   @update:model-value="setArrangeMode"
@@ -162,10 +172,11 @@
                   size="small"
                   :min="1"
                   :max="8"
+                  :value-on-clear="2"
                   controls-position="right"
                   @update:model-value="
                     (v) => {
-                      settings.custom_rows = v
+                      settings.custom_rows = v ?? 2
                     }
                   "
                 />
@@ -175,10 +186,11 @@
                   size="small"
                   :min="1"
                   :max="8"
+                  :value-on-clear="2"
                   controls-position="right"
                   @update:model-value="
                     (v) => {
-                      settings.custom_cols = v
+                      settings.custom_cols = v ?? 2
                     }
                   "
                 />
@@ -188,8 +200,8 @@
             <el-form-item label="顺序">
               <el-select v-model="settings.order_mode" size="small" :disabled="isFlowLayout || perPage <= 1">
                 <el-option label="Z 字" value="z" />
-                <el-option v-if="!isFlowLayout" label="N 字" value="n" />
-                <el-option v-if="!isFlowLayout" label="倒 N" value="reverse_n" />
+                <el-option label="N 字" value="n" :disabled="isFlowLayout" />
+                <el-option label="倒 N" value="reverse_n" :disabled="isFlowLayout" />
                 <el-option label="自定义" value="custom" />
               </el-select>
             </el-form-item>
@@ -209,7 +221,7 @@
               </el-select>
             </el-form-item>
 
-            <el-form-item v-if="!isFrameSequence && folders.length > 1" label="多文件夹">
+            <el-form-item v-if="hasMultipleFolders" label="多文件夹">
               <el-select v-model="settings.output_mode" size="small">
                 <el-option label="合并" value="merged" />
                 <el-option label="分文件夹" value="per_folder" />
@@ -233,7 +245,7 @@
                 <el-slider
                   v-model="settings.fixed_width_mm"
                   :min="0.1"
-                  :max="Math.max(safeColumnWidthValue, 300)"
+                  :max="500"
                   :step="0.1"
                   class="width-slider"
                   @input="markManualWidth"
@@ -246,6 +258,7 @@
                     :max="500"
                     :step="0.1"
                     :precision="1"
+                    :value-on-clear="160"
                     controls-position="right"
                     class="width-num"
                     @change="markManualWidth"
@@ -323,6 +336,7 @@
                     :max="20"
                     :step="0.5"
                     :precision="1"
+                    :value-on-clear="2"
                     controls-position="right"
                     class="gap-num"
                     :disabled="!captionControlsEnabled"
@@ -347,6 +361,7 @@
                     :min="6"
                     :max="24"
                     :step="1"
+                    :value-on-clear="8"
                     controls-position="right"
                     :disabled="!settings.show_filename"
                     class="font-size"
@@ -366,7 +381,7 @@
                 </div>
                 <div class="filename-panel-row">
                   <el-switch v-model="settings.reserve_note_placeholder" size="small" active-text="说明栏" />
-                  <template v-if="settings.reserve_note_placeholder">
+                  <template v-if="settings.reserve_note_placeholder || hasCustomNotes">
                     <el-select v-model="settings.note_font_family" size="small" class="font-select">
                       <el-option label="楷体" value="kaiti" />
                       <el-option label="仿宋" value="fangsong" />
@@ -378,6 +393,7 @@
                       size="small"
                       :min="6"
                       :max="18"
+                      :value-on-clear="8"
                       controls-position="right"
                       class="font-size"
                     />
@@ -686,10 +702,12 @@
                           data-paddler="image-area"
                         >
                           <img
+                            v-if="imageSrc(img.path)"
                             :src="imageSrc(img.path)"
                             :alt="fileName(img.path)"
                             :style="previewImageStyle(img, idx)"
                           />
+                          <span v-else class="preview-image-placeholder">预览中</span>
                         </div>
                         <div
                           v-if="settings.caption_position !== 'above' && hasCellCaption(img)"
@@ -809,12 +827,16 @@ const layoutRef = ref(null)
 const {
   isFlowLayout,
   arrangeOptions,
+  effectiveArrangeMode,
+  hasMultipleFolders,
+  hasCustomNotes,
   PER_PAGE_CHOICES,
   safeColumnWidthValue,
   actualImageWidth,
   widthIsLimited,
   folders,
   analyzing,
+  importing,
   generating,
   dragging,
   analysis,

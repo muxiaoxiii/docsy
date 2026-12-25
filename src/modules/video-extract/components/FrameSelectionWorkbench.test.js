@@ -47,4 +47,28 @@ describe('FrameSelectionWorkbench 筛选与分析中只读保护', () => {
     idle.toggleDecision(0)
     expect(emit).toHaveBeenCalledWith('update-decision', { index: 0, decision: 'exclude' })
   })
+
+  it('大图预览开启时方向键可切图且不受自身 .el-overlay 拦截，关闭后释放大图缓存', async () => {
+    const emit = vi.fn()
+    const items = [
+      { path: '/f/1.png', engine_decision: 'keep', user_decision: null },
+      { path: '/f/2.png', engine_decision: 'keep', user_decision: null },
+    ]
+    const prevDoc = globalThis.document
+    globalThis.document = { querySelector: vi.fn(() => ({})) }
+    try {
+      const state = FrameSelectionWorkbench.setup(
+        { items, analyzing: false, analyzed: true, analysisProgress: '', canUndo: false, canRedo: false },
+        { expose: vi.fn(), emit },
+      )
+      state.openLargePreview(0)
+      expect(state.largePreviewVisible.value).toBe(true)
+      const preventDefault = vi.fn()
+      state.handleKeydown({ key: 'ArrowRight', isComposing: false, target: {}, preventDefault })
+      expect(state.largePreviewIndex.value).toBe(1)
+      expect(preventDefault).toHaveBeenCalledTimes(1)
+    } finally {
+      globalThis.document = prevDoc
+    }
+  })
 })

@@ -111,6 +111,7 @@ export function useImagePaddlerState(options = {}) {
   const folder = ref('')
   const folders = ref([])
   const analyzing = ref(false)
+  const importing = ref(false)
   const generating = ref(false)
   const dragging = ref(false)
   const analysis = ref(null)
@@ -118,7 +119,12 @@ export function useImagePaddlerState(options = {}) {
   const previewSources = reactive({})
   const MAX_PREVIEW_CACHE_ENTRIES = 48
   const previewCacheOrder = []
+  const inFlightPreviews = new Map()
+  let previewGeneration = 0
   let incomingPromptInFlight = false
+  let isDisposed = false
+  let isActive = true
+  let importAbortController = null
   const pageZoom = ref(100)
   const previewPageFraction = ref(0.25)
   const explicitPaths = ref([])
@@ -199,11 +205,29 @@ export function useImagePaddlerState(options = {}) {
 
   const isFlowLayout = computed(() => isFlowLayoutMode(settings.output_format, settings.use_table))
   const arrangeOptions = computed(() => arrangeOptionsFor(settings.images_per_page, isFlowLayout.value))
+  const effectiveArrangeMode = computed(() => {
+    if (isFlowLayout.value) return 'stack'
+    const opts = arrangeOptions.value
+    return opts.some((option) => option.value === settings.arrange_mode)
+      ? settings.arrange_mode
+      : opts[0]?.value || 'stack'
+  })
   const layoutGrid = computed(() => {
     const grid = parseLayoutString(settings.layout, settings.custom_rows, settings.custom_cols)
     return isFlowLayout.value ? { rows: grid.rows * grid.cols, cols: 1 } : grid
   })
   const isFrameSequence = computed(() => inputContext.value.sourceKind === 'video-frames')
+  const distinctFolderCount = computed(() => {
+    const imgs = analysis.value?.images || []
+    if (imgs.length) {
+      return new Set(imgs.map((img) => parentDir(img.path)).filter(Boolean)).size
+    }
+    return new Set(
+      folders.value.map((entry) => (isExplicitImagePath(entry) ? parentDir(entry) : entry)).filter(Boolean),
+    ).size
+  })
+  const hasMultipleFolders = computed(() => !isFrameSequence.value && distinctFolderCount.value > 1)
+  const effectiveOutputMode = computed(() => (hasMultipleFolders.value ? settings.output_mode : 'merged'))
   const resolvedOrientation = computed(() => {
     if (settings.orientation !== 'auto') return settings.orientation
     return analysis.value?.recommended?.orientation || 'portrait'
@@ -222,7 +246,7 @@ export function useImagePaddlerState(options = {}) {
     }),
   )
   function orderForLayout(images) {
-    if (settings.output_mode === 'per_folder') {
+    if (effectiveOutputMode.value === 'per_folder') {
       return buildOutputPlan(images, Math.max(1, images.length), 'per_folder').flatMap((file) =>
         reorderImages(file.pages[0].images, layoutGrid.value, settings.order_mode),
       )
@@ -236,6 +260,10 @@ export function useImagePaddlerState(options = {}) {
   const excludedCount = computed(() => orderedImages.value.length - includedImages.value.length)
   const perPage = computed(() => Math.max(1, layoutGrid.value.rows * layoutGrid.value.cols))
   const isPairLayout = computed(() => perPage.value === 2 && !isFlowLayout.value)
+  const effectivePairMode = computed(() => (isPairLayout.value ? settings.pair_mode : 'cell-center'))
+  const hasCustomNotes = computed(() =>
+    imagesWithRotation.value.some((image) => Boolean(imageAnnotations.value[image.path]?.description?.trim())),
+  )
   const captionControlsEnabled = computed(
     () =>
       settings.show_filename ||
@@ -284,9 +312,15 @@ export function useImagePaddlerState(options = {}) {
 
   function syncLayoutFromControls() {
     const flow = isFlowLayout.value
+    if (!flow && settings.images_per_page !== 'custom') {
+      const valid = arrangeOptionsFor(settings.images_per_page, false)
+      if (!valid.some((option) => option.value === settings.arrange_mode)) {
+        settings.arrange_mode = valid[0]?.value || 'stack'
+      }
+    }
     const next = layoutFromControls({
       imagesPerPage: settings.images_per_page,
-      arrangeMode: settings.arrange_mode,
+      arrangeMode: flow ? 'stack' : settings.arrange_mode,
       customRows: settings.custom_rows,
       customCols: settings.custom_cols,
       flow,
@@ -294,7 +328,6 @@ export function useImagePaddlerState(options = {}) {
     settings.layout = next.layout
     if (next.customRows != null) settings.custom_rows = next.customRows
     if (next.customCols != null) settings.custom_cols = next.customCols
-    if (flow && settings.arrange_mode !== 'stack') settings.arrange_mode = 'stack'
   }
 
   function setImagesPerPage(value) {
@@ -384,7 +417,7 @@ export function useImagePaddlerState(options = {}) {
     () => syncLayoutFromControls(),
   )
 
-  const outputPlan = computed(() => buildOutputPlan(includedImages.value, perPage.value, settings.output_mode))
+  const outputPlan = computed(() => buildOutputPlan(includedImages.value, perPage.value, effectiveOutputMode.value))
   const outputPages = computed(() => outputPlan.value.flatMap((file) => file.pages))
   const totalPages = computed(() => Math.max(1, outputPages.value.length))
   const outputPlanKey = computed(() =>
@@ -675,13 +708,17 @@ export function useImagePaddlerState(options = {}) {
   function commitActivePageScaleToState() {
     const percent = Math.round(Number(activePageScale.value) || 100)
     const globalPercent = Math.round(Number(globalScalePercent.value) || 100)
-    const next = { ...pageScales.value }
+    const existing = pageScales.value[currentPageIndex.value]
     if (percent === globalPercent) {
+      if (existing === undefined) return
+      const next = { ...pageScales.value }
       delete next[currentPageIndex.value]
+      pageScales.value = next
     } else {
-      next[currentPageIndex.value] = percent / 100
+      const target = percent / 100
+      if (existing === target) return
+      pageScales.value = { ...pageScales.value, [currentPageIndex.value]: target }
     }
-    pageScales.value = next
   }
 
   watch(
@@ -751,7 +788,7 @@ export function useImagePaddlerState(options = {}) {
       captionGapMm: captionGapMm.value,
       fontSizePt: clampNumber(settings.filename_font_size_pt, 6, 24, 8),
       noteFontSizePt: clampNumber(settings.note_font_size_pt, 6, 24, 8),
-      pairMode: settings.pair_mode,
+      pairMode: effectivePairMode.value,
     })
   }
 
@@ -781,8 +818,8 @@ export function useImagePaddlerState(options = {}) {
   }
 
   function autoFitAllPagesScale() {
-    // 与「当前布局智能推荐」同一套几何：优先修正统一宽度
-    if (settings.size_mode === 'smart' || settings.scale_mode === 'fixed_width') {
+    // 仅在智能尺寸模式下重算统一宽度，手动宽度模式下不篡改用户的固定宽度
+    if (settings.size_mode === 'smart') {
       applyLayoutAwareSize({ silent: true })
     }
     const total = totalPages.value
@@ -853,17 +890,27 @@ export function useImagePaddlerState(options = {}) {
     await addFolders()
   }
 
+  function createImportSignal() {
+    importAbortController?.abort()
+    importAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null
+    return importAbortController?.signal || null
+  }
+
   async function addFolders() {
-    if (generating.value || analyzing.value) return
+    if (generating.value || analyzing.value || importing.value) return
+    importing.value = true
+    const signal = createImportSignal()
     try {
       const selected = await open({
         title: '选择包含图片的文件夹（仅选择文件夹）',
         directory: true,
         multiple: true,
       })
+      if (isDisposed || signal?.aborted || generating.value) return
       if (selected) {
         const newFolders = Array.isArray(selected) ? selected : [selected]
-        if (!(await ensureImageImportReady(newFolders))) return
+        if (!(await ensureImageImportReady(newFolders, { signal }))) return
+        if (isDisposed || signal?.aborted || generating.value) return
         folders.value = [...new Set([...folders.value, ...newFolders])]
         explicitPaths.value = []
         sourceDecisions.value = {}
@@ -872,21 +919,27 @@ export function useImagePaddlerState(options = {}) {
         scheduleAnalyze()
       }
     } catch (error) {
-      ElMessage.error(userFacingError(error, '无法打开图片文件夹选择器'))
+      if (!isDisposed) ElMessage.error(userFacingError(error, '无法打开图片文件夹选择器'))
+    } finally {
+      importing.value = false
     }
   }
 
   async function addImages() {
-    if (generating.value || analyzing.value) return
+    if (generating.value || analyzing.value || importing.value) return
+    importing.value = true
+    const signal = createImportSignal()
     try {
       const selected = await open({
         title: '选择图片文件',
         multiple: true,
         filters: [{ name: '图片文件', extensions: SUPPORTED_IMAGE_EXTENSIONS }],
       })
+      if (isDisposed || signal?.aborted || generating.value) return
       if (selected) {
         const newPaths = Array.isArray(selected) ? selected : [selected]
-        if (!(await ensureImageImportReady(newPaths))) return
+        if (!(await ensureImageImportReady(newPaths, { signal }))) return
+        if (isDisposed || signal?.aborted || generating.value) return
         explicitPaths.value = []
         sourceDecisions.value = {}
         folders.value = [...new Set([...folders.value, ...newPaths])]
@@ -895,7 +948,9 @@ export function useImagePaddlerState(options = {}) {
         scheduleAnalyze()
       }
     } catch (error) {
-      ElMessage.error(userFacingError(error, '无法打开图片文件选择器'))
+      if (!isDisposed) ElMessage.error(userFacingError(error, '无法打开图片文件选择器'))
+    } finally {
+      importing.value = false
     }
   }
 
@@ -932,6 +987,11 @@ export function useImagePaddlerState(options = {}) {
   function loadImagePaths(paths, context = {}) {
     const normalized = [...new Set((paths || []).filter((path) => isExplicitImagePath(path)))]
     if (!normalized.length) return false
+    exclusionByPath.value = {}
+    imageAnnotations.value = {}
+    pageScales.value = {}
+    pageScalePlanKey.value = ''
+    clearPreviewSources()
     explicitPaths.value = normalized
     const sourceKind = context.sourceKind || (normalized.every(isVideoFramePath) ? 'video-frames' : 'images')
     inputContext.value = {
@@ -965,9 +1025,10 @@ export function useImagePaddlerState(options = {}) {
         folders: folders.value,
         imagePaths: explicitPaths.value.length ? explicitPaths.value : undefined,
       })
-      if (requestId !== analysisRequestId) return
+      if (isDisposed || requestId !== analysisRequestId) return
       if (result.ok) {
-        const activePaths = new Set((result.data?.images || []).map((img) => img.path))
+        const imgs = Array.isArray(result.data?.images) ? result.data.images : []
+        const activePaths = new Set(imgs.map((img) => img.path))
         exclusionByPath.value = Object.fromEntries(
           Object.entries(exclusionByPath.value).filter(([p]) => activePaths.has(p)),
         )
@@ -978,12 +1039,15 @@ export function useImagePaddlerState(options = {}) {
           }),
         )
         analysis.value = result.data
+        if (!imgs.length) {
+          ElMessage.warning('所选目录或文件中未找到可排版的图片')
+        }
         await preloadVisibleImages()
       } else {
         ElMessage.error(userFacingError(result.error, '图片文件夹分析失败，请确认文件夹路径正确'))
       }
     } catch (error) {
-      if (requestId === analysisRequestId) {
+      if (!isDisposed && requestId === analysisRequestId) {
         ElMessage.error(userFacingError(error, '图片分析失败，请重试或检查文件是否可读'))
       }
     } finally {
@@ -992,7 +1056,7 @@ export function useImagePaddlerState(options = {}) {
   }
 
   async function run() {
-    if (!folders.value.length || analyzing.value || generating.value) return
+    if (!folders.value.length || analyzing.value || generating.value || importing.value) return
     if (!includedImages.value.length) {
       ElMessage.warning('当前没有参与排版的图片，请先恢复至少一张图片')
       return
@@ -1002,44 +1066,60 @@ export function useImagePaddlerState(options = {}) {
     const totalP = totalPages.value
     // 预览/冲突/导出共用 effectiveScaleForPage：当前页未点保存的调整也会进入导出
     const pageScalesArray = Array.from({ length: totalP }, (_, i) => effectiveScaleForPage(i))
-    const result = await tauriCallSafe('run_image_paddler', {
-      args: {
-        folder: folder.value,
-        folders: folders.value,
-        image_paths: outputPages.value.flatMap((page) => page.images.map((image) => image.path)),
-        output_stem: inputContext.value.sourceStem || undefined,
-        ...settings,
-        // 路径已按前端 order_mode 预排，后端保持 custom 避免二次重排
-        order_mode: 'custom',
-        border_enabled: settings.border_enabled && !isFlowLayout.value,
-        fixed_width_mm: actualImageWidth.value,
-        orientation: resolvedOrientation.value,
-        page_scales: pageScalesArray,
-        pair_mode: settings.pair_mode,
-        caption_position: settings.caption_position,
-        caption_gap_mm: captionGapMm.value,
-        last_page_mode: settings.last_page_mode,
-        print_safety_pad_mm: settings.print_safety_pad_mm,
-        image_annotations: imageAnnotations.value,
-        reserve_note_placeholder: settings.reserve_note_placeholder,
-        note_placeholder_text: settings.note_placeholder_text,
-        note_font_family: settings.note_font_family,
-        note_font_size_pt: settings.note_font_size_pt,
-        note_color: settings.note_color,
-      },
-    })
-    generating.value = false
-    if (sourceRevision !== analysisRequestId) return
-    if (result.ok) {
-      generatedResult.value = result.data
-      const count = result.data.output_paths?.length || 1
-      ElMessage.success(
-        count > 1
-          ? `已生成 ${count} 个文档，共 ${result.data.images} 张图片、${result.data.pages} 页`
-          : `已生成 ${result.data.images} 张图片，${result.data.pages} 页`,
-      )
-    } else {
-      ElMessage.error(userFacingError(result.error, '图片排版文档生成失败，请确认图片文件未被占用'))
+    const marginMm = clampNumber(settings.margin_mm, 0, 30, 12)
+    const filenameFontSizePt = clampNumber(settings.filename_font_size_pt, 6, 24, 8)
+    const noteFontSizePt = clampNumber(settings.note_font_size_pt, 6, 24, 8)
+    const printSafetyPadMm = Math.max(0, Number.isFinite(Number(settings.print_safety_pad_mm)) ? Number(settings.print_safety_pad_mm) : 6)
+    const dpi = clampNumber(settings.dpi, 72, 1200, 300)
+    try {
+      const result = await tauriCallSafe('run_image_paddler', {
+        args: {
+          folder: folder.value,
+          folders: folders.value,
+          image_paths: outputPages.value.flatMap((page) => page.images.map((image) => image.path)),
+          output_stem: inputContext.value.sourceStem || undefined,
+          ...settings,
+          output_mode: effectiveOutputMode.value,
+          // 路径已按前端 order_mode 预排，后端保持 custom 避免二次重排
+          order_mode: 'custom',
+          margin_mm: marginMm,
+          dpi,
+          filename_font_size_pt: filenameFontSizePt,
+          border_enabled: settings.border_enabled && !isFlowLayout.value,
+          fixed_width_mm: actualImageWidth.value,
+          orientation: resolvedOrientation.value,
+          page_scales: pageScalesArray,
+          pair_mode: effectivePairMode.value,
+          caption_position: settings.caption_position,
+          caption_gap_mm: captionGapMm.value,
+          last_page_mode: settings.last_page_mode,
+          print_safety_pad_mm: printSafetyPadMm,
+          image_annotations: imageAnnotations.value,
+          reserve_note_placeholder: settings.reserve_note_placeholder,
+          note_placeholder_text: settings.note_placeholder_text,
+          note_font_family: settings.note_font_family,
+          note_font_size_pt: noteFontSizePt,
+          note_color: settings.note_color,
+        },
+      })
+      if (isDisposed || sourceRevision !== analysisRequestId) return
+      if (result.ok) {
+        generatedResult.value = result.data
+        const count = result.data.output_paths?.length || 1
+        ElMessage.success(
+          count > 1
+            ? `已生成 ${count} 个文档，共 ${result.data.images} 张图片、${result.data.pages} 页`
+            : `已生成 ${result.data.images} 张图片，${result.data.pages} 页`,
+        )
+      } else {
+        ElMessage.error(userFacingError(result.error, '图片排版文档生成失败，请确认图片文件未被占用'))
+      }
+    } catch (error) {
+      if (!isDisposed && sourceRevision === analysisRequestId) {
+        ElMessage.error(userFacingError(error, '图片排版文档生成失败，请确认图片文件未被占用'))
+      }
+    } finally {
+      generating.value = false
     }
   }
 
@@ -1115,6 +1195,7 @@ export function useImagePaddlerState(options = {}) {
   }
 
   function clampNumber(value, min, max, fallback) {
+    if (value === null || value === undefined || value === '') return fallback
     const number = Number(value)
     if (!Number.isFinite(number)) return fallback
     return Math.min(max, Math.max(min, Math.round(number)))
@@ -1130,8 +1211,13 @@ export function useImagePaddlerState(options = {}) {
     setImageAnnotation(path, { rotation_degrees: (imageRotation(path) + 90) % 360 })
   }
 
+  function imageFileSize(path) {
+    const match = analysis.value?.images?.find((item) => item.path === path)
+    return match?.file_size ?? ''
+  }
+
   function previewSourceKey(path) {
-    return JSON.stringify([path, imageRotation(path)])
+    return JSON.stringify([path, imageRotation(path), imageFileSize(path)])
   }
 
   function touchPreviewCacheKey(key) {
@@ -1154,6 +1240,8 @@ export function useImagePaddlerState(options = {}) {
   }
 
   function clearPreviewSources() {
+    previewGeneration += 1
+    inFlightPreviews.clear()
     previewCacheOrder.length = 0
     for (const key of Object.keys(previewSources)) delete previewSources[key]
   }
@@ -1360,7 +1448,7 @@ export function useImagePaddlerState(options = {}) {
       previewImages.value.length,
       previewLayoutGrid.value.rows,
       previewLayoutGrid.value.cols,
-      settings.pair_mode,
+      effectivePairMode.value,
     )
     const align = pairAlignToXY(offsets[index])
     const justifyMap = { left: 'flex-start', center: 'center', right: 'flex-end' }
@@ -1438,6 +1526,7 @@ export function useImagePaddlerState(options = {}) {
   }
 
   async function preloadImages(paths) {
+    const gen = previewGeneration
     await Promise.all(
       paths.map(async (path) => {
         const key = previewSourceKey(path)
@@ -1445,12 +1534,20 @@ export function useImagePaddlerState(options = {}) {
           touchPreviewCacheKey(key)
           return
         }
-        const result = await tauriCallQuiet('read_image_data_url', {
-          path,
-          maxEdge: 900,
-          rotationDegrees: imageRotation(path),
-        })
-        if (result.ok) setPreviewCache(key, result.data)
+        let pending = inFlightPreviews.get(key)
+        if (!pending) {
+          pending = tauriCallQuiet('read_image_data_url', {
+            path,
+            maxEdge: 900,
+            rotationDegrees: imageRotation(path),
+          }).finally(() => {
+            inFlightPreviews.delete(key)
+          })
+          inFlightPreviews.set(key, pending)
+        }
+        const result = await pending
+        if (isDisposed || gen !== previewGeneration) return
+        if (result?.ok) setPreviewCache(key, result.data)
       }),
     )
   }
@@ -1490,8 +1587,9 @@ export function useImagePaddlerState(options = {}) {
       settings.scale_mode = 'fixed_width'
       settings.fixed_width_mm = Number(recommended.recommended_width_mm)
     } else {
-      settings.size_mode = 'manual'
-      settings.scale_mode = recommended.scale_mode || 'fit'
+      const nextScaleMode = recommended.scale_mode || 'fit'
+      settings.size_mode = nextScaleMode === 'fit' || nextScaleMode === 'original' ? nextScaleMode : 'manual'
+      settings.scale_mode = nextScaleMode
     }
     // 应用导入方案后，按当前（刚被导入推荐改过的）布局再算一遍智能宽度提示
     if (shouldNotify) {
@@ -1540,30 +1638,72 @@ export function useImagePaddlerState(options = {}) {
     },
     onDrop: async (paths) => {
       dragging.value = false
-      if (generating.value || analyzing.value) {
+      if (generating.value || analyzing.value || importing.value) {
         ElMessage.warning('正在分析或生成排版结果，请等待完成后再拖入新文件')
         return
       }
       if (!paths.length) return
-      const accepted = paths.filter(isImageOrFolderCandidate)
-      if (!accepted.length) {
-        ElMessage.warning('请拖入支持的图片文件（JPG / PNG / WebP / BMP / TIFF / GIF / SVG / HEIC）或文件夹')
-        return
+      importing.value = true
+      const signal = createImportSignal()
+      try {
+        const preliminary = paths.filter(isImageOrFolderCandidate)
+        const accepted = []
+        for (const candidate of preliminary) {
+          if (isExplicitImagePath(candidate)) {
+            accepted.push(candidate)
+            continue
+          }
+          const statRes = await tauriCallQuiet('stat_local_file', { path: candidate })
+          if (isDisposed || signal?.aborted || generating.value) return
+          if (statRes?.ok && statRes.data) {
+            const exists = Boolean(statRes.data.exists)
+            const isFile = Boolean(statRes.data.is_file ?? statRes.data.isFile)
+            if (exists && !isFile) accepted.push(candidate)
+          } else {
+            // Fallback when stat_local_file is unavailable (e.g. non-desktop test mocks)
+            accepted.push(candidate)
+          }
+        }
+        if (!accepted.length) {
+          ElMessage.warning('请拖入支持的图片文件（JPG / PNG / WebP / BMP / TIFF / GIF / SVG / HEIC）或文件夹')
+          return
+        }
+        if (accepted.length < paths.length) {
+          ElMessage.warning('已忽略不支持的文件类型')
+        }
+        if (!(await ensureImageImportReady(accepted, { signal }))) return
+        if (isDisposed || signal?.aborted || generating.value) return
+        folders.value = [...new Set([...folders.value, ...accepted])]
+        folder.value = folders.value[0]
+        explicitPaths.value = []
+        inputContext.value = { sourceKind: 'drop', sourceLabel: '', sourceStem: '' }
+        sourceDecisions.value = {}
+        scheduleAnalyze()
+      } finally {
+        importing.value = false
       }
-      if (accepted.length < paths.length) {
-        ElMessage.warning('已忽略不支持的文件类型')
-      }
-      if (!(await ensureImageImportReady(accepted))) return
-      folders.value = [...new Set([...folders.value, ...accepted])]
-      folder.value = folders.value[0]
-      explicitPaths.value = []
-      inputContext.value = { sourceKind: 'drop', sourceLabel: '', sourceStem: '' }
-      sourceDecisions.value = {}
-      scheduleAnalyze()
     },
   })
 
+  function onCancelRequested() {
+    if (analyzeTimer) {
+      clearTimeout(analyzeTimer)
+      analyzeTimer = null
+    }
+    if (analyzing.value) {
+      analysisRequestId += 1
+      analyzing.value = false
+    }
+  }
+
   onBeforeUnmount(() => {
+    isDisposed = true
+    isActive = false
+    importAbortController?.abort()
+    importAbortController = null
+    if (typeof window !== 'undefined') {
+      window.removeEventListener?.('docsy-cancel-requested', onCancelRequested)
+    }
     analysisRequestId += 1
     if (analyzeTimer) clearTimeout(analyzeTimer)
     if (stopPanelResize) stopPanelResize()
@@ -1571,12 +1711,13 @@ export function useImagePaddlerState(options = {}) {
   })
 
   onDeactivated(() => {
+    isActive = false
     if (stopPanelResize) stopPanelResize()
     dragging.value = false
   })
 
   async function consumeIncomingTransfer() {
-    if (incomingPromptInFlight) return
+    if (incomingPromptInFlight || generating.value || importing.value || isDisposed || !isActive) return
     const transfer = typeof options.initialTransfer === 'function' ? options.initialTransfer() : null
     const initialPaths =
       transfer?.paths || (typeof options.initialImagePaths === 'function' ? options.initialImagePaths() : [])
@@ -1585,30 +1726,44 @@ export function useImagePaddlerState(options = {}) {
     const sameExplicitPaths =
       explicitPaths.value.length === normalized.length &&
       explicitPaths.value.every((path, index) => path === normalized[index])
-    if (folders.value.length > 0 && !sameExplicitPaths && typeof ElMessageBox?.confirm === 'function') {
-      const label = transfer?.sourceLabel ? `“${transfer.sourceLabel}”的 ` : ''
-      incomingPromptInFlight = true
-      try {
-        await ElMessageBox.confirm(
-          `当前工作台已有素材，是否替换为来自${label}${normalized.length} 张新图片？`,
-          '替换当前排版素材',
-          { confirmButtonText: '替换当前素材', cancelButtonText: '保留当前素材', type: 'warning' },
-        )
-      } catch {
-        if (typeof options.onInitialPathsLoaded === 'function') options.onInitialPathsLoaded()
-        ElMessage.info?.('已保留当前排版素材')
-        return
-      } finally {
-        incomingPromptInFlight = false
+    const signal = createImportSignal()
+    importing.value = true
+    try {
+      if (folders.value.length > 0 && !sameExplicitPaths && typeof ElMessageBox?.confirm === 'function') {
+        const label = transfer?.sourceLabel ? `“${transfer.sourceLabel}”的 ` : ''
+        incomingPromptInFlight = true
+        try {
+          await ElMessageBox.confirm(
+            `当前工作台已有素材，是否替换为来自${label}${normalized.length} 张新图片？`,
+            '替换当前排版素材',
+            { confirmButtonText: '替换当前素材', cancelButtonText: '保留当前素材', type: 'warning' },
+          )
+        } catch {
+          if (typeof options.onInitialPathsLoaded === 'function') options.onInitialPathsLoaded()
+          ElMessage.info?.('已保留当前排版素材')
+          return
+        } finally {
+          incomingPromptInFlight = false
+        }
       }
-    }
-    if (loadImagePaths(normalized, transfer || {}) && typeof options.onInitialPathsLoaded === 'function') {
-      options.onInitialPathsLoaded()
+      if (isDisposed || !isActive || signal?.aborted || generating.value) return
+      if (!(await ensureImageImportReady(normalized, { signal }))) return
+      if (isDisposed || !isActive || signal?.aborted || generating.value) return
+      if (loadImagePaths(normalized, transfer || {}) && typeof options.onInitialPathsLoaded === 'function') {
+        options.onInitialPathsLoaded()
+      }
+    } finally {
+      importing.value = false
     }
   }
 
   onMounted(async () => {
+    isActive = true
+    if (typeof window !== 'undefined') {
+      window.addEventListener?.('docsy-cancel-requested', onCancelRequested)
+    }
     await preference.start()
+    if (isDisposed) return
     if (preferenceRevision.value < 2) {
       const legacyBlankRules =
         Array.isArray(settings.filename_rules) &&
@@ -1674,6 +1829,7 @@ export function useImagePaddlerState(options = {}) {
   })
 
   onActivated(() => {
+    isActive = true
     if (preferencesReady) void consumeIncomingTransfer()
   })
 
@@ -1760,7 +1916,7 @@ export function useImagePaddlerState(options = {}) {
       captionGapMm: captionGapMm.value,
       fontSizePt: clampNumber(settings.filename_font_size_pt, 6, 24, 8),
       noteFontSizePt: clampNumber(settings.note_font_size_pt, 6, 24, 8),
-      pairMode: settings.pair_mode,
+      pairMode: effectivePairMode.value,
     })
   }
 
@@ -1885,6 +2041,10 @@ export function useImagePaddlerState(options = {}) {
     handleStartGenerate,
     isFlowLayout,
     arrangeOptions,
+    effectiveArrangeMode,
+    hasMultipleFolders,
+    effectiveOutputMode,
+    hasCustomNotes,
     PER_PAGE_CHOICES,
     optionLayoutLabel,
     safeColumnWidthValue,
@@ -1894,6 +2054,7 @@ export function useImagePaddlerState(options = {}) {
     folder,
     folders,
     analyzing,
+    importing,
     generating,
     dragging,
     analysis,

@@ -14,6 +14,7 @@ export function usePointerReorder({
   onEnd,
   onCancel,
   itemAttribute = 'data-reorder-index',
+  axis = 'vertical',
 }) {
   const dragFrom = ref(-1)
   const dragOver = ref(-1)
@@ -41,7 +42,11 @@ export function usePointerReorder({
     if (!Number.isInteger(index)) return
     const rect = element.getBoundingClientRect()
     dragOver.value = index
-    dragPlacement.value = event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before'
+    if (axis === 'horizontal') {
+      dragPlacement.value = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before'
+    } else {
+      dragPlacement.value = event.clientY >= rect.top + rect.height / 2 ? 'after' : 'before'
+    }
     event.preventDefault()
   }
 

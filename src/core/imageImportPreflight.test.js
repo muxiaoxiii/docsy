@@ -83,4 +83,50 @@ describe('imageImportPreflight 动图提示与 HEIC 缺失 FFmpeg 引导', () =>
     expect(installToolViaTerminal).toHaveBeenCalledWith('ffmpeg', 'FFmpeg')
     expect(message.success).toHaveBeenCalledWith(expect.stringContaining('FFmpeg 安装完成'))
   })
+
+  it('安装后校验失败（verify.ok 为 false）时返回 false 且中止信号立即停止 macOS 轮询', async () => {
+    const confirm = vi.fn().mockResolvedValue('confirm')
+    const callQuietFail = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { animatedFiles: [], heicFiles: ['/photos/a.heic'], ffmpegAvailable: false },
+      })
+      .mockResolvedValueOnce({ ok: false, error: 'check failed' })
+    const message = { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }
+    const okFail = await ensureImageImportReady(['/photos/a.heic'], {
+      tauriCallQuiet: callQuietFail,
+      tauriCallSafe: vi.fn().mockResolvedValue({ ok: true, data: 'installed' }),
+      ElMessageBox: { confirm },
+      ElMessage: message,
+      isMac: false,
+    })
+    expect(okFail).toBe(false)
+    expect(message.error).toHaveBeenCalledWith(expect.stringContaining('仍未检测到'))
+
+    const controller = new AbortController()
+    const callQuietMac = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        data: { animatedFiles: [], heicFiles: ['/photos/b.heic'], ffmpegAvailable: false },
+      })
+      .mockImplementation(async () => ({ ok: true, data: { available: false } }))
+    const pending = ensureImageImportReady(['/photos/b.heic'], {
+      tauriCallQuiet: callQuietMac,
+      tauriCallSafe: vi.fn(),
+      ElMessageBox: { confirm },
+      ElMessage: message,
+      isMac: true,
+      installToolViaTerminal: vi.fn(async () => {
+        controller.abort()
+        return true
+      }),
+      signal: controller.signal,
+      macMaxChecks: 10,
+      macIntervalMs: 5000,
+    })
+    expect(await pending).toBe(false)
+    expect(callQuietMac).toHaveBeenCalledTimes(1)
+  })
 })

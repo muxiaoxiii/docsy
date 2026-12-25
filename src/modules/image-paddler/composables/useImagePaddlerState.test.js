@@ -818,4 +818,67 @@ describe('第 2 批缓存清理与流转保护', () => {
     expect(state.isImageExcluded({ path: '/frames/1.jpg' })).toBe(false)
     expect(state.folders.value).toContain('/extra/a.png')
   })
+
+  it('Batch 4 回归：DOCX 段落切换不破坏排列模式、手动宽度不被智能全局覆盖、loadImagePaths 清理旧状态、run 异常复位并规范化空值', async () => {
+    const { nextTick } = await import('vue')
+    const state = useImagePaddlerState()
+    state.setImagesPerPage(2)
+    state.setArrangeMode('side')
+    expect(state.settings.layout).toBe('1x2')
+
+    // 切到 DOCX 段落模式再切回表格，应恢复 'side' (1x2)
+    state.settings.output_format = 'docx'
+    state.settings.use_table = false
+    await nextTick()
+    expect(state.effectiveArrangeMode.value).toBe('stack')
+    state.settings.use_table = true
+    await nextTick()
+    expect(state.effectiveArrangeMode.value).toBe('side')
+    expect(state.settings.layout).toBe('1x2')
+
+    // 手动固定宽度模式下点击全局智能比例不应覆盖用户的 fixed_width_mm
+    state.folders.value = ['/A']
+    state.analysis.value = { images: images.slice(0, 2) }
+    state.setSizeMode('manual')
+    state.settings.fixed_width_mm = 95
+    state.autoFitAllPagesScale()
+    expect(state.settings.fixed_width_mm).toBe(95)
+
+    // 同目录多张图片时 effectiveOutputMode 收敛为 merged
+    state.folders.value = ['/same/1.png', '/same/2.png']
+    state.analysis.value = {
+      images: [
+        { path: '/same/1.png', width: 200, height: 200 },
+        { path: '/same/2.png', width: 200, height: 200 },
+      ],
+    }
+    state.settings.output_mode = 'per_folder'
+    expect(state.hasMultipleFolders.value).toBe(false)
+    expect(state.effectiveOutputMode.value).toBe('merged')
+
+    // run() 规范化空数值，且底层抛异常时 finally 复位 generating
+    state.settings.margin_mm = null
+    state.settings.filename_font_size_pt = ''
+    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: { images: 2, pages: 1 } })
+    await state.run()
+    const runArgs = tauriCallSafe.mock.calls.findLast(([c]) => c === 'run_image_paddler')[1].args
+    expect(runArgs.margin_mm).toBe(12)
+    expect(runArgs.filename_font_size_pt).toBe(8)
+    expect(runArgs.output_mode).toBe('merged')
+
+    tauriCallSafe.mockRejectedValueOnce(new Error('IPC broken'))
+    await state.run()
+    expect(state.generating.value).toBe(false)
+
+    // loadImagePaths 替换素材时清空旧排除/批注/页比例与预览缓存
+    state.toggleImageExclusion({ item: { path: '/same/1.png' }, excluded: true })
+    state.setImageAnnotation('/same/1.png', { title: '旧标题' })
+    state.pageScales.value = { 0: 0.85 }
+    state.previewSources['stale'] = 'data:old'
+    state.loadImagePaths(['/fresh/1.png'])
+    expect(state.exclusionByPath.value).toEqual({})
+    expect(state.imageAnnotations.value).toEqual({})
+    expect(state.pageScales.value).toEqual({})
+    expect(Object.keys(state.previewSources)).toEqual([])
+  })
 })

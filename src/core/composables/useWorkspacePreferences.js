@@ -54,9 +54,11 @@ export function useWorkspacePreferences(scope, bindings, options = {}) {
     if (!loaded) return false
     if (timer) window.clearTimeout(timer)
     timer = null
+    const raw = readBindings(bindings)
+    const value = options.serialize ? options.serialize(raw) : raw
     const result = await tauriCallSafe('set_workspace_preference', {
       scope,
-      value: readBindings(bindings),
+      value,
     })
     return result.ok
   }
@@ -78,7 +80,14 @@ export function useWorkspacePreferences(scope, bindings, options = {}) {
         applyBindings(bindings, options.migrate ? options.migrate(result.data) : result.data)
       }
       loaded = true
-      stopWatch = watch(() => readBindings(bindings), scheduleSave, { deep: true })
+      stopWatch = watch(
+        () => {
+          const raw = readBindings(bindings)
+          return options.serialize ? options.serialize(raw) : raw
+        },
+        scheduleSave,
+        { deep: true },
+      )
     }
     // Failed load must not arm auto-save, or defaults would overwrite backend prefs.
   }

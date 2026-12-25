@@ -299,6 +299,9 @@ const loading = new Set()
 const loadingLarge = new Set()
 const largePreviewVisible = ref(false)
 const largePreviewIndex = ref(0)
+let loadGeneration = 0
+let largeLoadGeneration = 0
+let unmounted = false
 const preference = useWorkspacePreferences('video-extract.workbench', {
   filter,
   thumbWidth,
@@ -316,6 +319,7 @@ const filterOptions = [
 const reorder = usePointerReorder({
   itemCount: () => props.items.length,
   itemAttribute: 'data-frame-index',
+  axis: 'horizontal',
   onReorder: (payload) => emit('reorder', payload),
 })
 
@@ -373,7 +377,7 @@ const analysisStatusTitle = computed(() => {
   return '智能分析尚未完成'
 })
 const analysisStatusDescription = computed(() => {
-  if (props.analyzing) return '预览和人工筛选可以同时进行，完成后会自动补充置信度与排除原因。'
+  if (props.analyzing) return '分析期间筛选操作已暂时锁定，完成后会自动补充置信度与排除原因。'
   if (props.analyzed) return '算法建议已经生成；人工确认始终优先，原图片不会被删除。'
   return '当前只显示人工决定，置信度与画面关系需要等待智能分析结果。'
 })
@@ -489,6 +493,7 @@ function frameCardStyle(item) {
 }
 
 async function loadSources(items) {
+  const gen = ++loadGeneration
   const paths = items.map((entry) => entry?.item?.path || entry?.path).filter(Boolean)
   for (const path of [selectedItem.value?.path, comparisonItem.value?.path, largePreviewItem.value?.path]) {
     if (path) paths.push(path)
@@ -500,11 +505,14 @@ async function loadSources(items) {
   const queue = [...keep].filter((path) => !sources[path] && !loading.has(path))
   const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
     while (queue.length) {
+      if (unmounted || gen !== loadGeneration) return
       const path = queue.shift()
+      if (!keep.has(path)) continue
       loading.add(path)
       delete previewErrors[path]
       const result = await tauriCallQuiet('read_image_data_url', { path, maxEdge: 560 })
       loading.delete(path)
+      if (unmounted || gen !== loadGeneration || !keep.has(path)) continue
       if (result.ok) sources[path] = result.data
       else previewErrors[path] = true
     }
@@ -512,12 +520,21 @@ async function loadSources(items) {
   await Promise.all(workers)
 }
 
+function clearLargeSources() {
+  largeLoadGeneration += 1
+  for (const cachedPath of Object.keys(largeSources)) delete largeSources[cachedPath]
+}
+
 async function loadLargeSource(item) {
   const path = item?.path
   if (!path || largeSources[path] || loadingLarge.has(path)) return
+  const gen = ++largeLoadGeneration
   loadingLarge.add(path)
   const result = await tauriCallQuiet('read_image_data_url', { path, maxEdge: 3840 })
   loadingLarge.delete(path)
+  if (unmounted || !largePreviewVisible.value || gen !== largeLoadGeneration || largePreviewItem.value?.path !== path) {
+    return
+  }
   if (result.ok) {
     for (const cachedPath of Object.keys(largeSources)) delete largeSources[cachedPath]
     largeSources[path] = result.data
@@ -544,9 +561,22 @@ function setLargePreviewDecision(decision) {
 
 function handleKeydown(event) {
   if (event.isComposing || event.keyCode === 229) return
-  if (typeof document !== 'undefined' && document.querySelector('.el-overlay:not([style*="display: none"])')) return
+  if (
+    !largePreviewVisible.value &&
+    typeof document !== 'undefined' &&
+    document.querySelector('.el-overlay:not([style*="display: none"])')
+  ) {
+    return
+  }
   const target = event.target
   if (target?.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName)) return
+  if (largePreviewVisible.value) {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      moveLargePreview(event.key === 'ArrowLeft' ? -1 : 1)
+      event.preventDefault()
+    }
+    return
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
     if (!props.analyzing) emit(event.shiftKey ? 'redo' : 'undo')
     event.preventDefault()
@@ -555,11 +585,7 @@ function handleKeydown(event) {
     event.preventDefault()
   } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     const delta = event.key === 'ArrowLeft' ? -1 : 1
-    if (largePreviewVisible.value) {
-      moveLargePreview(delta)
-    } else {
-      selectedIndex.value = Math.min(props.items.length - 1, Math.max(0, selectedIndex.value + delta))
-    }
+    selectedIndex.value = Math.min(props.items.length - 1, Math.max(0, selectedIndex.value + delta))
     event.preventDefault()
   } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedItem.value) {
     setDecision(selectedIndex.value, 'exclude')
@@ -587,10 +613,26 @@ watch([filter, pageFraction], () => {
 watch(pageCount, (value) => {
   page.value = Math.min(value, Math.max(1, page.value))
 })
+watch(largePreviewVisible, (visible) => {
+  if (!visible) clearLargeSources()
+})
 watch(
   () => props.items.length,
   (length) => {
     selectedIndex.value = Math.min(Math.max(0, length - 1), selectedIndex.value)
+    if (length === 0) {
+      largePreviewVisible.value = false
+      largePreviewIndex.value = 0
+      clearLargeSources()
+    } else {
+      largePreviewIndex.value = Math.min(length - 1, Math.max(0, largePreviewIndex.value))
+    }
+  },
+)
+watch(
+  () => props.items[0]?.path || '',
+  () => {
+    clearLargeSources()
   },
 )
 
@@ -603,9 +645,15 @@ onActivated(() => {
 })
 onDeactivated(() => {
   unbindKeydown()
+  reorder.reset()
+  clearLargeSources()
 })
 onBeforeUnmount(() => {
+  unmounted = true
+  loadGeneration += 1
   unbindKeydown()
+  reorder.reset()
+  clearLargeSources()
   void preference.stop()
 })
 </script>

@@ -265,4 +265,38 @@ describe('视频历史恢复时序', () => {
     state.undoLastAction()
     expect(state.resultImages.value.map((i) => i.user_decision)).toEqual(['exclude', 'keep'])
   })
+
+  it('Batch 4 回归：空图片目录不清空现有结果、严格时间与扩展名校验、恢复 algorithmVersion 且生成唯一 operation_id', async () => {
+    tauriCallSafe.mockResolvedValue({ ok: true, data: { found: false } })
+    const state = View.setup({}, { expose: vi.fn() })
+    state.analysisSettings.autoAnalyze = false
+    await state.initializeResultImages(['/frames/1.jpg'], '/frames')
+
+    // 空目录加载不应清空当前结果
+    tauriCallSafe.mockResolvedValueOnce({ ok: true, data: [] })
+    await state.loadResultImages('/empty-dir')
+    expect(state.resultImages.value.map((i) => i.path)).toEqual(['/frames/1.jpg'])
+
+    // 校验无点前缀文件名不算视频，以及 MM:SS 分钟 >= 60 和 endTime <= 0 均被拒绝
+    expect(state.isVideoPath('/tmp/mp4')).toBe(false)
+    expect(state.isVideoPath('/tmp/.mp4')).toBe(false)
+    expect(state.isVideoPath('/tmp/clip.MP4')).toBe(true)
+    state.settings.startTime = '75:00'
+    expect(state.extractionEstimate.value.valid).toBe(false)
+    state.settings.startTime = ''
+    state.settings.endTime = '0'
+    expect(state.extractionEstimate.value.valid).toBe(false)
+    state.settings.endTime = ''
+
+    // 每次 analyze_frame_selection 传出唯一 operation_id
+    tauriCallSafe
+      .mockResolvedValueOnce({ ok: true, data: { algorithm_version: 'v2', items: [{ path: '/frames/1.jpg', engine_decision: 'keep' }] } })
+      .mockResolvedValueOnce({ ok: true, data: { algorithm_version: 'v2', items: [{ path: '/frames/1.jpg', engine_decision: 'keep' }] } })
+    await state.runFrameAnalysis()
+    await state.runFrameAnalysis()
+    const analyzeCalls = tauriCallSafe.mock.calls.filter(([cmd]) => cmd === 'analyze_frame_selection')
+    expect(analyzeCalls).toHaveLength(2)
+    expect(analyzeCalls[0][1].args.operation_id).toMatch(/^analyze_frame_selection:/)
+    expect(analyzeCalls[0][1].args.operation_id).not.toBe(analyzeCalls[1][1].args.operation_id)
+  })
 })

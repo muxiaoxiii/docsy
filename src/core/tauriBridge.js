@@ -79,18 +79,30 @@ export async function tauriCall(command, args = {}) {
   }
 }
 
+function formatStructuredError(parsed) {
+  if (!parsed || typeof parsed !== 'object') return ''
+  if (parsed.message) return String(parsed.message)
+  if (parsed.reason) return String(parsed.reason)
+  if (parsed.kind === 'cancelled') return '操作已取消'
+  if (parsed.kind === 'fileNotFound') {
+    return parsed.path ? `找不到文件：${parsed.path}` : '找不到指定文件'
+  }
+  return ''
+}
+
 // Call Tauri without triggering Doclet animation — for use in batch loops
 function readableError(err) {
   let message =
     err instanceof Error
       ? err.message
       : err && typeof err === 'object'
-        ? err.message || err.reason || JSON.stringify(err)
+        ? formatStructuredError(err) || JSON.stringify(err)
         : String(err)
   if (typeof message === 'string' && message.trimStart().startsWith('{')) {
     try {
       const parsed = JSON.parse(message)
-      message = parsed.message || parsed.reason || message
+      const formatted = formatStructuredError(parsed)
+      if (formatted) message = formatted
     } catch {
       /* Plain text error. */
     }
