@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildFields } from './useFieldNormalization.js'
+import { autoMergeMarks, buildFields, markToRow, normalizeFieldRows } from './useFieldNormalization.js'
 
 function makeRow(overrides = {}) {
   return {
@@ -316,5 +316,90 @@ describe('buildFields 自动推断的同名合并', () => {
       defaultPrefix: '被上诉人',
       defaultSuffix: '作为委托人',
     })
+  })
+})
+
+describe('autoMergeMarks 与文档顺序排序', () => {
+  it('只合并同一段落内相邻标黄片段，不跨段误合并', () => {
+    const merged = autoMergeMarks([
+      {
+        id: 'word/document.xml-p4-r5',
+        part: 'word/document.xml',
+        paragraphIndex: 4,
+        runIndex: 5,
+        text: '6',
+        context: '（2026）京73行初6506号',
+        checkboxLike: false,
+      },
+      {
+        id: 'word/document.xml-p4-r6',
+        part: 'word/document.xml',
+        paragraphIndex: 4,
+        runIndex: 6,
+        text: '506',
+        context: '（2026）京73行初6506号',
+        checkboxLike: false,
+      },
+      {
+        id: 'word/document.xml-p5-r0',
+        part: 'word/document.xml',
+        paragraphIndex: 5,
+        runIndex: 0,
+        text: '张三',
+        context: '',
+        checkboxLike: false,
+      },
+      {
+        id: 'word/document.xml-p6-r1',
+        part: 'word/document.xml',
+        paragraphIndex: 6,
+        runIndex: 1,
+        text: '李四',
+        context: '',
+        checkboxLike: false,
+      },
+    ])
+
+    expect(merged).toHaveLength(3)
+    expect(merged[0].text).toBe('6506')
+    expect(merged[1].text).toBe('张三')
+    expect(merged[2].text).toBe('李四')
+  })
+
+  it('normalizeFieldRows 按全文顺序而非段内 runIndex 排序', () => {
+    const documentRuns = [
+      { id: 'word/document.xml-p4-r5', paragraphIndex: 4, runIndex: 5, text: '6506' },
+      { id: 'word/document.xml-p31-r0', paragraphIndex: 31, runIndex: 0, text: '张三' },
+    ]
+    const rows = [
+      markToRow(
+        {
+          id: 'word/document.xml-p4-r5',
+          part: 'word/document.xml',
+          paragraphIndex: 4,
+          runIndex: 5,
+          text: '6506',
+          context: '（2026）京73行初6506号',
+          checkboxLike: false,
+        },
+        0,
+      ),
+      markToRow(
+        {
+          id: 'word/document.xml-p31-r0',
+          part: 'word/document.xml',
+          paragraphIndex: 31,
+          runIndex: 0,
+          text: '张三',
+          context: '签收人：张三',
+          checkboxLike: false,
+        },
+        1,
+      ),
+    ]
+
+    const normalized = normalizeFieldRows(rows, documentRuns)
+    expect(normalized.map((r) => r.text)).toEqual(['6506', '张三'])
+    expect(normalized[0].name).toBe('案号')
   })
 })

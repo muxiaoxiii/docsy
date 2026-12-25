@@ -66,7 +66,7 @@ function normalizeLegacyMultipleRow(row) {
 function reorderRowsByDocumentPosition(rows, documentRuns) {
   const runOrder = new Map()
   for (const [index, run] of (documentRuns || []).entries()) {
-    runOrder.set(run.id, Number.isFinite(run.runIndex) ? run.runIndex : index)
+    runOrder.set(run.id, index)
   }
   return [...rows]
     .map((row, index) => ({ row, index }))
@@ -455,10 +455,17 @@ export function autoMergeMarks(rawMarks) {
   return rows
 }
 
+function markParagraphKey(mark) {
+  if (Number.isFinite(mark?.paragraphIndex)) return String(mark.paragraphIndex)
+  const match = /-p(\d+)-r\d+$/.exec(String(mark?.id || ''))
+  return match ? match[1] : ''
+}
+
 function shouldMergeMark(current, next) {
   if (!current || !next) return false
   if (current.checkboxLike || next.checkboxLike) return false
   if (current.part !== next.part || current.context !== next.context) return false
+  if (markParagraphKey(current) !== markParagraphKey(next)) return false
   if (!Number.isFinite(current.runIndex) || !Number.isFinite(next.runIndex)) return false
   if (next.runIndex !== current.runIndex + current.markRefs.length) return false
   return shouldMergeText(current.text, next.text)

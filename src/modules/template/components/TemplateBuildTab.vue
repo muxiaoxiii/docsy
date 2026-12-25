@@ -14,7 +14,9 @@
       <el-descriptions v-if="sourceDocx" :column="2" size="small" border>
         <el-descriptions-item label="文件">{{ sourceDocx }}</el-descriptions-item>
         <el-descriptions-item label="识别">
-          {{ marks.length }} 个标黄片段，{{ checkboxLikeCount }} 个疑似勾选符号
+          {{ marks.length }} 个标黄片段<template v-if="checkboxLikeCount"
+            >（含 {{ checkboxLikeCount }} 个标黄勾选符号）</template
+          >
         </el-descriptions-item>
       </el-descriptions>
       <WorkspaceEmptyState

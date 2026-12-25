@@ -495,20 +495,38 @@ pub fn scan_package_to_runs_and_marks(
     let mut last_paragraph: Option<(String, usize)> = None;
 
     for (part_name, part_index) in &doc_index.parts {
+        let mut paragraph_texts: HashMap<usize, String> = HashMap::new();
         for node in &part_index.nodes {
+            paragraph_texts
+                .entry(node.paragraph_index)
+                .or_default()
+                .push_str(&node.text);
+        }
+
+        for (idx, node) in part_index.nodes.iter().enumerate() {
             let id = format!(
                 "{}-p{}-r{}",
                 part_name, node.paragraph_index, node.run_index
             );
+            let paragraph_text = paragraph_texts
+                .get(&node.paragraph_index)
+                .cloned()
+                .unwrap_or_default();
+            let option_label = if node.checkbox_like {
+                infer_checkbox_option_label(&part_index.nodes, idx)
+                    .unwrap_or_else(|| node.option_label.clone())
+            } else {
+                node.option_label.clone()
+            };
             runs.push(TemplateTextRun {
                 id: id.clone(),
                 part: part_name.clone(),
                 run_index: node.run_index,
                 paragraph_index: node.paragraph_index,
                 text: node.text.clone(),
-                paragraph_text: String::new(),
+                paragraph_text: paragraph_text.clone(),
                 checkbox_like: node.checkbox_like,
-                option_label: node.option_label.clone(),
+                option_label: option_label.clone(),
                 highlighted: node.highlighted,
                 bold: node.bold,
                 italic: node.italic,
@@ -519,21 +537,12 @@ pub fn scan_package_to_runs_and_marks(
                 marks.push(TemplateMark {
                     id: id.clone(),
                     part: part_name.clone(),
+                    paragraph_index: node.paragraph_index,
                     run_index: node.run_index,
                     text: node.text.clone(),
-                    context: String::new(),
+                    context: paragraph_text,
                     checkbox_like: node.checkbox_like,
-                    option_label: node.option_label.clone(),
-                });
-            } else if node.checkbox_like {
-                marks.push(TemplateMark {
-                    id: id.clone(),
-                    part: part_name.clone(),
-                    run_index: node.run_index,
-                    text: node.text.clone(),
-                    context: String::new(),
-                    checkbox_like: true,
-                    option_label: node.option_label.clone(),
+                    option_label,
                 });
             }
 
@@ -548,6 +557,31 @@ pub fn scan_package_to_runs_and_marks(
     }
 
     Ok((runs, marks, flat_text))
+}
+
+fn infer_checkbox_option_label(
+    nodes: &[crate::docx_template::index::TextNodeRef],
+    checkbox_idx: usize,
+) -> Option<String> {
+    let current = nodes.get(checkbox_idx)?;
+    let mut following = String::new();
+    for next in nodes.iter().skip(checkbox_idx + 1) {
+        if next.paragraph_index != current.paragraph_index || next.checkbox_like {
+            break;
+        }
+        following.push_str(&next.text);
+        if following.chars().count() >= 32 {
+            break;
+        }
+    }
+    let trimmed = following
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '：' | ':' | '，' | ',' | '；' | ';' | '。'));
+    if trimmed.is_empty() {
+        return None;
+    }
+    let short: String = trimmed.chars().take(24).collect();
+    Some(short.trim().to_string()).filter(|s| !s.is_empty())
 }
 
 fn word_preview_part_order(name: &str) -> (u8, &str) {
@@ -1009,6 +1043,70 @@ mod tests {
         writer.finish()?;
 
         Ok(docx_path)
+    }
+
+    #[test]
+    fn scan_ignores_unhighlighted_checkboxes_and_populates_context_and_option_label() {
+        let doc_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:t>（2026）京73行初</w:t></w:r>
+      <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>6</w:t></w:r>
+      <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>506</w:t></w:r>
+      <w:r><w:t>号</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>☑同意</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>□传真，传真号码为：</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>☑</w:t></w:r>
+      <w:r><w:t>同意</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>□</w:t></w:r>
+      <w:r><w:t>电子送达</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>☑包含文字的标黄</w:t></w:r>
+    </w:p>
+  </w:body>
+</w:document>"#;
+
+        let mut pkg = HashMap::new();
+        pkg.insert("word/document.xml".to_string(), doc_xml.as_bytes().to_vec());
+
+        let (runs, marks, _) = scan_package_to_runs_and_marks(&pkg).unwrap();
+        assert_eq!(
+            marks.len(),
+            4,
+            "only yellow-highlighted runs should become marks; unhighlighted checkboxes must be ignored"
+        );
+        assert_eq!(marks[0].text, "6");
+        assert_eq!(marks[0].paragraph_index, 0);
+        assert_eq!(marks[0].context, "（2026）京73行初6506号");
+        assert!(!marks[0].checkbox_like);
+
+        assert_eq!(marks[1].text, "506");
+        assert_eq!(marks[1].paragraph_index, 0);
+        assert_eq!(marks[1].context, "（2026）京73行初6506号");
+
+        assert_eq!(marks[2].text, "□");
+        assert_eq!(marks[2].paragraph_index, 4);
+        assert!(marks[2].checkbox_like);
+        assert_eq!(marks[2].option_label, "电子送达");
+
+        assert_eq!(marks[3].text, "☑包含文字的标黄");
+        assert!(
+            !marks[3].checkbox_like,
+            "highlighted checkbox + prose must stay text so rendering does not wipe prose"
+        );
+
+        let p0_run = runs.iter().find(|r| r.id == "word/document.xml-p0-r1").unwrap();
+        assert_eq!(p0_run.paragraph_text, "（2026）京73行初6506号");
     }
 }
 

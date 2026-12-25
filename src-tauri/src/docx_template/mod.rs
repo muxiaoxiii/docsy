@@ -53,6 +53,8 @@ pub struct InspectionSummary {
 pub struct TemplateMark {
     pub id: String,
     pub part: String,
+    #[serde(default)]
+    pub paragraph_index: usize,
     pub run_index: usize,
     pub text: String,
     pub context: String,

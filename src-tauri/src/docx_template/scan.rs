@@ -3,7 +3,6 @@ use crate::docx_template::ooxml::{XmlNode, XmlTree};
 use anyhow::Result;
 
 const CHECKBOX_CHARS: &[char] = &['□', '☐', '☑', '☒', '✓', '√', '✔', '✗', '○', '●'];
-const CHECKBOX_TEXTS: &[&str] = &["(√)", "（√）", "( )", "（ ）"];
 
 /// Scan a document XML tree and build a TextIndex
 pub fn scan_document_index(part_name: &str, tree: &XmlTree) -> Result<TextIndex> {
@@ -248,8 +247,35 @@ fn collect_direct_run_text(children: &[XmlNode]) -> String {
 
 fn is_checkbox_text(text: &str) -> bool {
     let trimmed = text.trim();
-    CHECKBOX_CHARS.iter().any(|ch| trimmed.contains(*ch))
-        || CHECKBOX_TEXTS.iter().any(|t| trimmed.contains(t))
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut chars = trimmed.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return CHECKBOX_CHARS.contains(&ch);
+    }
+    is_bracketed_checkbox(trimmed)
+}
+
+fn is_bracketed_checkbox(trimmed: &str) -> bool {
+    let inner = if let Some(rest) = trimmed.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix('（')
+        .and_then(|s| s.strip_suffix('）'))
+    {
+        rest
+    } else {
+        return false;
+    };
+    let inner_trimmed = inner.trim();
+    if inner_trimmed.is_empty() {
+        // Require at least one space inside empty parentheses like "( )" or "（ ）",
+        // matching conventional blank checkbox boxes rather than empty "()".
+        return !inner.is_empty();
+    }
+    let mut chars = inner_trimmed.chars();
+    matches!((chars.next(), chars.next()), (Some(ch), None) if CHECKBOX_CHARS.contains(&ch))
 }
 
 #[cfg(test)]
@@ -333,12 +359,30 @@ mod tests {
     #[test]
     fn scan_checkbox_text() {
         let tree = parse_xml(
-            r#"<w:document><w:body><w:p><w:r><w:t>□</w:t></w:r></w:p></w:body></w:document>"#,
+            r#"<w:document><w:body>
+            <w:p><w:r><w:t>□</w:t></w:r></w:p>
+            <w:p><w:r><w:t>(√)</w:t></w:r></w:p>
+            <w:p><w:r><w:t>（ ）</w:t></w:r></w:p>
+            <w:p><w:r><w:t>☑同意</w:t></w:r></w:p>
+            <w:p><w:r><w:t>□传真，传真号码为：</w:t></w:r></w:p>
+            <w:p><w:r><w:t>（2026）京73行初6506号</w:t></w:r></w:p>
+            </w:body></w:document>"#,
         );
         let index = scan_document_index("word/document.xml", &tree).unwrap();
 
         assert!(index.nodes[0].checkbox_like);
         assert_eq!(index.nodes[0].option_label, "□");
+        assert!(index.nodes[1].checkbox_like);
+        assert!(index.nodes[2].checkbox_like);
+        assert!(
+            !index.nodes[3].checkbox_like,
+            "checkbox + label text in one run must not be treated as a standalone checkbox symbol"
+        );
+        assert!(
+            !index.nodes[4].checkbox_like,
+            "sentence containing checkbox must not be treated as a standalone checkbox symbol"
+        );
+        assert!(!index.nodes[5].checkbox_like);
     }
 
     #[test]
