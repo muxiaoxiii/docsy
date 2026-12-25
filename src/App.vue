@@ -135,6 +135,7 @@ import { Setting, InfoFilled } from '@element-plus/icons-vue'
 import ToolFinder from './shared/components/ToolFinder.vue'
 import { getHomeCards, getMenuItems } from './core/moduleRegistry.js'
 import { confirmAppClose, listActiveOperations, tauriCallSafe } from './core/tauriBridge.js'
+import { formatBackendNoticeMessage } from './core/pdfBackendNotice.js'
 import { hasDesktopRuntime, listenDesktop as listen } from './core/desktopRuntime.js'
 import { ElMessageBox, ElNotification } from 'element-plus'
 import DocletWorkingPet from './shared/components/DocletWorkingPet.vue'
@@ -420,10 +421,9 @@ onMounted(() => {
     else unlistenOperationProgress = unlisten
   })
 
-  // Surface PDF engine fallback or signature flattening notices from Rust
+  // Surface PDF engine fallback, incomplete form appearance, or signature flattening notices from Rust
   listen('pdf-backend-notice', (event) => {
-    const payload = event?.payload
-    const message = typeof payload === 'string' ? payload : payload?.message || payload?.detail || ''
+    const message = formatBackendNoticeMessage(event?.payload)
     if (!message) return
     ElNotification({
       title: 'PDF 处理提示',

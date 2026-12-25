@@ -123,6 +123,7 @@ const effectiveScene = computed(() => {
   if (path.includes('/pdf-tools/anti-ocr') || path.includes('/pdf/anticopy')) return 'pdf-anticopy'
   if (path.includes('/pdf-tools/extract') || path.includes('/pdf/extract')) return 'pdf-extract'
   if (path.includes('/pdf-tools/crop') || path.includes('/pdf/crop')) return 'pdf-crop'
+  if (path.includes('/pdf-tools/watermark') || path.includes('/pdf/watermark')) return 'pdf-watermark'
   if (path.includes('/pdf-tools/split') || path.includes('/pdf/split')) return 'pdf-split'
   if (path.includes('/pdf-tools/long-slice') || path.includes('/pdf/long-slice')) return 'pdf-long-slice'
   if (path.includes('/evidence')) return 'evidence'

@@ -80,6 +80,9 @@
         <div v-if="hasDigitalSignatures" class="wm-notice is-warning">
           原文件包含电子签名/签章，移除水印后输出副本的签名将失效（原文件保持不变）。
         </div>
+        <div v-for="(warn, idx) in activeWarnings" :key="`${idx}-${warn}`" class="wm-notice is-warning">
+          {{ warn }}
+        </div>
 
         <div class="wm-list-header">
           <span class="wm-list-title">
@@ -187,12 +190,13 @@
         <div class="wm-preview-bar">
           <div class="wm-page-nav">
             <el-button-group size="small">
-              <el-button :disabled="page <= 1" @click="page--">上一页</el-button>
-              <el-button :disabled="page >= totalPages" @click="page++">下一页</el-button>
+              <el-button :disabled="busy || detecting || page <= 1" @click="page--">上一页</el-button>
+              <el-button :disabled="busy || detecting || page >= totalPages" @click="page++">下一页</el-button>
             </el-button-group>
             <el-input-number
               v-model="page"
               size="small"
+              :disabled="busy || detecting"
               :min="1"
               :max="totalPages || 1"
               controls-position="right"
@@ -332,6 +336,9 @@ const focusedId = ref('')
 const scannedPages = ref([])
 const scanOnlyWarning = ref('')
 const hasDigitalSignatures = ref(false)
+const detectWarnings = ref([])
+const removeWarnings = ref([])
+const activeWarnings = computed(() => [...new Set([...detectWarnings.value, ...removeWarnings.value])])
 const scope = ref('all')
 const pageText = ref('')
 
@@ -343,6 +350,7 @@ const removedPreviewError = ref('')
 
 let detectToken = 0
 let previewToken = 0
+let removeToken = 0
 
 function candidatePresentOnPage(item, pageNum) {
   if (Array.isArray(item.pages) && item.pages.length > 0) {
@@ -405,37 +413,85 @@ const pageStatusClass = computed(() => {
   return 'is-muted'
 })
 
+function applyDetectionPayload(data, { resetPage = false } = {}) {
+  totalPages.value = Number(data.totalPages || 0)
+  const nextCandidates = Array.isArray(data.candidates) ? data.candidates : []
+  candidates.value = nextCandidates
+  selectedIds.value = nextCandidates.filter((c) => c.defaultSelected).map((c) => c.id)
+  focusedId.value = nextCandidates[0]?.id || ''
+  scannedPages.value = Array.isArray(data.scannedPages) ? data.scannedPages : []
+  scanOnlyWarning.value = data.scanOnlyWarning || ''
+  hasDigitalSignatures.value = Boolean(data.hasDigitalSignatures)
+  detectWarnings.value = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : []
+  removeWarnings.value = []
+  if (nextCandidates[0]?.samplePages?.length) {
+    page.value = Math.min(Math.max(1, nextCandidates[0].samplePages[0]), totalPages.value || 1)
+  } else if (resetPage) {
+    page.value = 1
+  } else {
+    page.value = Math.min(Math.max(1, page.value), totalPages.value || 1)
+  }
+}
+
 async function loadFile(path) {
-  if (!path) return false
-  file.value = path
-  output.value = ''
-  detectError.value = ''
-  candidates.value = []
-  selectedIds.value = []
-  focusedId.value = ''
-  scannedPages.value = []
-  scanOnlyWarning.value = ''
-  hasDigitalSignatures.value = false
-  page.value = 1
-  totalPages.value = 0
-  previewMode.value = 'original'
-  removedPreviewUrl.value = ''
-  await runDetect()
-  return true
+  if (!path || busy.value) return false
+  const token = ++detectToken
+  detecting.value = true
+  try {
+    const res = await tauriCallSafe('detect_pdf_watermarks', {
+      args: {
+        inputPath: path,
+        mode: detectMode.value,
+      },
+    })
+    if (token !== detectToken) return false
+    if (!res.ok) {
+      const msg = userFacingError(res.error, '水印检测失败，已保留当前文件与设置')
+      if (!file.value) detectError.value = msg
+      ElMessage.error(msg)
+      return false
+    }
+    previewToken += 1
+    removeToken += 1
+    file.value = path
+    outputDir.value = ''
+    output.value = ''
+    scope.value = 'all'
+    pageText.value = ''
+    detectError.value = ''
+    previewMode.value = 'original'
+    removedPreviewUrl.value = ''
+    removedPreviewError.value = ''
+    removedPreviewCount.value = 0
+    removedPreviewLoading.value = false
+    applyDetectionPayload(res.data || {}, { resetPage: true })
+    return true
+  } finally {
+    if (token === detectToken) detecting.value = false
+  }
 }
 
 async function setDetectMode(mode) {
   if (detectMode.value === mode || detecting.value || busy.value) return
+  previewToken += 1
+  previewMode.value = 'original'
+  removedPreviewUrl.value = ''
+  removedPreviewError.value = ''
+  removedPreviewCount.value = 0
+  removedPreviewLoading.value = false
   detectMode.value = mode
   await runDetect()
 }
 
 async function runDetect() {
-  if (!file.value) return
+  if (!file.value || busy.value) return false
   const token = ++detectToken
+  previewToken += 1
   detecting.value = true
   detectError.value = ''
   output.value = ''
+  removeWarnings.value = []
+  removedPreviewLoading.value = false
   try {
     const res = await tauriCallSafe('detect_pdf_watermarks', {
       args: {
@@ -443,36 +499,29 @@ async function runDetect() {
         mode: detectMode.value,
       },
     })
-    if (token !== detectToken) return
+    if (token !== detectToken) return false
     if (!res.ok) {
       detectError.value = userFacingError(res.error, '水印检测失败')
       candidates.value = []
       selectedIds.value = []
       scannedPages.value = []
-      return
+      detectWarnings.value = []
+      return false
     }
-    const data = res.data || {}
-    totalPages.value = Number(data.totalPages || 0)
-    page.value = Math.min(Math.max(1, page.value), totalPages.value || 1)
-    candidates.value = Array.isArray(data.candidates) ? data.candidates : []
-    selectedIds.value = candidates.value.filter((c) => c.defaultSelected).map((c) => c.id)
-    focusedId.value = candidates.value[0]?.id || ''
-    scannedPages.value = Array.isArray(data.scannedPages) ? data.scannedPages : []
-    scanOnlyWarning.value = data.scanOnlyWarning || ''
-    hasDigitalSignatures.value = Boolean(data.hasDigitalSignatures)
-    if (candidates.value[0]?.samplePages?.length) {
-      page.value = candidates.value[0].samplePages[0]
-    }
+    applyDetectionPayload(res.data || {})
+    return true
   } finally {
     if (token === detectToken) detecting.value = false
   }
 }
 
 async function refreshRemovedPreview() {
-  if (!file.value || !selectedIds.value.length || previewMode.value === 'original') {
+  if (!file.value || !selectedIds.value.length || previewMode.value === 'original' || detecting.value) {
+    previewToken += 1
     removedPreviewUrl.value = ''
     removedPreviewError.value = ''
     removedPreviewCount.value = 0
+    removedPreviewLoading.value = false
     return
   }
   const token = ++previewToken
@@ -502,16 +551,30 @@ async function refreshRemovedPreview() {
 }
 
 watch([previewMode, page, () => selectedIds.value.join(','), detectMode], () => {
+  if (detecting.value) return
   if (previewMode.value !== 'original') {
     if (!selectedIds.value.length) {
       previewMode.value = 'original'
       return
     }
-    refreshRemovedPreview()
+    void refreshRemovedPreview()
+  }
+})
+
+watch([() => selectedIds.value.join(','), scope, pageText, outputDir, detectMode], () => {
+  output.value = ''
+  removeWarnings.value = []
+})
+
+watch(page, () => {
+  if (scope.value === 'current') {
+    output.value = ''
+    removeWarnings.value = []
   }
 })
 
 async function selectFile() {
+  if (busy.value || detecting.value) return
   const picked = await open({
     multiple: false,
     filters: [{ name: 'PDF', extensions: ['pdf'] }],
@@ -522,6 +585,7 @@ async function selectFile() {
 }
 
 async function selectDirectory() {
+  if (busy.value) return
   const picked = await open({
     title: '选择去水印输出文件夹（仅选择文件夹）',
     directory: true,
@@ -533,10 +597,16 @@ async function selectDirectory() {
 }
 
 function clearFile() {
+  if (busy.value) return
   detectToken += 1
   previewToken += 1
+  removeToken += 1
+  detecting.value = false
   file.value = ''
+  outputDir.value = ''
   output.value = ''
+  scope.value = 'all'
+  pageText.value = ''
   totalPages.value = 0
   page.value = 1
   candidates.value = []
@@ -546,11 +616,17 @@ function clearFile() {
   detectError.value = ''
   scanOnlyWarning.value = ''
   hasDigitalSignatures.value = false
+  detectWarnings.value = []
+  removeWarnings.value = []
   previewMode.value = 'original'
   removedPreviewUrl.value = ''
+  removedPreviewError.value = ''
+  removedPreviewCount.value = 0
+  removedPreviewLoading.value = false
 }
 
 function toggleCandidate(id, checked) {
+  if (busy.value || detecting.value) return
   if (checked) {
     if (!selectedIds.value.includes(id)) selectedIds.value = [...selectedIds.value, id]
   } else {
@@ -559,6 +635,7 @@ function toggleCandidate(id, checked) {
 }
 
 function focusCandidate(item) {
+  if (busy.value || detecting.value) return
   focusedId.value = item.id
   if (!candidatePresentOnPage(item, page.value) && item.samplePages?.length) {
     page.value = item.samplePages[0]
@@ -566,16 +643,17 @@ function focusCandidate(item) {
 }
 
 function selectAllCandidates() {
+  if (busy.value || detecting.value) return
   selectedIds.value = candidates.value.map((c) => c.id)
 }
 
 function clearSelectedCandidates() {
+  if (busy.value || detecting.value) return
   selectedIds.value = []
 }
 
 async function switchToDeepMode() {
-  detectMode.value = 'deep'
-  await runDetect()
+  await setDetectMode('deep')
 }
 
 function resolveTargetPages() {
@@ -590,10 +668,12 @@ function resolveTargetPages() {
 }
 
 async function confirmRemove() {
-  if (!file.value || !selectedIds.value.length) return
+  if (busy.value || detecting.value || !file.value || !selectedIds.value.length) return
   const pages = resolveTargetPages()
   if (pages === undefined) return
+  const token = ++removeToken
   busy.value = true
+  removeWarnings.value = []
   try {
     const res = await tauriCallSafe('remove_pdf_watermarks', {
       args: {
@@ -604,16 +684,22 @@ async function confirmRemove() {
         pages,
       },
     })
+    if (token !== removeToken) return
     if (!res.ok) {
       ElMessage.error(userFacingError(res.error, '移除水印失败'))
       return
     }
     output.value = res.data?.outputPath || ''
+    removeWarnings.value = Array.isArray(res.data?.warnings) ? res.data.warnings.filter(Boolean) : []
     const modified = Number(res.data?.pagesModified || 0)
     const removed = Number(res.data?.removedOccurrences || 0)
-    ElMessage.success(`已无损移除 ${removed} 处水印对象（影响 ${modified} 页）`)
+    if (removeWarnings.value.length) {
+      ElMessage.warning(`已移除 ${removed} 处水印对象（影响 ${modified} 页），请注意侧栏提示`)
+    } else {
+      ElMessage.success(`已移除 ${removed} 处水印对象（影响 ${modified} 页）`)
+    }
   } finally {
-    busy.value = false
+    if (token === removeToken) busy.value = false
   }
 }
 
@@ -629,6 +715,7 @@ defineExpose({
   loadFile,
   clearFile,
   runDetect,
+  setDetectMode,
   toggleCandidate,
   selectAllCandidates,
   clearSelectedCandidates,
@@ -642,8 +729,11 @@ defineExpose({
   scope,
   pageText,
   page,
+  outputDir,
   previewMode,
   removedPreviewUrl,
+  removedPreviewLoading,
+  activeWarnings,
   output,
 })
 </script>

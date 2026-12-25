@@ -1,7 +1,7 @@
 <template>
   <div class="scene-illustration" :class="[`type--${type}`, `scene--${scene}`, { 'is-active': active }]">
-    <!-- ==================== PDF CROP ==================== -->
-    <template v-if="scene === 'pdf-crop'">
+    <!-- ==================== PDF CROP / WATERMARK ==================== -->
+    <template v-if="scene === 'pdf-crop' || scene === 'pdf-watermark'">
       <svg v-if="type === 'source'" viewBox="0 0 100 120" class="illus-svg" fill="none" aria-hidden="true">
         <rect
           x="14"

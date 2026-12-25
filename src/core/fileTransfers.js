@@ -1,8 +1,9 @@
 import { MARKDOWN_INPUT_EXTENSIONS } from '../modules/markdown-convert/composables/conversionCapabilities.js'
+import { SUPPORTED_IMAGE_EXTENSIONS } from './imageImportPreflight.js'
 
 const PDF = ['pdf'],
-  DOCUMENTS = ['pdf', 'doc', 'docx', 'docm', 'png', 'jpg', 'jpeg', 'webp', 'bmp']
-const IMAGES = ['png', 'jpg', 'jpeg', 'webp', 'bmp']
+  IMAGES = [...SUPPORTED_IMAGE_EXTENSIONS],
+  DOCUMENTS = ['pdf', 'doc', 'docx', 'docm', ...IMAGES]
 export const FILE_TRANSFER_TARGETS = Object.freeze([
   { id: 'pdf-merge', label: 'PDF 合并', route: { name: 'pdf-tools', params: { tab: 'merge' } }, extensions: DOCUMENTS },
   { id: 'evidence-merge', label: '分项证据合并', route: { name: 'evidence-pdf' }, extensions: DOCUMENTS },

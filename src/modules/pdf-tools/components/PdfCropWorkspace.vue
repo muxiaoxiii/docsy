@@ -162,7 +162,14 @@
       <div class="crop-preview">
         <PdfJsPreview :file-path="file" :page="page" compact
           ><template #default
-            ><div ref="surface" class="crop-surface" @pointermove="move" @pointerup="end" @pointercancel="end">
+            ><div
+              ref="surface"
+              class="crop-surface"
+              @pointermove="move"
+              @pointerup="end"
+              @pointercancel="end"
+              @lostpointercapture="end"
+            >
               <div class="selection" :style="selectionStyle" @pointerdown.stop.prevent="start($event, 'move')">
                 <button
                   v-for="h in handles"
@@ -186,7 +193,7 @@
   </ToolWorkspaceShell>
 </template>
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage } from 'element-plus'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
@@ -263,9 +270,13 @@ const cropMetrics = computed(() => {
     isFullPage: l === 0 && t === 0 && r === 1 && b === 1,
   }
 })
+const MIN_CROP_SPAN = 0.05
 let drag = null
-watch([box, scope, pageText, page, cropPpiPreset, customPpi], () => {
+watch([box, scope, pageText, page, cropPpiPreset, customPpi, outputDir], () => {
   output.value = ''
+})
+onBeforeUnmount(() => {
+  end()
 })
 let loadRequest = 0
 function clearFile() {
@@ -296,14 +307,18 @@ async function loadFile(path) {
   outputDir.value = parentDir(path)
   total.value = Number(result.data)
   page.value = 1
+  scope.value = 'current'
+  pageText.value = ''
   box.value = [0, 0, 1, 1]
   return true
 }
 async function selectFile() {
+  if (busy.value) return
   const p = await open({ filters: [{ name: 'PDF', extensions: ['pdf'] }] })
   if (p) await loadFile(Array.isArray(p) ? p[0] : p)
 }
 async function selectDirectory() {
+  if (busy.value) return
   const p = await open({
     title: '选择裁剪输出文件夹（仅选择文件夹）',
     directory: true,
@@ -312,26 +327,39 @@ async function selectDirectory() {
 }
 function start(e, handle) {
   if (busy.value || e.button !== 0 || !surface.value) return
-  surface.value.setPointerCapture(e.pointerId)
+  const bounds = surface.value.getBoundingClientRect()
+  if (!(bounds.width > 0) || !(bounds.height > 0)) return
+  surface.value.setPointerCapture?.(e.pointerId)
   drag = {
     id: e.pointerId,
     handle,
     x: e.clientX,
     y: e.clientY,
-    bounds: surface.value.getBoundingClientRect(),
+    bounds,
     box: [...box.value],
   }
 }
 function move(e) {
-  if (!drag || drag.id !== e.pointerId) return
+  if (!drag || drag.id !== e.pointerId || !(drag.bounds.width > 0) || !(drag.bounds.height > 0)) return
   box.value = dragCrop(
     drag.box,
     drag.handle,
     (e.clientX - drag.x) / drag.bounds.width,
     (e.clientY - drag.y) / drag.bounds.height,
+    MIN_CROP_SPAN,
+    MIN_CROP_SPAN,
   )
 }
 function end() {
+  if (drag && surface.value?.releasePointerCapture) {
+    try {
+      if (!surface.value.hasPointerCapture || surface.value.hasPointerCapture(drag.id)) {
+        surface.value.releasePointerCapture(drag.id)
+      }
+    } catch {
+      // Ignore already-released pointer captures
+    }
+  }
   drag = null
 }
 function nudge(e, handle) {
@@ -340,9 +368,10 @@ function nudge(e, handle) {
   e.preventDefault()
   const [x, y] = steps[e.key]
   const n = e.shiftKey ? 0.01 : 0.001
-  box.value = dragCrop(box.value, handle, x * n, y * n)
+  box.value = dragCrop(box.value, handle, x * n, y * n, MIN_CROP_SPAN, MIN_CROP_SPAN)
 }
 async function exportPdf() {
+  if (busy.value || !file.value || !total.value) return
   let pages
   if (scope.value === 'current') pages = [page.value]
   else if (scope.value === 'custom') pages = parsePageSelection(pageText.value, total.value)
@@ -378,7 +407,6 @@ async function openOutputFile() {
 async function openOutputFolder() {
   if (output.value) await openPathWithFeedback(parentDir(output.value), '无法打开输出文件夹')
 }
-const MIN_CROP_SPAN = 0.05
 function setMarginPct(edge, rawPct) {
   if (busy.value) return
   const pct = Math.max(0, Math.min(95, Math.round(Number(rawPct) || 0)))
@@ -403,6 +431,10 @@ defineExpose({
   getPath: () => file.value,
   isBusy: () => busy.value,
   box,
+  scope,
+  pageText,
+  outputDir,
+  output,
   cropMetrics,
   cropPpiPreset,
   customPpi,
@@ -541,6 +573,7 @@ defineExpose({
 .n {
   top: -8px;
   left: 50%;
+  transform: translateX(-50%);
   cursor: ns-resize;
 }
 .ne {
@@ -551,6 +584,7 @@ defineExpose({
 .e {
   right: -8px;
   top: 50%;
+  transform: translateY(-50%);
   cursor: ew-resize;
 }
 .se {
@@ -561,6 +595,7 @@ defineExpose({
 .s {
   bottom: -8px;
   left: 50%;
+  transform: translateX(-50%);
   cursor: ns-resize;
 }
 .sw {
@@ -571,6 +606,7 @@ defineExpose({
 .w {
   left: -8px;
   top: 50%;
+  transform: translateY(-50%);
   cursor: ew-resize;
 }
 @media (max-width: 850px) {

@@ -147,6 +147,7 @@ const props = defineProps({
         'pdf-anticopy',
         'pdf-extract',
         'pdf-crop',
+        'pdf-watermark',
         'pdf-long-slice',
         'evidence',
         'template',
@@ -259,6 +260,15 @@ const SCENE_CONFIGS = {
     defaultTitle: '添加需保护的 PDF 文档',
     defaultDesc: '按所选模式限制直接复制；无法保证阻止截图或 OCR，处理后请核对阅读效果',
     actionLabel: '添加文件',
+  },
+  'pdf-watermark': {
+    sourceBadge: '含水印 PDF',
+    targetBadge: '洁净 PDF',
+    busyTitle: 'Doclet 正在识别与清除水印…',
+    busyDesc: '分析标准水印与内容流重复对象，按所选候选项移除水印',
+    defaultTitle: '选择需要检测水印的 PDF',
+    defaultDesc: '支持标准水印及直接嵌入页面内容流的非标准文字、图片和半透明水印',
+    actionLabel: '选择 PDF 文件',
   },
   'pdf-long-slice': {
     sourceBadge: '长图 / PDF',

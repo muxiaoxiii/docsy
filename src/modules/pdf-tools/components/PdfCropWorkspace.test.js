@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 
 vi.mock('vue', async (original) => ({
   ...(await original()),
+  onBeforeUnmount: vi.fn(),
   useSSRContext: () => ({ modules: new Set() }),
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn() }))
@@ -64,13 +66,15 @@ describe('PdfCropWorkspace', () => {
     expect(exposed.box.value).toEqual([0, 0, 1, 1])
   })
 
-  it('按选定裁剪坐标与页码导出裁剪后的 PDF', async () => {
-    getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 4 })
+  it('按选定裁剪坐标与页码导出裁剪后的 PDF，且修改 outputDir 会清空过期输出，切换文件重置 scope/pageText', async () => {
+    getPdfPageCount.mockResolvedValueOnce({ ok: true, data: 4 }).mockResolvedValueOnce({ ok: true, data: 8 })
     tauriCallSafe.mockResolvedValueOnce({ ok: true, data: '/docs/sample_cropped.pdf' })
 
     const exposed = {}
     PdfCropWorkspace.setup({}, { expose: (api) => Object.assign(exposed, api) })
     await exposed.loadFile('/docs/sample.pdf')
+    exposed.scope.value = 'custom'
+    exposed.pageText.value = '1-2'
     exposed.box.value = [0.1, 0.15, 0.85, 0.9]
     await exposed.exportPdf()
 
@@ -78,13 +82,24 @@ describe('PdfCropWorkspace', () => {
       args: {
         inputPath: '/docs/sample.pdf',
         outputDir: '/docs',
-        pages: [1],
+        pages: [1, 2],
         left: 0.1,
         top: 0.15,
         right: 0.85,
         bottom: 0.9,
       },
     })
+    expect(exposed.output.value).toBe('/docs/sample_cropped.pdf')
+
+    // 变更输出目录必须清空旧输出链接（E2-45）
+    exposed.outputDir.value = '/other'
+    await nextTick()
+    expect(exposed.output.value).toBe('')
+
+    // 加载新文件必须重置 scope 和 pageText（E2-45）
+    await exposed.loadFile('/docs/next.pdf')
+    expect(exposed.scope.value).toBe('current')
+    expect(exposed.pageText.value).toBe('')
   })
 
   it('支持精确百分比边距输入与快捷裁剪预设', async () => {
