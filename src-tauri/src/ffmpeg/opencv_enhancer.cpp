@@ -40,9 +40,11 @@ int docsy_opencv_compare_luma(const unsigned char* previous,
         cv::magnitude(previous_x, previous_y, previous_edges);
         cv::magnitude(current_x, current_y, current_edges);
 
+        cv::Mat hann;
+        cv::createHanningWindow(hann, previous_edges.size(), CV_32F);
         double response = 0.0;
         const cv::Point2d shift =
-            cv::phaseCorrelate(previous_edges, current_edges, cv::noArray(), &response);
+            cv::phaseCorrelate(previous_edges, current_edges, hann, &response);
         if (!std::isfinite(response) || !std::isfinite(shift.x) || !std::isfinite(shift.y)) {
             return 0;
         }

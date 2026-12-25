@@ -301,6 +301,13 @@ pub fn command_output_with_idle_timeout(
 
     loop {
         drain_output_chunks(&rx, &mut stdout, &mut stderr, &mut last_activity);
+        if let Err(cancel_err) = crate::operations::check_current_cancelled() {
+            child.kill().ok();
+            child.wait().ok();
+            join_reader(stdout_reader);
+            join_reader(stderr_reader);
+            return Err(cancel_err);
+        }
         if child.try_wait()?.is_some() {
             let status = child.wait()?;
             join_reader(stdout_reader);
@@ -320,7 +327,7 @@ pub fn command_output_with_idle_timeout(
             drain_output_chunks(&rx, &mut stdout, &mut stderr, &mut last_activity);
             anyhow::bail!("命令连续 {} 秒没有输出，已中止", idle_timeout.as_secs());
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(30));
     }
 }
 
@@ -364,8 +371,18 @@ fn drain_output_chunks(
 ) {
     while let Ok(chunk) = receiver.try_recv() {
         match chunk {
-            OutputChunk::Stdout(bytes) => stdout.extend(bytes),
-            OutputChunk::Stderr(bytes) => stderr.extend(bytes),
+            OutputChunk::Stdout(bytes) => {
+                let remaining = MAX_CAPTURED_OUTPUT_BYTES.saturating_sub(stdout.len());
+                if remaining > 0 {
+                    stdout.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+                }
+            }
+            OutputChunk::Stderr(bytes) => {
+                let remaining = MAX_CAPTURED_OUTPUT_BYTES.saturating_sub(stderr.len());
+                if remaining > 0 {
+                    stderr.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
+                }
+            }
         }
         *last_activity = Instant::now();
     }

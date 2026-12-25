@@ -1,12 +1,66 @@
 use crate::external::ExternalTool;
 use anyhow::{Context, Result};
-use std::io::{BufRead, BufReader};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FFMPEG_EXTRACT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MAX_FFMPEG_STDERR_BYTES: usize = 64 * 1024;
+static FFMPEG_OP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempPrefixGuard {
+    output_dir: PathBuf,
+    temp_prefix: String,
+    active: bool,
+}
+
+impl TempPrefixGuard {
+    fn new(output_dir: PathBuf, temp_prefix: String) -> Self {
+        Self {
+            output_dir,
+            temp_prefix,
+            active: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for TempPrefixGuard {
+    fn drop(&mut self) {
+        if self.active {
+            cleanup_temp_files(&self.output_dir, &self.temp_prefix);
+        }
+    }
+}
+
+struct SubprocessPidGuard {
+    op_id: String,
+}
+
+impl SubprocessPidGuard {
+    fn register(pid: u32) -> Self {
+        let seq = FFMPEG_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let op_id = format!("ffmpeg_extract:{}:{seq}", std::process::id());
+        if let Some(registry) = crate::get_subprocess_registry() {
+            registry.register(&op_id, pid);
+        }
+        Self { op_id }
+    }
+}
+
+impl Drop for SubprocessPidGuard {
+    fn drop(&mut self) {
+        if let Some(registry) = crate::get_subprocess_registry() {
+            registry.unregister(&self.op_id);
+        }
+    }
+}
 
 pub fn extract(
     args: &serde_json::Value,
@@ -24,6 +78,16 @@ pub fn extract(
     if !input_path.exists() {
         anyhow::bail!("视频文件不存在: {}", input);
     }
+    // Resolve absolute input path before setting child current_dir(&output_dir)
+    let abs_input = std::fs::canonicalize(input_path).unwrap_or_else(|_| {
+        if input_path.is_absolute() {
+            input_path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(input_path)
+        }
+    });
 
     let output_dir = output_dir_for(input_path, args)?;
     std::fs::create_dir_all(&output_dir).context("创建抽帧输出目录失败")?;
@@ -31,15 +95,19 @@ pub fn extract(
     let format = normalized_format(args);
     let prefix = output_prefix_for(input_path, args);
     let run_id = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
-    let temp_prefix = format!(".docsy_tmp_{run_id}");
-    let output_pattern = output_dir.join(format!("{temp_prefix}_%06d.{format}"));
+    let seq = FFMPEG_OP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_prefix = format!(".docsy_tmp_{run_id}_{seq}");
+    let mut temp_guard = TempPrefixGuard::new(output_dir.clone(), temp_prefix.clone());
+    // Pass only a relative filename pattern with current_dir(&output_dir) so `%` in
+    // parent directories or video names never breaks FFmpeg's image2 sequence muxer.
+    let relative_output_pattern = format!("{temp_prefix}_%06d.{format}");
     let fps = args.get("fps").and_then(|v| v.as_f64()).unwrap_or(1.0);
     if !fps.is_finite() || fps <= 0.0 {
         anyhow::bail!("抽帧频率必须大于 0");
     }
     let time_range = time_range_args(args)?;
 
-    let drawtext = drawtext_filter(args);
+    let drawtext = drawtext_filter(args, time_range.start.unwrap_or(0.0));
     let bin = if drawtext.is_some() {
         ffmpeg.binary_path_with_drawtext().map_err(|error| {
             anyhow::anyhow!(
@@ -55,12 +123,13 @@ pub fn extract(
     }
 
     let mut cmd = crate::external::hidden_command(&bin);
-    cmd.arg("-hide_banner").arg("-y");
+    cmd.current_dir(&output_dir);
+    cmd.arg("-nostdin").arg("-hide_banner").arg("-y");
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
     if let Some(start) = time_range.start {
         cmd.arg("-ss").arg(format_seconds_arg(start));
     }
-    cmd.arg("-i").arg(input_path);
+    cmd.arg("-i").arg(&abs_input);
     if let Some(duration) = time_range.duration {
         cmd.arg("-t").arg(format_seconds_arg(duration));
     }
@@ -77,38 +146,43 @@ pub fn extract(
         _ => {}
     }
 
-    cmd.arg(&output_pattern);
+    cmd.arg(&relative_output_pattern);
 
     let mut child = cmd.spawn().context("启动 ffmpeg 进程失败")?;
-    let stderr = child.stderr.take().context("无法捕获 ffmpeg stderr")?;
+    let _pid_guard = SubprocessPidGuard::register(child.id());
+    let mut stderr = child.stderr.take().context("无法捕获 ffmpeg stderr")?;
 
-    // 独立线程逐行读取 stderr
-    let (tx, rx) = mpsc::channel::<String>();
+    // Raw chunk reader updates activity timestamp on `\r`-only FFmpeg progress updates
+    // and tolerates non-UTF-8 bytes while capping retained stderr at 64 KiB.
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
+    let reader_activity = Arc::clone(&last_activity_ms);
     let stderr_thread = std::thread::spawn(move || {
-        let reader = BufReader::new(stderr);
-        for line in reader.lines() {
-            match line {
-                Ok(line) => {
-                    if tx.send(line).is_err() {
-                        break;
+        let mut retained = Vec::new();
+        let mut buf = [0_u8; 8192];
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    reader_activity.store(elapsed_ms, Ordering::Relaxed);
+                    let remaining = MAX_FFMPEG_STDERR_BYTES.saturating_sub(retained.len());
+                    if remaining > 0 {
+                        retained.extend_from_slice(&buf[..n.min(remaining)]);
                     }
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
+        retained
     });
 
-    // 主循环：检查取消 + 空闲超时 + 进度解析
-    let mut last_activity = Instant::now();
-    let mut stderr_lines: Vec<String> = Vec::new();
-
+    // Main poll loop: always checks cancel + idle timeout + try_wait (never blocks on child.wait())
     let exit_status = loop {
-        // 检查取消
         if token.is_cancelled() {
             let _ = child.kill();
             let _ = child.wait();
             let _ = stderr_thread.join();
-            cleanup_temp_files(&output_dir, &temp_prefix);
             return Ok(serde_json::json!({
                 "cancelled": true,
                 "count": 0,
@@ -116,67 +190,34 @@ pub fn extract(
             }));
         }
 
-        // 非阻塞接收 stderr 行
-        match rx.try_recv() {
-            Ok(line) => {
-                last_activity = Instant::now();
-                if stderr_lines.len() < 1000 {
-                    stderr_lines.push(line);
-                } else if stderr_lines.len() == 1000 {
-                    stderr_lines.push("... (stderr truncated)".to_string());
-                }
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                // 检查空闲超时
-                if last_activity.elapsed() > FFMPEG_EXTRACT_IDLE_TIMEOUT {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = stderr_thread.join();
-                    cleanup_temp_files(&output_dir, &temp_prefix);
-                    anyhow::bail!(
-                        "ffmpeg 抽帧超时：{}秒内无输出",
-                        FFMPEG_EXTRACT_IDLE_TIMEOUT.as_secs()
-                    );
-                }
+        let now_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let last_ms = last_activity_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last_ms) > FFMPEG_EXTRACT_IDLE_TIMEOUT.as_millis() as u64 {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_thread.join();
+            anyhow::bail!(
+                "ffmpeg 抽帧超时：{}秒内无输出",
+                FFMPEG_EXTRACT_IDLE_TIMEOUT.as_secs()
+            );
+        }
 
-                // 检查子进程是否已退出
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        break status;
-                    }
-                    Ok(None) => {
-                        // 进程仍在运行，短暂休眠避免忙等
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(e) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        let _ = stderr_thread.join();
-                        cleanup_temp_files(&output_dir, &temp_prefix);
-                        anyhow::bail!("检查 ffmpeg 进程状态失败: {}", e);
-                    }
-                }
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                // stderr 线程结束，等待子进程退出
-                match child.wait() {
-                    Ok(status) => {
-                        break status;
-                    }
-                    Err(e) => {
-                        cleanup_temp_files(&output_dir, &temp_prefix);
-                        anyhow::bail!("等待 ffmpeg 进程退出失败: {}", e);
-                    }
-                }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_thread.join();
+                anyhow::bail!("检查 ffmpeg 进程状态失败: {}", e);
             }
         }
     };
 
-    let _ = stderr_thread.join();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
 
     if !exit_status.success() {
-        cleanup_temp_files(&output_dir, &temp_prefix);
-        let stderr_text = stderr_lines.join("\n");
+        let stderr_text = String::from_utf8_lossy(&stderr_bytes);
         anyhow::bail!("ffmpeg 抽帧失败: {}", stderr_text.trim());
     }
 
@@ -188,6 +229,7 @@ pub fn extract(
         fps,
         time_range.start.unwrap_or(0.0),
     )?;
+    temp_guard.disarm();
     Ok(serde_json::json!({
         "output_dir": output_dir.display().to_string(),
         "count": frames.len(),
@@ -234,8 +276,8 @@ fn time_range_args(args: &serde_json::Value) -> Result<TimeRange> {
         }
     }
     if let Some(value) = end {
-        if !value.is_finite() || value < 0.0 {
-            anyhow::bail!("结束时间不能为负数");
+        if !value.is_finite() || value <= 0.0 {
+            anyhow::bail!("结束时间必须大于 0");
         }
     }
     let duration = match (start, end) {
@@ -351,7 +393,7 @@ fn jpeg_qscale(quality: u64) -> u64 {
     31 - ((quality - 1) * 29 / 99)
 }
 
-fn drawtext_filter(args: &serde_json::Value) -> Option<String> {
+fn drawtext_filter(args: &serde_json::Value, start_offset_seconds: f64) -> Option<String> {
     let ts = args.get("timestamp")?;
     if !ts.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
         return None;
@@ -375,8 +417,14 @@ fn drawtext_filter(args: &serde_json::Value) -> Option<String> {
         _ => ("16", "16"),
     };
 
+    let pts_expr = if start_offset_seconds > 0.0 {
+        format!("%{{pts\\:hms\\:{:.3}}}", start_offset_seconds)
+    } else {
+        "%{pts\\:hms}".to_string()
+    };
+
     Some(format!(
-        "drawtext=text='%{{pts\\:hms}}':x={x}:y={y}:fontcolor={color}:fontsize=24:box=1:boxcolor=black@0.45:boxborderw=6"
+        "drawtext=text='{pts_expr}':x={x}:y={y}:fontcolor={color}:fontsize=24:box=1:boxcolor=black@0.45:boxborderw=6"
     ))
 }
 
@@ -392,6 +440,10 @@ fn list_output_frames_path(dir: &Path) -> Result<Vec<String>> {
         if !path.is_file() {
             continue;
         }
+        let name = path.file_name().and_then(|v| v.to_str()).unwrap_or("");
+        if name.starts_with('.') {
+            continue;
+        }
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
@@ -401,7 +453,7 @@ fn list_output_frames_path(dir: &Path) -> Result<Vec<String>> {
             frames.push(path.display().to_string());
         }
     }
-    frames.sort();
+    frames.sort_by(|a, b| crate::sort_utils::natural_cmp(a, b));
     Ok(frames)
 }
 
@@ -562,5 +614,87 @@ mod tests {
             ]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drawtext_filter_includes_start_offset_for_seeked_ranges() {
+        let args = serde_json::json!({
+            "timestamp": { "enabled": true, "position": "bottom-right", "color": "yellow" }
+        });
+        let zero = drawtext_filter(&args, 0.0).unwrap();
+        assert!(zero.contains("%{pts\\:hms}"));
+        let shifted = drawtext_filter(&args, 65.5).unwrap();
+        assert!(shifted.contains("%{pts\\:hms\\:65.500}"));
+    }
+
+    #[test]
+    fn list_output_frames_skips_hidden_temp_files_and_uses_natural_sort() {
+        let dir = crate::util::fs::temp_named_path("docsy-list-natural", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        for name in [".docsy_tmp_0001.jpg", "._apple.jpg", "frame_10.jpg", "frame_2.jpg"] {
+            std::fs::write(dir.join(name), b"stub").unwrap();
+        }
+        let listed = list_output_frames(dir.to_str().unwrap()).unwrap();
+        assert_eq!(
+            listed,
+            vec![
+                dir.join("frame_2.jpg").display().to_string(),
+                dir.join("frame_10.jpg").display().to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_zero_end_time() {
+        let err = time_range_args(&serde_json::json!({ "endTime": "0" })).unwrap_err();
+        assert!(err.to_string().contains("大于 0"), "{err}");
+    }
+
+    #[test]
+    fn real_ffmpeg_extract_handles_percent_in_dir_and_real_sample_video() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../test-pdf/视频车速/【证据3-1】2025年12月31日被告一在抖音平台发布的《毕总爆硅宝密封胶 降成本检测含白油》之区块链取证录屏.mp4",
+        );
+        if !sample.is_file() || crate::external::FfmpegTool.binary_path().is_err() {
+            return;
+        }
+        let probed = crate::ffmpeg::probe::probe_video(sample.to_str().unwrap()).unwrap();
+        assert_eq!(probed["width"].as_u64(), Some(1080));
+        assert_eq!(probed["height"].as_u64(), Some(1920));
+        assert!(probed["duration"].as_f64().unwrap() > 190.0);
+        assert!(probed["fps"].as_f64().unwrap() > 20.0);
+
+        let root = crate::util::fs::temp_named_path("docsy-ffmpeg-100%dir", "dir");
+        let out_dir = root.join("100%测试_%s_输出");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(root).unwrap();
+
+        let token = tokio_util::sync::CancellationToken::new();
+        let res = extract(
+            &serde_json::json!({
+                "input": sample.to_string_lossy(),
+                "output_dir": out_dir.to_string_lossy(),
+                "fps": 1.0,
+                "start_time": "1.0",
+                "end_time": "2.5",
+                "format": "jpg",
+                "quality": 85,
+                "filename_prefix": "证据_100%_片段"
+            }),
+            &token,
+        )
+        .unwrap();
+        assert_eq!(res["cancelled"].as_bool(), Some(false));
+        let frames = res["frames"].as_array().unwrap();
+        assert!(!frames.is_empty(), "expected at least 1 extracted frame");
+        let first_frame = Path::new(frames[0].as_str().unwrap());
+        let decoded = image::open(first_frame).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1080, 1920));
+        // Ensure zero leaked .docsy_tmp_* artifacts remain
+        for entry in std::fs::read_dir(&out_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.starts_with(".docsy_tmp_"), "leaked temp file: {name}");
+        }
     }
 }

@@ -21,7 +21,7 @@ pub fn probe_video(path: &str) -> Result<serde_json::Value> {
     command
         .args([
             "-v",
-            "quiet",
+            "error",
             "-print_format",
             "json",
             "-show_format",
@@ -32,7 +32,11 @@ pub fn probe_video(path: &str) -> Result<serde_json::Value> {
         crate::external::command_output_with_idle_timeout(&mut command, FFPROBE_IDLE_TIMEOUT)?;
 
     if !output.status.success() {
-        anyhow::bail!("ffprobe 失败");
+        let detail = crate::external::command_failure_detail(&output);
+        if detail.is_empty() {
+            anyhow::bail!("ffprobe 失败");
+        }
+        anyhow::bail!("ffprobe 失败: {detail}");
     }
 
     let info: serde_json::Value = serde_json::from_slice(&output.stdout)?;
@@ -57,17 +61,30 @@ fn flatten_probe_info(info: &serde_json::Value, path: &str) -> Result<serde_json
 
     let duration = format
         .get("duration")
-        .or_else(|| video.get("duration"))
         .and_then(parse_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(|| {
+            video
+                .get("duration")
+                .and_then(parse_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+        })
         .unwrap_or(0.0);
     let size = format.get("size").and_then(parse_u64).unwrap_or(0);
     let width = video.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
     let height = video.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
     let fps = video
         .get("avg_frame_rate")
-        .or_else(|| video.get("r_frame_rate"))
         .and_then(|v| v.as_str())
         .and_then(parse_ratio)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(|| {
+            video
+                .get("r_frame_rate")
+                .and_then(|v| v.as_str())
+                .and_then(parse_ratio)
+                .filter(|v| v.is_finite() && *v > 0.0)
+        })
         .unwrap_or(0.0);
     let codec = video
         .get("codec_name")
@@ -107,4 +124,35 @@ fn parse_ratio(value: &str) -> Option<f64> {
         return None;
     }
     Some(num / den)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_probe_info_falls_back_when_avg_frame_rate_is_zero_and_uses_stream_duration() {
+        let info = serde_json::json!({
+            "format": {
+                "duration": "N/A",
+                "size": "12345"
+            },
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "h264",
+                    "width": 1080,
+                    "height": 1920,
+                    "avg_frame_rate": "0/0",
+                    "r_frame_rate": "30000/1001",
+                    "duration": "12.5"
+                }
+            ]
+        });
+        let flat = flatten_probe_info(&info, "/tmp/vfr.mp4").unwrap();
+        assert!((flat["duration"].as_f64().unwrap() - 12.5).abs() < 0.001);
+        assert!((flat["fps"].as_f64().unwrap() - (30000.0 / 1001.0)).abs() < 0.001);
+        assert_eq!(flat["width"].as_u64(), Some(1080));
+        assert_eq!(flat["height"].as_u64(), Some(1920));
+    }
 }

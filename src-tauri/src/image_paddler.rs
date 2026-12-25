@@ -16,6 +16,9 @@ const DOCX_TRAILING_GAP_MM: f64 = 2.0;
 const DOCX_FILENAME_SAFETY_MM: f64 = 2.0;
 const PDF_FILENAME_SAFETY_MM: f64 = 0.6;
 const NOTE_MAX_LINES: usize = 3;
+const MAX_SCAN_DEPTH: usize = 32;
+const MAX_SCAN_IMAGES: usize = 10_000;
+const MAX_DOCX_LINE_TWIPS: i32 = 31_680;
 
 static TIME_PART_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\d{1,2}[:：_-]\d{2}(?:[:：_-]\d{2})?|\d+(?:\.\d+)?s|\d+m\d+s").unwrap()
@@ -434,19 +437,30 @@ fn parse_layout(
     }
 }
 
-fn scan_images_recursive(dir_path: &Path, images: &mut Vec<ImageInfo>) -> Result<()> {
+fn scan_images_recursive(dir_path: &Path, depth: usize, images: &mut Vec<ImageInfo>) -> Result<()> {
+    crate::operations::check_current_cancelled()?;
+    if depth > MAX_SCAN_DEPTH || images.len() >= MAX_SCAN_IMAGES {
+        return Ok(());
+    }
     let dir = match std::fs::read_dir(dir_path) {
         Ok(d) => d,
         Err(_) => return Ok(()),
     };
 
     for entry in dir {
+        crate::operations::check_current_cancelled()?;
+        if images.len() >= MAX_SCAN_IMAGES {
+            break;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
         };
         let path = entry.path();
-        if entry.file_type()?.is_symlink() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
             continue;
         }
         let file_name = path
@@ -458,7 +472,7 @@ fn scan_images_recursive(dir_path: &Path, images: &mut Vec<ImageInfo>) -> Result
         }
 
         if path.is_dir() {
-            let _ = scan_images_recursive(&path, images);
+            scan_images_recursive(&path, depth + 1, images)?;
         } else if path.is_file() {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 let ext_lower = ext.to_lowercase();
@@ -466,7 +480,10 @@ fn scan_images_recursive(dir_path: &Path, images: &mut Vec<ImageInfo>) -> Result
                     let file_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                     let (width, height) = match crate::util::images::oriented_dimensions(&path) {
                         Ok(dimensions) => dimensions,
-                        Err(_) => continue,
+                        Err(_) => {
+                            crate::operations::check_current_cancelled()?;
+                            continue;
+                        }
                     };
                     images.push(ImageInfo {
                         path: path.display().to_string(),
@@ -483,7 +500,7 @@ fn scan_images_recursive(dir_path: &Path, images: &mut Vec<ImageInfo>) -> Result
 
 fn scan_images(folder: &str) -> Result<Vec<ImageInfo>> {
     let mut images = Vec::new();
-    scan_images_recursive(Path::new(folder), &mut images)?;
+    scan_images_recursive(Path::new(folder), 0, &mut images)?;
     images.sort_by(|a, b| natural_cmp(&a.path, &b.path));
     Ok(images)
 }
@@ -523,6 +540,7 @@ fn scan_image_folders(folder: &str, folders: &Option<Vec<String>>) -> Result<Vec
 }
 
 fn image_info_from_path(path: &Path) -> Result<Option<ImageInfo>> {
+    crate::operations::check_current_cancelled()?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -534,7 +552,10 @@ fn image_info_from_path(path: &Path) -> Result<Option<ImageInfo>> {
     let metadata = std::fs::metadata(path)?;
     let (width, height) = match crate::util::images::oriented_dimensions(path) {
         Ok(dimensions) => dimensions,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            crate::operations::check_current_cancelled()?;
+            return Ok(None);
+        }
     };
     Ok(Some(ImageInfo {
         path: path.display().to_string(),
@@ -542,6 +563,35 @@ fn image_info_from_path(path: &Path) -> Result<Option<ImageInfo>> {
         height,
         file_size: metadata.len(),
     }))
+}
+
+fn image_info_from_path_strict(path: &Path) -> Result<ImageInfo> {
+    crate::operations::check_current_cancelled()?;
+    let display_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_else(|| path.to_str().unwrap_or(""));
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        anyhow::bail!("不支持的图片格式：{display_name}");
+    }
+    let metadata = std::fs::metadata(path)
+        .map_err(|err| anyhow::anyhow!("无法读取图片文件（{display_name}）：{err}"))?;
+    let (width, height) = crate::util::images::oriented_dimensions(path)
+        .map_err(|err| anyhow::anyhow!("无法解析图片（{display_name}）：{err}"))?;
+    if width == 0 || height == 0 {
+        anyhow::bail!("图片尺寸无效（{display_name}）");
+    }
+    Ok(ImageInfo {
+        path: path.display().to_string(),
+        width,
+        height,
+        file_size: metadata.len(),
+    })
 }
 
 fn recommend_settings(images: &[ImageInfo]) -> RecommendedSettings {
@@ -663,10 +713,14 @@ fn recommend_settings(images: &[ImageInfo]) -> RecommendedSettings {
 
 pub fn analyze(args: &AnalyzeArgs) -> Result<AnalyzeResult> {
     let images = if let Some(paths) = args.image_paths.as_ref().filter(|paths| !paths.is_empty()) {
-        paths
-            .iter()
-            .filter_map(|path| image_info_from_path(Path::new(path)).ok().flatten())
-            .collect()
+        let mut collected = Vec::with_capacity(paths.len());
+        for path in paths {
+            crate::operations::check_current_cancelled()?;
+            if let Some(info) = image_info_from_path(Path::new(path))? {
+                collected.push(info);
+            }
+        }
+        collected
     } else {
         scan_image_folders(&args.folder, &args.folders)?
     };
@@ -679,6 +733,7 @@ pub fn analyze(args: &AnalyzeArgs) -> Result<AnalyzeResult> {
 }
 
 pub fn run(args: &RunArgs) -> Result<RunResult> {
+    crate::operations::check_current_cancelled()?;
     if let Some(paths) = &args.image_paths {
         if paths.is_empty() || paths.iter().any(|path| !Path::new(path).is_file()) {
             anyhow::bail!("所选图片已被移除或列表为空，请重新分析素材后生成");
@@ -692,10 +747,10 @@ pub fn run(args: &RunArgs) -> Result<RunResult> {
             .first()
             .cloned()
             .unwrap_or_else(|| args.folder.clone());
-        let images = paths
-            .iter()
-            .filter_map(|path| image_info_from_path(Path::new(path)).ok().flatten())
-            .collect::<Vec<_>>();
+        let mut images = Vec::with_capacity(paths.len());
+        for path in &paths {
+            images.push(image_info_from_path_strict(Path::new(path))?);
+        }
         return run_images(args, images, &image_output_dir(&first));
     }
     let sources = folders_from_args(&args.folder, &args.folders);
@@ -704,13 +759,28 @@ pub fn run(args: &RunArgs) -> Result<RunResult> {
         let mut total_pages = 0_u32;
         let mut total_images = 0_u32;
         let mut warnings = Vec::new();
+        let mut page_offset = 0_usize;
         for source in sources {
+            crate::operations::check_current_cancelled()?;
             let images = scan_image_source(&source)?;
             if images.is_empty() {
                 warnings.push(format!("未在 {} 找到可排版的图片", source));
                 continue;
             }
-            let result = run_images(args, images, &image_output_dir(&source))?;
+            let effective_layout = if args.layout == "auto" {
+                recommend_settings(&images).layout
+            } else {
+                args.layout.clone()
+            };
+            let grid = parse_layout(&effective_layout, args.custom_rows, args.custom_cols);
+            let capacity = (grid.rows * grid.cols).max(1);
+            let count = images.len().div_ceil(capacity);
+            let mut file_args = args.clone();
+            file_args.page_scales = args.page_scales.as_ref().map(|scales| {
+                scales.iter().skip(page_offset).take(count).copied().collect()
+            });
+            page_offset += count;
+            let result = run_images(&file_args, images, &image_output_dir(&source))?;
             total_pages = total_pages.saturating_add(result.pages);
             total_images = total_images.saturating_add(result.images);
             warnings.extend(result.warnings);
@@ -755,9 +825,7 @@ fn run_explicit_images_per_folder(args: &RunArgs, paths: Vec<String>) -> Result<
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf();
-        let Some(info) = image_info_from_path(source)? else {
-            continue;
-        };
+        let info = image_info_from_path_strict(source)?;
         if let Some((_, images)) = groups.iter_mut().find(|(folder, _)| *folder == parent) {
             images.push(info);
         } else {
@@ -768,11 +836,16 @@ fn run_explicit_images_per_folder(args: &RunArgs, paths: Vec<String>) -> Result<
     let mut pages = 0_u32;
     let mut image_count = 0_u32;
     let mut warnings = Vec::new();
-    let grid = parse_layout(&args.layout, args.custom_rows, args.custom_cols);
-    let capacity = (grid.rows * grid.cols).max(1);
     let mut page_offset = 0;
     for (folder, images) in groups {
         crate::operations::check_current_cancelled()?;
+        let effective_layout = if args.layout == "auto" {
+            recommend_settings(&images).layout
+        } else {
+            args.layout.clone()
+        };
+        let grid = parse_layout(&effective_layout, args.custom_rows, args.custom_cols);
+        let capacity = (grid.rows * grid.cols).max(1);
         let count = images.len().div_ceil(capacity);
         let mut file_args = args.clone();
         file_args.page_scales = args.page_scales.as_ref().map(|scales|
@@ -833,12 +906,22 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
     }
     if args.margin_mm.is_some_and(|value| !value.is_finite() || !(0.0..=30.0).contains(&value))
         || args.filename_font_size_pt.is_some_and(|value| !value.is_finite())
+        || args.note_font_size_pt.is_some_and(|value| !value.is_finite())
+        || args.caption_gap_mm.is_some_and(|value| !value.is_finite())
+        || args.print_safety_pad_mm.is_some_and(|value| !value.is_finite())
         || args.fixed_width_mm.is_some_and(|value| !value.is_finite() || value <= 0.0)
+        || args
+            .page_scales
+            .as_ref()
+            .is_some_and(|scales| scales.iter().any(|v| !v.is_finite() || *v <= 0.0))
     {
-        anyhow::bail!("排版参数无效，请检查页边距、字号和图片宽度");
+        anyhow::bail!("排版参数无效，请检查页边距、字号、缩放比例和图片宽度");
     }
 
     for image in &mut images {
+        if image.width == 0 || image.height == 0 {
+            anyhow::bail!("图片尺寸无效：{}", image.path);
+        }
         let rotation = args.image_annotations.as_ref().and_then(|annotations| annotations.get(&image.path))
             .map_or(0, |annotation| annotation.rotation_degrees);
         crate::util::images::validate_rotation(rotation)?;
@@ -847,7 +930,12 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
         }
     }
 
-    let mut grid = parse_layout(&args.layout, args.custom_rows, args.custom_cols);
+    let resolved_layout = if args.layout == "auto" {
+        recommend_settings(&images).layout
+    } else {
+        args.layout.clone()
+    };
+    let mut grid = parse_layout(&resolved_layout, args.custom_rows, args.custom_cols);
     if args.output_format == "docx" && args.use_table == Some(false) {
         grid = LayoutGrid { rows: grid.rows * grid.cols, cols: 1 };
     }
@@ -956,10 +1044,7 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
         image_annotations: args.image_annotations.clone().unwrap_or_default(),
     };
     let (_, _, filename_reserve) = caption_reserve_for_page(&images, &probe);
-    let image_cell_h = cell_h - filename_reserve;
-    if image_cell_h <= 1.0 {
-        anyhow::bail!("标题或说明已占满单元格，请减少每页张数或缩小字号");
-    }
+    let image_cell_h = (cell_h - filename_reserve).max(0.0);
 
     let total_pages = images.len().div_ceil(per_page);
     reorder_images(&mut images, &grid, order_mode, args.last_page_mode.as_deref() == Some("reflow"));
@@ -1033,7 +1118,7 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
     for (index, chunk) in images.chunks(per_page).enumerate() {
         let page = layout_for_page(&config, chunk);
         let cell_height = layout_usable_h / page.grid.rows as f64;
-        if page.filename_reserve_mm + 0.1 >= cell_height {
+        if cell_height - page.filename_reserve_mm <= 1.0 {
             anyhow::bail!("第 {} 页标题或说明已占满单元格，请减少每页张数或缩小字号", index + 1);
         }
     }
@@ -1050,9 +1135,8 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
         .filter(|value| !value.is_empty())
         .map(sanitize_output_name)
         .unwrap_or_else(|| output_file_stem(&images));
-    let output_path = unique_output_path(output_dir, &format!("{output_stem}_docsy_paddler"), ext);
-
-    let staging = crate::util::fs::sibling_temp_path(&output_path, "paddler");
+    let final_stem = format!("{output_stem}_docsy_paddler");
+    let staging = crate::util::fs::sibling_temp_path(&output_dir.join(format!("{final_stem}.{ext}")), "paddler");
     let _guard = crate::util::fs::TempPathGuard::new(staging.clone());
     let warnings = match args.output_format.as_str() {
         "pdf" => generate_pdf(&images, &staging, &config)?,
@@ -1063,7 +1147,7 @@ fn run_images(args: &RunArgs, mut images: Vec<ImageInfo>, default_output_dir: &P
     };
 
     crate::operations::check_current_cancelled()?;
-    std::fs::rename(&staging, &output_path)?;
+    let output_path = publish_unique_output(&staging, output_dir, &final_stem, ext)?;
     Ok(RunResult {
         output_path: output_path.display().to_string(),
         output_paths: Vec::new(),
@@ -1344,25 +1428,105 @@ fn sanitize_output_name(name: &str) -> String {
             }
         })
         .collect();
-    let value = value.trim().trim_end_matches(['.', ' ']);
-    if value.is_empty() {
-        "images".into()
+    let trimmed = value.trim().trim_matches(['.', ' ']);
+    let mut end = trimmed.len().min(180);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let bounded = trimmed[..end].trim_matches(['.', ' ']);
+    if bounded.is_empty() {
+        return "images".into();
+    }
+    let upper = bounded.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        format!("_{bounded}")
     } else {
-        value.to_string()
+        bounded.to_string()
     }
 }
 
-// 注意：本函数有意保留本地版本，未收敛到 crate::util::fs::unique_output_path ——
-// 撞名序号格式为 `{stem}_{N}`（下划线），有测试依赖该命名（见本文件 tests：
-// `evidence_clip_docsy_paddler_2.docx`）；通用版本使用 `{stem}-{N}`。
-fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> std::path::PathBuf {
-    let mut candidate = dir.join(format!("{stem}.{ext}"));
-    let mut index = 2;
-    while candidate.exists() {
-        candidate = dir.join(format!("{stem}_{index}.{ext}"));
-        index += 1;
+/// Atomically publish a staged file under `{dir}/{stem}.{ext}` (or `{stem}_{N}.{ext}` on collision)
+/// without overwriting existing files or dangling symlinks.
+fn publish_unique_output(staging: &Path, dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
+    let try_claim = |candidate: &Path| -> std::io::Result<bool> {
+        match std::fs::hard_link(staging, candidate) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(staging);
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                // Fallback for filesystems without hard-link support (e.g. FAT32/exFAT/SMB)
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(candidate)
+                {
+                    Ok(mut dst) => {
+                        let mut src = std::fs::File::open(staging)?;
+                        std::io::copy(&mut src, &mut dst)?;
+                        dst.sync_all()?;
+                        let _ = std::fs::remove_file(staging);
+                        Ok(true)
+                    }
+                    Err(open_err) if open_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        Ok(false)
+                    }
+                    Err(open_err) => Err(open_err),
+                }
+            }
+            Err(err) => Err(err),
+        }
+    };
+
+    let first = dir.join(format!("{stem}.{ext}"));
+    if try_claim(&first)? {
+        return Ok(first);
     }
-    candidate
+    for index in 2..10_000_usize {
+        let candidate = dir.join(format!("{stem}_{index}.{ext}"));
+        if try_claim(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let fallback = dir.join(format!("{stem}_{stamp}.{ext}"));
+    if try_claim(&fallback)? {
+        return Ok(fallback);
+    }
+    anyhow::bail!("无法在输出目录分配不冲突的文件名：{}", dir.display())
 }
 
 fn pair_offsets(count: usize, rows: usize, cols: usize, mode: &str) -> Vec<&'static str> {
@@ -1448,40 +1612,77 @@ fn generate_pdf(
     let mut doc = PdfDocument::new("image_paddler");
     let mut result_warnings = Vec::new();
     let per_page = config.grid.rows * config.grid.cols;
-    let has_non_ascii_filename = images.iter().any(|image| {
+    let mut any_title = false;
+    let mut any_note = false;
+    let mut title_has_non_ascii = false;
+    let mut note_has_non_ascii = false;
+    for image in images {
         let (t, n) = resolve_image_title_and_note(&image.path, config);
-        t.iter().chain(n.iter()).any(|line| !line.is_ascii())
-    });
-    let prefers_external_filename_font = has_non_ascii_filename
-        || config.filename_font_family != "sans";
-    let filename_font = if prefers_external_filename_font {
-        load_pdf_filename_font(&mut doc, &config.filename_font_family)
-            .map(PdfFontHandle::External)
-            .or_else(|| {
-                (!has_non_ascii_filename)
-                    .then(|| PdfFontHandle::Builtin(pdf_builtin_font(&config.filename_font_family)))
-            })
+        if config.show_filename && !t.is_empty() {
+            any_title = true;
+            if t.iter().any(|line| !line.is_ascii()) {
+                title_has_non_ascii = true;
+            }
+        }
+        if !n.is_empty() {
+            any_note = true;
+            if n.iter().any(|line| !line.is_ascii()) {
+                note_has_non_ascii = true;
+            }
+        }
+    }
+
+    let filename_font = if any_title {
+        let prefers_external = title_has_non_ascii || config.filename_font_family != "sans";
+        if prefers_external {
+            load_pdf_filename_font(&mut doc, &config.filename_font_family)
+                .map(PdfFontHandle::External)
+                .or_else(|| {
+                    (!title_has_non_ascii).then(|| {
+                        PdfFontHandle::Builtin(pdf_builtin_font(&config.filename_font_family))
+                    })
+                })
+        } else {
+            Some(PdfFontHandle::Builtin(BuiltinFont::Helvetica))
+        }
     } else {
-        Some(PdfFontHandle::Builtin(BuiltinFont::Helvetica))
+        None
     };
 
-    let prefers_external_note_font = has_non_ascii_filename
-        || config.note_font_family != "sans";
-    let note_font = if prefers_external_note_font {
-        load_pdf_filename_font(&mut doc, &config.note_font_family)
-            .map(PdfFontHandle::External)
-            .or_else(|| {
-                (!has_non_ascii_filename)
-                    .then(|| PdfFontHandle::Builtin(pdf_builtin_font(&config.note_font_family)))
-            })
-            .or_else(|| filename_font.clone())
+    let note_font = if any_note {
+        let same_family_usable = config.note_font_family == config.filename_font_family
+            && (!note_has_non_ascii || matches!(filename_font, Some(PdfFontHandle::External(_))));
+        if same_family_usable && filename_font.is_some() {
+            filename_font.clone()
+        } else {
+            let prefers_external = note_has_non_ascii || config.note_font_family != "sans";
+            if prefers_external {
+                load_pdf_filename_font(&mut doc, &config.note_font_family)
+                    .map(PdfFontHandle::External)
+                    .or_else(|| {
+                        (!note_has_non_ascii).then(|| {
+                            PdfFontHandle::Builtin(pdf_builtin_font(&config.note_font_family))
+                        })
+                    })
+                    .or_else(|| {
+                        (!note_has_non_ascii
+                            || matches!(filename_font, Some(PdfFontHandle::External(_))))
+                        .then(|| filename_font.clone())
+                        .flatten()
+                    })
+            } else {
+                Some(PdfFontHandle::Builtin(BuiltinFont::Helvetica))
+            }
+        }
     } else {
-        Some(PdfFontHandle::Builtin(BuiltinFont::Helvetica))
+        None
     };
-    let omit_filenames = config.show_filename && filename_font.is_none();
-    if omit_filenames {
+
+    let omit_titles = any_title && filename_font.is_none();
+    let omit_notes = any_note && note_font.is_none();
+    if omit_titles || omit_notes {
         result_warnings.push(
-            "PDF 中的图片文件名包含中文或其他非 ASCII 字符，但未找到可嵌入的 CJK 字体，已省略 PDF 中的文件名。请安装 PingFang、微软雅黑或思源黑体后重新生成。"
+            "PDF 中的图片标题或说明包含中文或其他非 ASCII 字符，但未找到可嵌入的 CJK 字体，已省略对应文字。请安装 PingFang、微软雅黑或思源黑体后重新生成。"
                 .into(),
         );
     }
@@ -1544,24 +1745,32 @@ fn generate_pdf(
             let (target_width_px, target_height_px) =
                 target_pixel_size(draw_w_pt, draw_h_pt, config.dpi);
             let img = image_for_output(&img_info.path, target_width_px, target_height_px, config.image_annotations.get(&img_info.path).map_or(0, |annotation| annotation.rotation_degrees))?;
-            let encoded_width = img.width();
+            let encoded_width = img.width().max(1);
+            let encoded_height = img.height().max(1);
             let raw_image =
                 RawImage::from_dynamic_image(img).map_err(|e| anyhow::anyhow!("{}", e))?;
             let xobj_id = doc.add_image(&raw_image);
 
             let offset_x_pt = match align {
                 "left" => 0.0,
-                "right" => (cell_w_pt - draw_w_pt).max(0.0),
+                "right" => cell_w_pt - draw_w_pt,
                 _ => (cell_w_pt - draw_w_pt) / 2.0,
             };
-            let (image_top_mm, text_top_mm) = caption_geometry(config, draw_h_pt * 25.4 / 72.0,
-                caption_height(&img_info.path, config, !omit_filenames), align);
+            let cap_h_mm = caption_height_parts(&img_info.path, config, !omit_titles, !omit_notes);
+            let (image_top_mm, text_top_mm) = caption_geometry(
+                config,
+                draw_h_pt * 25.4 / 72.0,
+                cap_h_mm,
+                align,
+            );
             let cell_top_mm = cell_y_mm + config.image_cell_h_mm + config.filename_reserve_mm;
-            let base_x_pt = cell_x_mm * 72.0 / 25.4 + offset_x_pt;
+            let cell_x_pt = cell_x_mm * 72.0 / 25.4;
+            let base_x_pt = cell_x_pt + offset_x_pt;
             let base_y_pt = (cell_top_mm - image_top_mm) * 72.0 / 25.4 - draw_h_pt;
-            let text_area_y_mm = cell_top_mm - text_top_mm - caption_height(&img_info.path, config, !omit_filenames);
+            let text_area_y_mm = cell_top_mm - text_top_mm - cap_h_mm;
 
-            let scale_factor = draw_w_pt / (encoded_width as f64 * 72.0 / config.dpi as f64);
+            let scale_x = draw_w_pt / (encoded_width as f64 * 72.0 / config.dpi as f64);
+            let scale_y = draw_h_pt / (encoded_height as f64 * 72.0 / config.dpi as f64);
 
             ops.push(Op::SaveGraphicsState);
             ops.push(Op::UseXobject {
@@ -1569,8 +1778,8 @@ fn generate_pdf(
                 transform: XObjectTransform {
                     translate_x: Some(Pt(base_x_pt as f32)),
                     translate_y: Some(Pt(base_y_pt as f32)),
-                    scale_x: Some(scale_factor as f32),
-                    scale_y: Some(scale_factor as f32),
+                    scale_x: Some(scale_x as f32),
+                    scale_y: Some(scale_y as f32),
                     dpi: Some(config.dpi as f32),
                     ..Default::default()
                 },
@@ -1578,8 +1787,8 @@ fn generate_pdf(
             ops.push(Op::RestoreGraphicsState);
 
             let (title_lines, note_lines) = resolve_image_title_and_note(&img_info.path, config);
-            let has_title = config.show_filename && !omit_filenames && filename_font.is_some() && !title_lines.is_empty();
-            let has_note = !omit_filenames && note_font.is_some() && !note_lines.is_empty();
+            let has_title = config.show_filename && !omit_titles && filename_font.is_some() && !title_lines.is_empty();
+            let has_note = !omit_notes && note_font.is_some() && !note_lines.is_empty();
 
             if has_title || has_note {
                 ops.push(Op::StartTextSection);
@@ -1602,8 +1811,11 @@ fn generate_pdf(
                     for (line_idx, line) in title_lines.iter().enumerate() {
                         let line_w_pt =
                             name_units(line) as f64 * config.filename_font_size_pt * 0.56;
-                        let text_x_pt = cell_x_mm * 72.0 / 25.4
-                            + ((cell_w_pt - line_w_pt) / 2.0).max(0.0);
+                        let text_x_pt = match align {
+                            "left" => cell_x_pt,
+                            "right" => cell_x_pt + (cell_w_pt - line_w_pt).max(0.0),
+                            _ => cell_x_pt + ((cell_w_pt - line_w_pt) / 2.0).max(0.0),
+                        };
                         let line_from_bottom = title_lines.len() - line_idx - 1;
                         let text_y_pt = (text_area_y_mm
                             + note_height_offset
@@ -1633,8 +1845,11 @@ fn generate_pdf(
                     for (line_idx, line) in note_lines.iter().enumerate() {
                         let line_w_pt =
                             name_units(line) as f64 * config.note_font_size_pt * 0.56;
-                        let text_x_pt = cell_x_mm * 72.0 / 25.4
-                            + ((cell_w_pt - line_w_pt) / 2.0).max(0.0);
+                        let text_x_pt = match align {
+                            "left" => cell_x_pt,
+                            "right" => cell_x_pt + (cell_w_pt - line_w_pt).max(0.0),
+                            _ => cell_x_pt + ((cell_w_pt - line_w_pt) / 2.0).max(0.0),
+                        };
                         let line_from_bottom = note_lines.len() - line_idx - 1;
                         let text_y_pt = (text_area_y_mm
                             + line_from_bottom as f64
@@ -1667,9 +1882,38 @@ fn generate_pdf(
         }
     }
 
-    let bytes = doc.save(&PdfSaveOptions::default(), &mut Vec::new());
-    std::fs::write(output_path, &bytes)?;
+    // Disable printpdf's lossy default ImageOptimizationOptions (2MB raw threshold)
+    // so images already sized to user DPI are preserved at full fidelity.
+    let save_opts = PdfSaveOptions {
+        image_optimization: None,
+        ..PdfSaveOptions::default()
+    };
+    let mut file = open_private_file(output_path)?;
+    {
+        use std::io::Write;
+        let mut writer = std::io::BufWriter::new(&mut file);
+        doc.save_writer(&mut writer, &save_opts, &mut Vec::new());
+        writer.flush()?;
+    }
+    file.sync_all()?;
     Ok(result_warnings)
+}
+
+fn open_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+fn strip_xml_control_chars(text: &str) -> String {
+    text.chars()
+        .filter(|&c| matches!(c, '\u{09}' | '\u{0A}' | '\u{0D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'))
+        .collect()
 }
 
 fn load_pdf_filename_font(
@@ -1861,7 +2105,7 @@ fn create_caption_part(
             if idx > 0 {
                 title_run = title_run.add_break(BreakType::TextWrapping);
             }
-            title_run = title_run.add_text(line);
+            title_run = title_run.add_text(strip_xml_control_chars(&line));
         }
         para = para.add_run(title_run);
     }
@@ -1885,7 +2129,7 @@ fn create_caption_part(
             if idx > 0 {
                 note_run = note_run.add_break(BreakType::TextWrapping);
             }
-            note_run = note_run.add_text(line);
+            note_run = note_run.add_text(strip_xml_control_chars(&line));
         }
         para = para.add_run(note_run);
     }
@@ -1921,12 +2165,25 @@ fn caption_geometry(
 }
 
 fn caption_height(path: &str, config: &LayoutConfig, include_title: bool) -> f64 {
+    caption_height_parts(path, config, include_title, true)
+}
+
+fn caption_height_parts(
+    path: &str,
+    config: &LayoutConfig,
+    include_title: bool,
+    include_note: bool,
+) -> f64 {
     let (title, note) = resolve_image_title_and_note(path, config);
     (if include_title && config.show_filename {
         title.len() as f64 * filename_line_height_mm(config.filename_font_size_pt)
     } else {
         0.0
-    }) + note.len() as f64 * filename_line_height_mm(config.note_font_size_pt)
+    }) + if include_note {
+        note.len() as f64 * filename_line_height_mm(config.note_font_size_pt)
+    } else {
+        0.0
+    }
 }
 
 /// Fixed cell height and explicit spacers keep the drawing stable when captions move.
@@ -1990,7 +2247,7 @@ fn docx_cell_paragraphs(
                 .before(0)
                 .after(0)
                 .line_rule(LineSpacingType::Exact)
-                .line(mm_to_twips(draw_h_mm)),
+                .line(mm_to_twips(draw_h_mm).clamp(1, MAX_DOCX_LINE_TWIPS)),
         )
         .add_run(Run::new().add_image(pic));
     let captions = create_caption_paragraphs(&img.path, cfg, h_align, false, above, 0, 0);
@@ -1998,7 +2255,7 @@ fn docx_cell_paragraphs(
     // Word collapses adjacent paragraph before/after spacing to their maximum.
     // Exact-height spacer paragraphs therefore carry all vertical coordinates.
     let spacer = |parts: &mut Vec<Paragraph>, mm: f64, keep_next: bool| {
-        let height = twips(mm);
+        let height = twips(mm).min(MAX_DOCX_LINE_TWIPS as u32);
         if height > 0 {
             parts.push(
                 Paragraph::new().keep_next(keep_next).line_spacing(
@@ -2047,10 +2304,10 @@ fn docx_cell_paragraphs(
 
 fn generate_docx(images: &[ImageInfo], output_path: &Path, config: &LayoutConfig) -> Result<()> {
     use docx_rs::{
-        Docx, HeightRule, PageMargin,
-        PageOrientationType, Paragraph, Table, TableAlignmentType, TableBorder,
-        TableBorderPosition, TableBorders, TableCell, TableCellBorder, TableCellBorderPosition,
-        TableCellBorders, TableCellMargins, TableLayoutType, TableRow, VAlignType, WidthType,
+        Docx, HeightRule, LineSpacing, LineSpacingType, PageMargin, PageOrientationType, Paragraph,
+        Table, TableAlignmentType, TableBorder, TableBorderPosition, TableBorders, TableCell,
+        TableCellBorder, TableCellBorderPosition, TableCellBorders, TableCellMargins,
+        TableLayoutType, TableRow, VAlignType, WidthType,
     };
 
     let per_page = config.grid.rows * config.grid.cols;
@@ -2159,13 +2416,29 @@ fn generate_docx(images: &[ImageInfo], output_path: &Path, config: &LayoutConfig
             }
         }
 
-        let mut buf = std::io::Cursor::new(Vec::new());
-        doc.build().pack(&mut buf)?;
-        post_process_docx(&buf.into_inner(), output_path)?;
+        let raw_docx = crate::util::fs::sibling_temp_path(output_path, "paddler_raw");
+        let _raw_guard = crate::util::fs::TempPathGuard::new(raw_docx.clone());
+        {
+            let mut raw_file = open_private_file(&raw_docx)?;
+            doc.build().pack(&mut raw_file)?;
+            raw_file.sync_all()?;
+        }
+        post_process_docx(&raw_docx, output_path)?;
         return Ok(());
     }
 
     for (chunk_idx, chunk) in images.chunks(per_page).enumerate() {
+        if chunk_idx > 0 {
+            // Separate consecutive page tables with a minimal 1pt paragraph so Word/WPS
+            // never merges adjacent tables that may have different reflow column grids.
+            doc = doc.add_paragraph(Paragraph::new().line_spacing(
+                LineSpacing::new()
+                    .before(0)
+                    .after(0)
+                    .line_rule(LineSpacingType::Exact)
+                    .line(20),
+            ));
+        }
         let page_config = layout_for_page(config, chunk);
         let config = &page_config;
         let page_scale = config.page_scales.get(chunk_idx).copied().unwrap_or(1.0);
@@ -2220,17 +2493,22 @@ fn generate_docx(images: &[ImageInfo], output_path: &Path, config: &LayoutConfig
         doc = doc.add_table(table);
     }
 
-    let mut buf = std::io::Cursor::new(Vec::new());
-    doc.build().pack(&mut buf)?;
-    post_process_docx(&buf.into_inner(), output_path)?;
+    let raw_docx = crate::util::fs::sibling_temp_path(output_path, "paddler_raw");
+    let _raw_guard = crate::util::fs::TempPathGuard::new(raw_docx.clone());
+    {
+        let mut raw_file = open_private_file(&raw_docx)?;
+        doc.build().pack(&mut raw_file)?;
+        raw_file.sync_all()?;
+    }
+    post_process_docx(&raw_docx, output_path)?;
     Ok(())
 }
 
-fn post_process_docx(raw_bytes: &[u8], output_path: &Path) -> Result<()> {
-    use std::io::{Cursor, Read, Write};
-    let reader = Cursor::new(raw_bytes);
+fn post_process_docx(raw_path: &Path, output_path: &Path) -> Result<()> {
+    use std::io::{Read, Write};
+    let reader = std::fs::File::open(raw_path)?;
     let mut archive = zip::ZipArchive::new(reader)?;
-    let outfile = std::fs::File::create(output_path)?;
+    let outfile = open_private_file(output_path)?;
     let mut writer = zip::ZipWriter::new(outfile);
 
     let docpr_re = Regex::new(r#"<wp:docPr\b[^>]*/>"#).unwrap();
@@ -2241,6 +2519,7 @@ fn post_process_docx(raw_bytes: &[u8], output_path: &Path) -> Result<()> {
     let mut docpr_counter = 1_000_000usize;
 
     for i in 0..archive.len() {
+        crate::operations::check_current_cancelled()?;
         let mut file = archive.by_index(i)?;
         let name = file.name()?.into_owned();
 
@@ -2282,7 +2561,8 @@ fn post_process_docx(raw_bytes: &[u8], output_path: &Path) -> Result<()> {
         }
     }
 
-    writer.finish()?;
+    let finished = writer.finish()?;
+    finished.sync_all()?;
     Ok(())
 }
 
@@ -2350,27 +2630,40 @@ fn image_for_output(
     target_height: u32,
     rotation_degrees: u16,
 ) -> Result<::image::DynamicImage> {
-    let img = crate::util::images::rotate(crate::util::images::open_oriented(Path::new(path))?, rotation_degrees)?;
-    if img.width() <= target_width && img.height() <= target_height {
-        return Ok(img);
-    }
-    Ok(img.resize(
-        target_width.max(1),
-        target_height.max(1),
-        ::image::imageops::FilterType::Lanczos3,
-    ))
+    let img = crate::util::images::rotate(
+        crate::util::images::open_oriented(Path::new(path))?,
+        rotation_degrees,
+    )?;
+    let resized = if img.width() <= target_width && img.height() <= target_height {
+        img
+    } else {
+        img.resize(
+            target_width.max(1),
+            target_height.max(1),
+            ::image::imageops::FilterType::Lanczos3,
+        )
+    };
+    Ok(crate::util::images::normalize_to_8bit(resized))
 }
 
 fn image_as_png(path: &str, target_width: u32, target_height: u32, rotation_degrees: u16) -> Result<(Vec<u8>, u32, u32)> {
-    let source_dimensions =
-        crate::util::images::oriented_dimensions(Path::new(path))?;
-    let is_png = Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
-    if rotation_degrees == 0 && is_png && !crate::util::images::has_orientation_transform(Path::new(path))? && source_dimensions.0 <= target_width && source_dimensions.1 <= target_height {
+    let file_path = Path::new(path);
+    let source_dimensions = crate::util::images::oriented_dimensions(file_path)?;
+    let is_real_static_png = rotation_degrees == 0
+        && crate::util::images::ensure_source_file_size(file_path).is_ok()
+        && ::image::ImageReader::open(file_path)
+            .ok()
+            .and_then(|r| r.with_guessed_format().ok())
+            .and_then(|r| r.format())
+            == Some(::image::ImageFormat::Png)
+        && !crate::util::images::is_animated_image(file_path).unwrap_or(true);
+    if is_real_static_png
+        && !crate::util::images::has_orientation_transform(file_path)?
+        && source_dimensions.0 <= target_width
+        && source_dimensions.1 <= target_height
+    {
         return Ok((
-            std::fs::read(path)?,
+            std::fs::read(file_path)?,
             source_dimensions.0,
             source_dimensions.1,
         ));
@@ -3496,6 +3789,7 @@ mod caption_and_destination_tests {
     fn docx_clamped_caption_spacers_stay_inside_cell() {
         let dir = crate::util::fs::temp_named_path("docsy-clamp-spacer", "dir");
         std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
         let img_path = dir.join("tall.png");
         image::RgbaImage::from_pixel(40, 200, image::Rgba([10, 20, 30, 255])).save(&img_path).unwrap();
         let args: RunArgs = serde_json::from_value(serde_json::json!({
@@ -3597,6 +3891,189 @@ mod caption_and_destination_tests {
                 Some(folder.join("_docsy_image_out").as_path())
             );
         }
+    }
+
+    #[test]
+    fn pdf_export_preserves_high_dpi_xobject_dimensions_without_printpdf_downsampling() {
+        let dir = crate::util::fs::temp_named_path("docsy-high-dpi-pdf", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+
+        // 1600x1200 RGB8 is 5.76 MB raw (> printpdf's 2MB default threshold!)
+        let img_path = dir.join("highres.png");
+        let img = image::RgbImage::from_fn(1600, 1200, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+        });
+        img.save(&img_path).unwrap();
+
+        let args: RunArgs = serde_json::from_value(serde_json::json!({
+            "folder": dir,
+            "image_paths": [img_path],
+            "output_dir": dir,
+            "output_format": "pdf",
+            "layout": "1",
+            "orientation": "landscape",
+            "dpi": 300,
+            "scale_mode": "fixed_width",
+            "fixed_width_mm": 160,
+            "show_filename": false
+        }))
+        .unwrap();
+        let result = run(&args).unwrap();
+        let doc = lopdf::Document::load(&result.output_path).unwrap();
+        let mut found_dims = None;
+        for obj in doc.objects.values() {
+            if let Ok(stream) = obj.as_stream() {
+                if stream.dict.get(b"Subtype").and_then(|o| o.as_name()).ok() == Some(b"Image".as_slice()) {
+                    let w = stream.dict.get(b"Width").and_then(|o| o.as_i64()).unwrap_or(0);
+                    let h = stream.dict.get(b"Height").and_then(|o| o.as_i64()).unwrap_or(0);
+                    found_dims = Some((w, h));
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            found_dims,
+            Some((1600, 1200)),
+            "PDF XObject must keep full 1600x1200 resolution instead of printpdf's lossy downsampling"
+        );
+    }
+
+    #[test]
+    fn sixteen_bit_png_auto_layout_and_xml_control_chars_succeed() {
+        let dir = crate::util::fs::temp_named_path("docsy-16bit-auto", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+
+        let img_path = dir.join("depth16.png");
+        let img = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_pixel(
+            200,
+            120,
+            image::Rgb([50000, 25000, 10000]),
+        );
+        img.save(&img_path).unwrap();
+
+        for format in ["pdf", "docx"] {
+            let args: RunArgs = serde_json::from_value(serde_json::json!({
+                "folder": dir,
+                "image_paths": [img_path],
+                "output_dir": dir,
+                "output_format": format,
+                "layout": "auto",
+                "orientation": "auto",
+                "dpi": 300,
+                "scale_mode": "fit",
+                "show_filename": true,
+                "image_annotations": {
+                    img_path.to_string_lossy().to_string(): {
+                        "title": "Clean\u{0007}Title",
+                        "description": "Note\u{000B}Body"
+                    }
+                }
+            }))
+            .unwrap();
+            let result = run(&args).unwrap();
+            assert_eq!(result.pages, 1);
+            if format == "docx" {
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(&result.output_path).unwrap()).unwrap();
+                let mut xml = String::new();
+                zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+                assert!(!xml.contains('\u{0007}'));
+                assert!(!xml.contains('\u{000B}'));
+                assert!(xml.contains("CleanTitle"));
+                assert!(xml.contains("NoteBody"));
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_corrupt_image_returns_error_instead_of_silently_dropping() {
+        let dir = crate::util::fs::temp_named_path("docsy-corrupt-explicit", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+
+        let good = dir.join("good.png");
+        image::RgbImage::new(20, 20).save(&good).unwrap();
+        let bad = dir.join("broken.png");
+        std::fs::write(&bad, b"not-a-valid-png").unwrap();
+
+        let args: RunArgs = serde_json::from_value(serde_json::json!({
+            "folder": dir,
+            "image_paths": [good, bad],
+            "output_dir": dir,
+            "output_format": "pdf",
+            "layout": "2x1",
+            "orientation": "portrait",
+            "dpi": 72,
+            "scale_mode": "fit"
+        }))
+        .unwrap();
+        let err = run(&args).unwrap_err().to_string();
+        assert!(err.contains("broken.png"), "expected error naming broken.png, got: {err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_never_clobbered_by_output_publish() {
+        let dir = crate::util::fs::temp_named_path("docsy-dangling-pub", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+
+        let img = dir.join("sample.png");
+        image::RgbImage::new(40, 40).save(&img).unwrap();
+        let dangling = dir.join("custom_docsy_paddler.pdf");
+        std::os::unix::fs::symlink(dir.join("nonexistent_target.pdf"), &dangling).unwrap();
+
+        let args: RunArgs = serde_json::from_value(serde_json::json!({
+            "folder": dir,
+            "image_paths": [img],
+            "output_dir": dir,
+            "output_stem": "custom",
+            "output_format": "pdf",
+            "layout": "1",
+            "orientation": "portrait",
+            "dpi": 72,
+            "scale_mode": "fit",
+            "show_filename": false
+        }))
+        .unwrap();
+        let result = run(&args).unwrap();
+        assert!(result.output_path.ends_with("custom_docsy_paddler_2.pdf"));
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn real_sample_long_pic_exports_to_pdf_and_docx_without_modifying_source() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../test-pdf/Long pic/PixPin_2026-11-04_15-54-02.png");
+        if !sample.is_file() {
+            return;
+        }
+        let dir = crate::util::fs::temp_named_path("docsy-real-longpic", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let before_meta = std::fs::metadata(&sample).unwrap();
+
+        for format in ["pdf", "docx"] {
+            let args: RunArgs = serde_json::from_value(serde_json::json!({
+                "folder": sample.parent().unwrap(),
+                "image_paths": [sample],
+                "output_dir": dir,
+                "output_format": format,
+                "layout": "auto",
+                "orientation": "auto",
+                "dpi": 300,
+                "scale_mode": "fit",
+                "show_filename": true
+            }))
+            .unwrap();
+            let result = run(&args).unwrap();
+            assert_eq!(result.images, 1);
+            assert_eq!(result.pages, 1);
+            assert!(Path::new(&result.output_path).is_file());
+        }
+        let after_meta = std::fs::metadata(&sample).unwrap();
+        assert_eq!(before_meta.len(), after_meta.len());
     }
 
     #[test]

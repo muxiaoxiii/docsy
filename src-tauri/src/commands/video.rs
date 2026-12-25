@@ -1,6 +1,9 @@
 use crate::error::DocsyError;
 use crate::external::ExternalTool;
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SELECTION_OP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Serialize)]
 pub struct FfmpegStatus {
@@ -31,15 +34,14 @@ fn build_ffmpeg_status() -> FfmpegStatus {
 }
 
 #[tauri::command]
-pub async fn probe_video(path: String) -> Result<serde_json::Value, DocsyError> {
-    tauri::async_runtime::spawn_blocking(move || crate::ffmpeg::probe::probe_video(&path))
-        .await
-        .map_err(|e| DocsyError::Unknown {
-            message: e.to_string(),
-        })?
-        .map_err(|e| DocsyError::Unknown {
-            message: e.to_string(),
-        })
+pub async fn probe_video(
+    path: String,
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+) -> Result<serde_json::Value, String> {
+    super::run_managed(&manager, "probe_video", None, move |_token| {
+        crate::ffmpeg::probe::probe_video(&path)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -67,7 +69,16 @@ pub async fn analyze_frame_selection(
     args: crate::ffmpeg::selection::FrameSelectionArgs,
     manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
 ) -> Result<crate::ffmpeg::selection::FrameSelectionResult, String> {
-    let operation_id = "analyze_frame_selection:auto".to_string();
+    let operation_id = args
+        .operation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            let seq = SELECTION_OP_SEQ.fetch_add(1, Ordering::Relaxed);
+            format!("analyze_frame_selection:auto:{}:{seq}", std::process::id())
+        });
     let progress_operation_id = operation_id.clone();
     let progress_manager = std::sync::Arc::clone(manager.inner());
     super::run_managed(

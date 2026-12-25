@@ -388,7 +388,10 @@ fn preview_image_data_url(path: &str, max_edge: Option<u32>, rotation_degrees: u
         .unwrap_or(DEFAULT_PREVIEW_EDGE)
         .clamp(160, MAX_PREVIEW_EDGE)
         .min(width.max(height));
-    let preview = crate::util::images::rotate(image.thumbnail(preview_edge, preview_edge), rotation_degrees)?;
+    let preview = crate::util::images::normalize_to_8bit(crate::util::images::rotate(
+        image.thumbnail(preview_edge, preview_edge),
+        rotation_degrees,
+    )?);
     let has_alpha = preview.color().has_alpha();
     let (format, mime) = if has_alpha || ext == "png" || ext == "webp" || ext == "svg" {
         (image::ImageFormat::Png, "image/png")

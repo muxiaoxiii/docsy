@@ -13,9 +13,12 @@ const ANALYSIS_HEIGHT: u32 = 96;
 const BLOCKS_X: usize = 12;
 const BLOCKS_Y: usize = 12;
 const MAX_ANCHOR_DISTANCE: usize = 2;
-const MAX_FEATURE_CACHE_ITEMS: usize = 2048;
-const MAX_PAIR_CACHE_ITEMS: usize = 8192;
+const MAX_FEATURE_CACHE_ITEMS: usize = 4096;
+const MAX_PAIR_CACHE_ITEMS: usize = 16384;
+const MIN_OVERLAP_STRIP_TEXTURE: f64 = 0.08;
 const ALGORITHM_VERSION: &str = "rust-multisignal-v2-dynamic-local";
+
+static CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -26,6 +29,7 @@ pub struct FrameSelectionArgs {
     pub overlap_min: f64,
     pub overlap_max: f64,
     pub user_decisions: HashMap<String, String>,
+    pub operation_id: Option<String>,
 }
 
 impl Default for FrameSelectionArgs {
@@ -37,6 +41,7 @@ impl Default for FrameSelectionArgs {
             overlap_min: 0.05,
             overlap_max: 0.10,
             user_decisions: HashMap::new(),
+            operation_id: None,
         }
     }
 }
@@ -83,6 +88,7 @@ struct FrameFeatures {
 struct FeatureCacheEntry {
     size: u64,
     modified_millis: u128,
+    last_used: u64,
     features: FrameFeatures,
 }
 
@@ -498,9 +504,10 @@ fn load_features_cached(path: &str) -> Result<FrameFeatures> {
         .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
         .map(|value| value.as_millis())
         .unwrap_or(0);
-    if let Ok(cache) = FEATURE_CACHE.lock() {
-        if let Some(entry) = cache.get(path) {
+    if let Ok(mut cache) = FEATURE_CACHE.lock() {
+        if let Some(entry) = cache.get_mut(path) {
             if entry.size == size && entry.modified_millis == modified_millis {
+                entry.last_used = CACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
                 return Ok(entry.features.clone());
             }
         }
@@ -509,13 +516,23 @@ fn load_features_cached(path: &str) -> Result<FrameFeatures> {
     features.cache_stamp = ((size as u128) << 64) ^ modified_millis;
     if let Ok(mut cache) = FEATURE_CACHE.lock() {
         if cache.len() >= MAX_FEATURE_CACHE_ITEMS && !cache.contains_key(path) {
-            cache.clear();
+            // Evict oldest 25% entries instead of clearing the entire cache.
+            let evict_count = (cache.len() / 4).max(1);
+            let mut order: Vec<(String, u64)> = cache
+                .iter()
+                .map(|(k, v)| (k.clone(), v.last_used))
+                .collect();
+            order.sort_by_key(|(_, used)| *used);
+            for (old_key, _) in order.into_iter().take(evict_count) {
+                cache.remove(&old_key);
+            }
         }
         cache.insert(
             path.to_string(),
             FeatureCacheEntry {
                 size,
                 modified_millis,
+                last_used: CACHE_EPOCH.fetch_add(1, Ordering::Relaxed),
                 features: features.clone(),
             },
         );
@@ -524,7 +541,8 @@ fn load_features_cached(path: &str) -> Result<FrameFeatures> {
 }
 
 fn load_features(path: &str) -> Result<FrameFeatures> {
-    let image = image::open(path).with_context(|| "无法解码图片")?;
+    let image =
+        crate::util::images::open_oriented(std::path::Path::new(path)).with_context(|| "无法解码图片")?;
     let reduced = image.resize_exact(ANALYSIS_WIDTH, ANALYSIS_HEIGHT, FilterType::Triangle);
     let rgb = reduced.to_rgb8();
     let luma = DynamicImage::ImageRgb8(rgb.clone()).to_luma8().into_raw();
@@ -604,28 +622,74 @@ fn compare_frames_uncached(
             metrics.enhanced_by = Some("OpenCV 相位相关");
             metrics.opencv_match_ratio = Some(enhanced.match_ratio);
             metrics.opencv_inlier_ratio = Some(enhanced.inlier_ratio);
-            let shift_x = enhanced.shift_x.round() as i32;
-            let shift_y = enhanced.shift_y.round() as i32;
-            let has_consistent_motion =
-                enhanced.confidence >= 0.24 && (shift_x.abs() >= 4 || shift_y.abs() >= 4);
-            if has_consistent_motion {
-                let vertical = shift_y.abs() >= shift_x.abs();
-                metrics.relation = if vertical {
-                    "continuous_vertical"
-                } else {
-                    "continuous_horizontal"
-                };
-                metrics.confidence = metrics.confidence.max(enhanced.confidence);
-                metrics.overlap_ratio = Some(
-                    if vertical {
-                        1.0 - shift_y.abs() as f64 / ANALYSIS_HEIGHT as f64
+            let raw_shift_x = enhanced.shift_x.round() as i32;
+            let raw_shift_y = enhanced.shift_y.round() as i32;
+            if enhanced.confidence >= 0.24 && (raw_shift_x.abs() >= 4 || raw_shift_y.abs() >= 4) {
+                let width = ANALYSIS_WIDTH as usize;
+                let height = ANALYSIS_HEIGHT as usize;
+                let w_i = width as i32;
+                let h_i = height as i32;
+                let mut candidates = vec![(raw_shift_x, raw_shift_y)];
+                if raw_shift_y.abs() >= raw_shift_x.abs() {
+                    candidates.push((0, raw_shift_y));
+                    let unwrapped_y = if raw_shift_y > 0 {
+                        raw_shift_y - h_i
                     } else {
-                        1.0 - shift_x.abs() as f64 / ANALYSIS_WIDTH as f64
+                        raw_shift_y + h_i
+                    };
+                    candidates.push((raw_shift_x, unwrapped_y));
+                    candidates.push((0, unwrapped_y));
+                } else {
+                    candidates.push((raw_shift_x, 0));
+                    let unwrapped_x = if raw_shift_x > 0 {
+                        raw_shift_x - w_i
+                    } else {
+                        raw_shift_x + w_i
+                    };
+                    candidates.push((unwrapped_x, raw_shift_y));
+                    candidates.push((unwrapped_x, 0));
+                }
+                let mut best_verified: Option<(i32, i32, f64, f64)> = None;
+                for (cx, cy) in candidates {
+                    if cx.abs() < 4 && cy.abs() < 4 {
+                        continue;
                     }
-                    .clamp(0.0, 1.0),
-                );
-                metrics.shift_x = shift_x;
-                metrics.shift_y = shift_y;
+                    let vertical = cy.abs() >= cx.abs();
+                    let overlap_ratio = if vertical {
+                        1.0 - cy.abs() as f64 / height as f64
+                    } else {
+                        1.0 - cx.abs() as f64 / width as f64
+                    };
+                    if !(0.05..=0.96).contains(&overlap_ratio) {
+                        continue;
+                    }
+                    let strip_tex =
+                        overlap_strip_texture(&previous.luma, &current.luma, cx, cy, width, height);
+                    if strip_tex < MIN_OVERLAP_STRIP_TEXTURE {
+                        continue;
+                    }
+                    let spatial_score =
+                        shifted_similarity(&previous.luma, &current.luma, cx, cy, width, height);
+                    if spatial_score >= 0.80
+                        && best_verified.is_none_or(|(_, _, prev_score, _)| spatial_score > prev_score)
+                    {
+                        best_verified = Some((cx, cy, spatial_score, overlap_ratio));
+                    }
+                }
+                if let Some((vx, vy, spatial_score, overlap_ratio)) = best_verified {
+                    let vertical = vy.abs() >= vx.abs();
+                    metrics.relation = if vertical {
+                        "continuous_vertical"
+                    } else {
+                        "continuous_horizontal"
+                    };
+                    metrics.confidence = metrics
+                        .confidence
+                        .max((spatial_score * 0.75 + enhanced.confidence * 0.25).clamp(0.0, 1.0));
+                    metrics.overlap_ratio = Some(overlap_ratio.clamp(0.0, 1.0));
+                    metrics.shift_x = vx;
+                    metrics.shift_y = vy;
+                }
             }
         }
     }
@@ -660,8 +724,24 @@ fn compare_frames_rust(
         };
     }
     let shift = best_shift(&previous.luma, &current.luma);
-    let texture = previous.texture_score.min(current.texture_score);
-    let shift_confidence = (shift.score * (0.72 + texture * 0.28)).clamp(0.0, 1.0);
+    let strip_texture = if shift.shift_x != 0 || shift.shift_y != 0 {
+        overlap_strip_texture(
+            &previous.luma,
+            &current.luma,
+            shift.shift_x,
+            shift.shift_y,
+            ANALYSIS_WIDTH as usize,
+            ANALYSIS_HEIGHT as usize,
+        )
+    } else {
+        0.0
+    };
+    let texture = previous.texture_score.min(current.texture_score).min(strip_texture);
+    let shift_confidence = if strip_texture < MIN_OVERLAP_STRIP_TEXTURE {
+        0.0
+    } else {
+        (shift.score * (0.72 + texture * 0.28)).clamp(0.0, 1.0)
+    };
     if shift_confidence >= 0.86 && (shift.shift_x.abs() >= 4 || shift.shift_y.abs() >= 4) {
         return PairMetrics {
             relation: if shift.shift_y.abs() >= shift.shift_x.abs() {
@@ -911,8 +991,12 @@ fn best_axis_shift(
     let mut shift = 4_usize;
     while shift <= max_shift {
         let (shift_x, shift_y) = axis_offsets(vertical, direction, shift);
-        let score =
-            shifted_similarity_sampled(previous, current, shift_x, shift_y, width, height, 3);
+        let strip_tex = overlap_strip_texture(previous, current, shift_x, shift_y, width, height);
+        let score = if strip_tex < MIN_OVERLAP_STRIP_TEXTURE {
+            0.0
+        } else {
+            shifted_similarity_sampled(previous, current, shift_x, shift_y, width, height, 3)
+        };
         if score > coarse_score {
             coarse_score = score;
             coarse_shift = shift;
@@ -921,8 +1005,12 @@ fn best_axis_shift(
     }
     if !(max_shift - 4).is_multiple_of(3) {
         let (shift_x, shift_y) = axis_offsets(vertical, direction, max_shift);
-        let score =
-            shifted_similarity_sampled(previous, current, shift_x, shift_y, width, height, 3);
+        let strip_tex = overlap_strip_texture(previous, current, shift_x, shift_y, width, height);
+        let score = if strip_tex < MIN_OVERLAP_STRIP_TEXTURE {
+            0.0
+        } else {
+            shifted_similarity_sampled(previous, current, shift_x, shift_y, width, height, 3)
+        };
         if score > coarse_score {
             coarse_shift = max_shift;
         }
@@ -938,6 +1026,11 @@ fn best_axis_shift(
     };
     for refined_shift in start..=end {
         let (shift_x, shift_y) = axis_offsets(vertical, direction, refined_shift);
+        if overlap_strip_texture(previous, current, shift_x, shift_y, width, height)
+            < MIN_OVERLAP_STRIP_TEXTURE
+        {
+            continue;
+        }
         let score = shifted_similarity(previous, current, shift_x, shift_y, width, height);
         if score > best.score {
             best = ShiftMatch {
@@ -953,6 +1046,56 @@ fn best_axis_shift(
         }
     }
     best
+}
+
+fn overlap_strip_texture(
+    previous: &[u8],
+    current: &[u8],
+    shift_x: i32,
+    shift_y: i32,
+    width: usize,
+    height: usize,
+) -> f64 {
+    let (previous_x, current_x, overlap_width) = if shift_x >= 0 {
+        (shift_x as usize, 0, width.saturating_sub(shift_x as usize))
+    } else {
+        (
+            0,
+            (-shift_x) as usize,
+            width.saturating_sub((-shift_x) as usize),
+        )
+    };
+    let (previous_y, current_y, overlap_height) = if shift_y >= 0 {
+        (shift_y as usize, 0, height.saturating_sub(shift_y as usize))
+    } else {
+        (
+            0,
+            (-shift_y) as usize,
+            height.saturating_sub((-shift_y) as usize),
+        )
+    };
+    if overlap_width < 2 || overlap_height < 2 {
+        return 0.0;
+    }
+    let region_texture = |buf: &[u8], ox: usize, oy: usize| -> f64 {
+        let mut sum = 0.0;
+        let mut count = 0_usize;
+        for y in 0..overlap_height - 1 {
+            for x in 0..overlap_width - 1 {
+                let c = buf[(oy + y) * width + ox + x] as f64;
+                sum += (c - buf[(oy + y) * width + ox + x + 1] as f64).abs();
+                sum += (c - buf[(oy + y + 1) * width + ox + x] as f64).abs();
+                count += 2;
+            }
+        }
+        if count == 0 {
+            0.0
+        } else {
+            (sum / count as f64 / 18.0).clamp(0.0, 1.0)
+        }
+    };
+    region_texture(previous, previous_x, previous_y)
+        .min(region_texture(current, current_x, current_y))
 }
 
 fn axis_offsets(vertical: bool, direction: i32, shift: usize) -> (i32, i32) {
@@ -1193,5 +1336,28 @@ mod tests {
         adaptive.observe("changed", "keep", Some("exclude"), 0.05);
         assert_eq!(adaptive.duplicate, before.duplicate);
         assert_eq!(adaptive.overlap_max, before.overlap_max);
+    }
+
+    #[test]
+    fn uniform_letterbox_bars_do_not_falsely_trigger_continuous_scroll() {
+        let width = ANALYSIS_WIDTH as usize;
+        let height = ANALYSIS_HEIGHT as usize;
+        let bar_rows = 16_usize;
+        let mut prev = vec![0_u8; width * height];
+        let mut curr = vec![0_u8; width * height];
+        for y in bar_rows..(height - bar_rows) {
+            for x in 0..width {
+                // Distinct textured middle regions in both frames, identical solid-black bars at top/bottom
+                prev[y * width + x] = (((x * 37 + y * 53) % 200) + 40) as u8;
+                curr[y * width + x] = (((x * 91 + y * 13 + 77) % 200) + 40) as u8;
+            }
+        }
+        let a = features("cut-a.png", prev);
+        let b = features("cut-b.png", curr);
+        let metrics = compare_frames(&a, &b, 0.965, 0.55);
+        assert_ne!(
+            metrics.relation, "continuous_vertical",
+            "uniform black letterbox bars must not trigger continuous_vertical: {metrics:?}"
+        );
     }
 }

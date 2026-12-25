@@ -86,6 +86,7 @@ pub struct RestoredMediaItem {
 
 #[derive(Debug, Clone)]
 struct FileFingerprint {
+    input_path: String,
     canonical_path: String,
     relative_path: String,
     file_name: String,
@@ -284,7 +285,7 @@ pub fn find_media_session(args: FindMediaSessionArgs) -> Result<MediaSessionMatc
                 .into_iter()
                 .enumerate()
                 .map(|(index, item)| RestoredMediaItem {
-                    path: item.canonical_path,
+                    path: item.input_path,
                     previous_path: None,
                     match_status: "added".into(),
                     engine_decision: None,
@@ -342,7 +343,7 @@ pub fn find_media_session(args: FindMediaSessionArgs) -> Result<MediaSessionMatc
         }
         let can_restore = status == "matched" || status == "moved_or_renamed";
         restored.push(RestoredMediaItem {
-            path: file.canonical_path.clone(),
+            path: file.input_path.clone(),
             previous_path: previous_item.map(|item| item.canonical_path.clone()),
             match_status: status.into(),
             engine_decision: previous_item
@@ -488,6 +489,7 @@ fn fingerprints_for_paths(
             .unwrap_or("")
             .to_string();
         result.push(FileFingerprint {
+            input_path: raw.clone(),
             canonical_path,
             relative_path,
             file_name,
@@ -642,6 +644,7 @@ mod tests {
     #[test]
     fn source_key_ignores_order() {
         let item = |path: &str, hash: &str| FileFingerprint {
+            input_path: path.into(),
             canonical_path: path.into(),
             relative_path: path.into(),
             file_name: path.into(),
@@ -655,5 +658,59 @@ mod tests {
             source_key(&[item("a", "1"), item("b", "2")]),
             source_key(&[item("b", "2"), item("a", "1")])
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_media_item_preserves_caller_input_path_across_symlinks() {
+        let root = crate::util::fs::temp_named_path("docsy-ws-symlink", "dir");
+        let real_dir = root.join("real");
+        let link_dir = root.join("link");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(root.clone()).unwrap();
+        let real_img = real_dir.join("frame_0001.png");
+        image::RgbImage::new(16, 16).save(&real_img).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let caller_img = link_dir.join("frame_0001.png").to_string_lossy().to_string();
+        let caller_src = link_dir.to_string_lossy().to_string();
+        let module_id = format!("test-video-extract-{}", std::process::id());
+        let saved = save_media_session(SaveMediaSessionArgs {
+            id: None,
+            module_id: module_id.clone(),
+            source_path: caller_src.clone(),
+            settings: serde_json::json!({ "algorithm_version": "v2" }),
+            items: vec![SaveMediaItem {
+                path: caller_img.clone(),
+                engine_decision: Some("keep".into()),
+                user_decision: Some("exclude".into()),
+                reason: Some("manual".into()),
+                metrics: serde_json::json!({}),
+                order_index: 0,
+            }],
+        })
+        .unwrap();
+        assert!(!saved.id.is_empty());
+
+        let restored = find_media_session(FindMediaSessionArgs {
+            module_id: module_id.clone(),
+            source_path: caller_src.clone(),
+            paths: vec![caller_img.clone()],
+        })
+        .unwrap();
+        assert!(restored.found);
+        assert_eq!(restored.matched, 1);
+        assert_eq!(restored.items.len(), 1);
+        assert_eq!(restored.items[0].path, caller_img);
+        assert_eq!(restored.items[0].user_decision.as_deref(), Some("exclude"));
+
+        if let Ok(conn) = open_db() {
+            let _ = conn.execute("DELETE FROM workspace_sessions WHERE id = ?1", params![saved.id]);
+            let canonical_img = canonical_string(Path::new(&caller_img));
+            let _ = conn.execute(
+                "DELETE FROM media_file_cache WHERE canonical_path = ?1",
+                params![canonical_img],
+            );
+        }
     }
 }
