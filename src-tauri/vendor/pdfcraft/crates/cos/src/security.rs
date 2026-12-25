@@ -92,16 +92,25 @@ pub(crate) fn encrypt_dict(doc: &Document, d: &Dict) -> EncryptDict {
         }
     }
     let v = int(b"V", 0);
-    // V4: the key length comes from the standard crypt filter's /Length (bytes, or bits in
-    // some files); /Length on the dictionary is often a stale 40. A length that isn't
-    // positive means nothing and reads as if absent.
-    let cf_len = d
-        .get(b"CF")
-        .map(|c| doc.resolve(c))
-        .and_then(|c| c.as_dict().and_then(|c| c.get(b"StdCF").map(|f| doc.resolve(f))))
-        .and_then(|f| f.as_dict().and_then(|f| f.get(b"Length").map(|n| doc.resolve(n))))
-        .and_then(|n| n.as_int())
-        .filter(|n| *n > 0);
+    // V4: the key length comes from the active crypt filter's /Length (bytes, or bits in
+    // some files); look up /StmF and /StrF before falling back to /StdCF.
+    let stm_f = name(d, b"StmF").unwrap_or_else(|| b"Identity".to_vec());
+    let str_f = name(d, b"StrF").unwrap_or_else(|| b"Identity".to_vec());
+    let cf_dict = d.get(b"CF").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned());
+    let lookup_cf_len = |filter_name: &[u8]| -> Option<i64> {
+        if filter_name == b"Identity" {
+            return None;
+        }
+        cf_dict
+            .as_ref()
+            .and_then(|c| c.get(filter_name).map(|f| doc.resolve(f)))
+            .and_then(|f| f.as_dict().and_then(|f| f.get(b"Length").map(|n| doc.resolve(n))))
+            .and_then(|n| n.as_int())
+            .filter(|n| *n > 0)
+    };
+    let cf_len = lookup_cf_len(&stm_f)
+        .or_else(|| lookup_cf_len(&str_f))
+        .or_else(|| lookup_cf_len(b"StdCF"));
     let length_bits = match (v, cf_len) {
         (5.., _) => 256,
         (4, Some(n)) if n <= 32 => n * 8,
@@ -122,8 +131,8 @@ pub(crate) fn encrypt_dict(doc: &Document, d: &Dict) -> EncryptDict {
         p: int(b"P", -1) as i32,
         encrypt_metadata: !matches!(d.get(b"EncryptMetadata").map(|v| doc.resolve(v)).as_deref(), Some(Object::Bool(false))),
         crypt_filters,
-        stm_f: name(d, b"StmF").unwrap_or_else(|| b"Identity".to_vec()),
-        str_f: name(d, b"StrF").unwrap_or_else(|| b"Identity".to_vec()),
+        stm_f,
+        str_f,
         ef_f: name(d, b"EFF").unwrap_or_default(),
     }
 }
@@ -235,12 +244,19 @@ fn is_signature_dict(doc: Option<&Document>, d: &Dict) -> bool {
 /// hold a long one.
 const MAX_FILTER_NAME: usize = 127;
 
+/// Whether `dict` declares a `/Crypt` entry in its `/Filter` chain.
+pub(crate) fn stream_has_crypt_filter(doc: &Document, dict: &Dict) -> bool {
+    let _scope = FollowScope::enter();
+    named_crypt_filter(doc, dict).is_some()
+}
+
 /// The dictionary of `source` without the `/Crypt` entries of its filter chain and their decode
 /// parameters. The two come out direct when given by reference, which every stream of a file can
 /// share, so of what was shared only small values are copied: filter names, and the parameters
 /// decoders read ([`Document::with_direct_parms`]). The chain is short, as [`named_crypt_filter`]
 /// found a filter in it.
-fn drop_crypt_filter(doc: &Document, source: &Stream) -> Dict {
+pub(crate) fn drop_crypt_filter(doc: &Document, source: &Stream) -> Dict {
+    let _scope = FollowScope::enter();
     let entry = |f: &Object| match f {
         f if is_crypt(doc, f) => Object::name("Crypt"),
         Object::Name(n) if n.len() <= MAX_FILTER_NAME => f.clone(),

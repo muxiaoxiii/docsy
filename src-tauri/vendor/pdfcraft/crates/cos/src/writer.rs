@@ -193,6 +193,14 @@ fn prepared<'a>(doc: &Document, source_num: u32, num: u32, generation: u16, o: &
             let pass = if doc.encryption_changed() { crate::security::Pass::EncryptReplacing } else { crate::security::Pass::Encrypt };
             Cow::Owned(crate::security::transform(doc, h, o, num, generation, pass))
         }
+        (None, _) if doc.encryption_changed() => {
+            if let Object::Stream(s) = o
+                && let Some(dict) = doc.dict_without_crypt_filter(s)
+            {
+                return Cow::Owned(Object::Stream(Stream { dict, raw: s.raw.clone() }));
+            }
+            Cow::Borrowed(o)
+        }
         _ => Cow::Borrowed(o),
     }
 }

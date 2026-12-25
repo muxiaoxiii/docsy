@@ -76,7 +76,7 @@ pub fn crop_pdf_pages(args: &CropArgs) -> Result<String> {
         bail!("请选择有效的页面范围");
     }
     let mut doc = Document::load(input).context("无法打开 PDF；加密文件请先解锁")?;
-    if doc.is_encrypted() {
+    if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
         bail!("加密文件请先解锁");
     }
     let pages = doc.get_pages();
@@ -97,6 +97,10 @@ pub fn crop_pdf_pages(args: &CropArgs) -> Result<String> {
         .map(Path::new)
         .or_else(|| input.parent())
         .context("无法确定输出目录")?;
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("创建裁剪输出目录失败: {}", parent.display()))?;
+    }
     let stem = format!(
         "{}_cropped",
         super::safe_file_stem(

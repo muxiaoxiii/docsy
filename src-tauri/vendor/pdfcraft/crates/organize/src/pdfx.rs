@@ -15,15 +15,32 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 use crate::OrganizeError;
 
 /// Decoding limit for an output profile or an XMP packet (ICC profiles are a few MB at most).
-const MAX_DECODED: usize = 64 << 20;
+const MAX_DECODED: usize = 16 << 20;
+/// Aggregate decoded-byte budget across all `/OutputIntents` profiles of one document.
+const MAX_TOTAL_PROFILE_DECODED: usize = 16 << 20;
+/// Maximum `/OutputIntents` entries inspected per document.
+const MAX_OUTPUT_INTENTS: usize = 32;
+
+/// Deterministic 128-bit fingerprint + byte length for comparing ICC profiles without retaining
+/// multi-megabyte buffers across every document added to a `Combiner`.
+fn profile_fingerprint(bytes: &[u8]) -> (usize, u64, u64) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for &b in bytes {
+        h1 ^= u64::from(b);
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(u64::from(b) ^ (h1 >> 32));
+    }
+    (bytes.len(), h1, h2)
+}
 
 /// What a document declares about the print standard it meets.
 #[derive(Debug, Default)]
 pub(crate) struct PrintStandard {
     /// The catalog's `/OutputIntents`, as written.
     intents: Option<Object>,
-    /// Each output intent's type (`/S`), printing condition and decoded profile, to compare.
-    conditions: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    /// Each output intent's type (`/S`), printing condition and profile fingerprint, to compare.
+    conditions: Vec<(Vec<u8>, Vec<u8>, Option<(usize, u64, u64)>)>,
     /// `GTS_PDFXVersion` ("PDF/X-4"), from the document information or else the XMP metadata.
     version: Option<String>,
     /// `GTS_PDFXConformance` ("PDF/X-1a:2001"), which PDF/X-1a and PDF/X-3 add.
@@ -40,19 +57,31 @@ impl PrintStandard {
         let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned()).unwrap_or_default();
         let intents = catalog.get(b"OutputIntents").cloned();
         let list = intents.as_ref().and_then(|o| doc.resolve(o).as_array().cloned()).unwrap_or_default();
+        let mut remaining_budget = MAX_TOTAL_PROFILE_DECODED;
         let conditions = list
             .iter()
+            .take(MAX_OUTPUT_INTENTS)
             .map(|oi| {
                 let oi = doc.resolve(oi);
                 let d = oi.as_dict();
                 let kind = d.and_then(|d| d.name(b"S")).unwrap_or_default().to_vec();
                 let id = d.and_then(|d| d.get(b"OutputConditionIdentifier")).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone()));
                 let profile = d.and_then(|d| d.get(b"DestOutputProfile")).map(|p| doc.resolve(p)).and_then(|p| match &*p {
-                    // Undecodable: compare the bytes as stored.
-                    Object::Stream(s) => Some(s.decoded_within(MAX_DECODED).unwrap_or_else(|_| s.raw.to_vec())),
+                    // Undecodable or over aggregate budget: compare the raw bytes fingerprint instead of OOMing.
+                    Object::Stream(s) => {
+                        let limit = remaining_budget.min(MAX_DECODED);
+                        if limit > 0
+                            && let Ok(decoded) = s.decoded_within(limit)
+                        {
+                            remaining_budget = remaining_budget.saturating_sub(decoded.len());
+                            Some(profile_fingerprint(&decoded))
+                        } else {
+                            Some(profile_fingerprint(&s.raw))
+                        }
+                    }
                     _ => None,
                 });
-                (kind, id.unwrap_or_default(), profile.unwrap_or_default())
+                (kind, id.unwrap_or_default(), profile)
             })
             .collect();
         let xmp = metadata(doc, &catalog);

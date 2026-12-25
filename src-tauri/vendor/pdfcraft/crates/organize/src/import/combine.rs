@@ -229,12 +229,13 @@ impl Combiner {
         if let Some(first) = standard.filter(|_| agreed) {
             crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects)?;
         }
-        // Sources often share fonts, images and profiles (or are the same file): store them once.
-        let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
-        crate::dedupe::dedupe_resources(&mut out, &all, false);
         crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
         add_outline(&mut out, &marks)?;
         set_attachments(&mut out, attachments)?;
+        // Deduplicate after attaching outlines, labels and embedded files so direct FileSpecs
+        // in `/Names /EmbeddedFiles` have their `/EF` references rewritten too.
+        let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
+        crate::dedupe::dedupe_resources(&mut out, &all, false);
         Ok(CombineOutcome { doc: out, renamed_fields })
     }
 }
@@ -330,10 +331,10 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     if let Some((declared, src, objects)) = standard.filter(|_| agreed) {
         crate::pdfx::carry(&mut out, Some(src), &declared, objects)?;
     }
-    let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
-    crate::dedupe::dedupe_resources(&mut out, &all, false);
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     add_outline(&mut out, &marks)?;
     set_attachments(&mut out, attachments)?;
+    let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
+    crate::dedupe::dedupe_resources(&mut out, &all, false);
     Ok(CombineOutcome { doc: out, renamed_fields })
 }

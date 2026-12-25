@@ -66,8 +66,11 @@ where
 
         extract_page_range(input, &chunk_input, start, end)
             .with_context(|| format!("提取第 {start}-{end} 页分段失败"))?;
-        process_chunk(&chunk_input, &chunk_output, chunk_index, start, end)
-            .with_context(|| format!("处理第 {start}-{end} 页分段失败"))?;
+        let chunk_res = process_chunk(&chunk_input, &chunk_output, chunk_index, start, end)
+            .with_context(|| format!("处理第 {start}-{end} 页分段失败"));
+        // 及时清理已消费的输入分段，避免输入分段 + 输出分段 + 最终合并同时占满 3× 磁盘空间
+        let _ = std::fs::remove_file(&chunk_input);
+        chunk_res?;
         if !chunk_output.exists() {
             anyhow::bail!("第 {start}-{end} 页分段未生成输出");
         }
@@ -153,6 +156,9 @@ pub(crate) fn read_qpdf_object(
 
 fn validate_chunk_catalog(input: &Path) -> Result<()> {
     let trailer = read_qpdf_object(input, "trailer", "trailer")?;
+    if trailer.get("/Encrypt").is_some() {
+        anyhow::bail!("该大 PDF 已加密，请先在「PDF 解密」中解除密码保护后再执行分段压缩");
+    }
     let root = trailer["/Root"].as_str().context("PDF 缺少根目录")?;
     let fields: Vec<_> = root.split_whitespace().collect();
     if fields.len() != 3 {
@@ -175,6 +181,9 @@ fn validate_chunk_catalog(input: &Path) -> Result<()> {
                 "/Version",
                 "/Lang",
                 "/ViewerPreferences",
+                "/PageLayout",
+                "/PageMode",
+                "/MarkInfo",
             ]
             .contains(&key.as_str())
         })

@@ -139,7 +139,7 @@ impl<'a> Lexer<'a> {
                             let before = self.pos;
                             match self.object_depth(depth + 1) {
                                 Ok(o) => items.push(o),
-                                Err(e) if self.over_budget() => return Err(e),
+                                Err(e) if self.over_budget() || depth + 1 > MAX_DEPTH => return Err(e),
                                 // Tolerate junk inside arrays by skipping one byte.
                                 Err(_) if self.pos == before => self.pos += 1,
                                 Err(e) => return Err(e),
@@ -297,12 +297,11 @@ impl<'a> Lexer<'a> {
                 Some(_) => {
                     // Tolerate garbage between entries (seen in damaged files): skip a token.
                     let before = self.pos;
-                    let _ = self.object_depth(depth + 1);
-                    if self.over_budget() {
-                        return Err(self.err("object too large"));
-                    }
-                    if self.pos == before {
-                        self.pos += 1;
+                    match self.object_depth(depth + 1) {
+                        Ok(_) => {}
+                        Err(e) if self.over_budget() || depth + 1 > MAX_DEPTH => return Err(e),
+                        Err(_) if self.pos == before => self.pos += 1,
+                        Err(_) => {}
                     }
                 }
             }

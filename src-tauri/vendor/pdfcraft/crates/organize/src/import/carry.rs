@@ -154,9 +154,21 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
         *budget -= 1;
         let Some(item) = m.src.get(r).as_dict().cloned() else { break };
         cur = item.reference(b"Next");
-        let title = item.get(b"Title").map(|t| m.src.resolve(t).as_ref().clone());
-        let colour = item.get(b"C").map(|v| m.src.resolve(v).as_ref().clone());
-        let flags = item.get(b"F").map(|v| m.src.resolve(v).as_ref().clone());
+        let title = item.get(b"Title").and_then(|t| match &*m.src.resolve(t) {
+            Object::String(s) => Some(Object::String(s.clone())),
+            _ => None,
+        });
+        let colour = item.get(b"C").and_then(|v| {
+            let resolved = m.src.resolve(v);
+            let arr = resolved.as_array()?;
+            let mut nums = Vec::with_capacity(arr.len());
+            for elem in arr {
+                let n = m.src.resolve(elem).as_f64()?;
+                nums.push(Object::Real(n));
+            }
+            Some(Object::Array(nums))
+        });
+        let flags = item.get(b"F").and_then(|v| m.src.resolve(v).as_int()).map(Object::Int);
         let target = item.get(b"Dest").cloned().or_else(|| {
             let a = m.src.resolve(item.get(b"A")?);
             let a = a.as_dict()?;
@@ -252,6 +264,12 @@ pub(super) fn add_outline(doc: &mut Document, marks: &[Mark]) -> Result<(), Orga
     doc.update_dict(root, |c| {
         c.set(b"Outlines".to_vec(), Object::Ref(outlines));
         c.set(b"PageMode".to_vec(), Object::name("UseOutlines"));
+    })?;
+    // Recompute recursive visible descendant `/Count` values per ISO 32000-2 §12.3.3.
+    crate::outline::recount(doc).map_err(|e| match e {
+        crate::outline::OutlineError::Organize(o) => o,
+        crate::outline::OutlineError::Cos(c) => OrganizeError::Cos(c),
+        other => OrganizeError::Invalid(other.to_string()),
     })?;
     Ok(())
 }

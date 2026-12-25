@@ -987,13 +987,22 @@ fn test_native_print_flatten_cases_and_merge() {
         "压平后页面不应残留任何已压平或隐藏的注释/Widget"
     );
 
-    // 2. 验证 NeedAppearances=true 的过期表单触发 Unsupported
-    let stale_pdf = dir.join("stale.pdf");
-    create_form_test_pdf(&stale_pdf, "stale_field", "new_val");
-    let stale_bytes = std::fs::read(&stale_pdf).unwrap();
-    let mut stale_doc = pdfcraft_cos::Document::open(std::sync::Arc::new(stale_bytes)).unwrap();
-    // 即使没有 NeedAppearances，缺少 /AP /N 的可见 Widget 也必须返回 Unsupported
-    assert!(flatten_document(&mut stale_doc).is_err());
+    // 2. 验证缺少 /AP /N 的简单 ASCII /Tx 表单可自动合成外观（drawn == 1）
+    let ascii_form_pdf = dir.join("ascii_form.pdf");
+    create_form_test_pdf(&ascii_form_pdf, "ascii_field", "new_val");
+    let ascii_bytes = std::fs::read(&ascii_form_pdf).unwrap();
+    let mut ascii_doc = pdfcraft_cos::Document::open(std::sync::Arc::new(ascii_bytes)).unwrap();
+    assert_eq!(flatten_document(&mut ascii_doc).unwrap(), 1);
+
+    // 3. 验证含非 ASCII 文本且缺少 /AP /N 的表单 Widget 仍返回 Unsupported（绝不静默画乱码或空白）
+    let cjk_form_pdf = dir.join("cjk_form.pdf");
+    create_form_test_pdf(&cjk_form_pdf, "cjk_field", "中文表单值");
+    let cjk_bytes = std::fs::read(&cjk_form_pdf).unwrap();
+    let mut cjk_doc = pdfcraft_cos::Document::open(std::sync::Arc::new(cjk_bytes)).unwrap();
+    assert!(matches!(
+        flatten_document(&mut cjk_doc),
+        Err(BackendError::Unsupported(_))
+    ));
 }
 
 #[test]
@@ -1568,4 +1577,622 @@ fn extraction_collects_shared_fonts_and_inline_form_images_without_losing_drawn_
             assert!(part.extract_text(&[1]).unwrap().contains("Page 1"));
         }
     }
+}
+
+#[test]
+fn flatten_handles_unchecked_checkbox_off_state_and_inherited_xobject_names() {
+    use super::flatten::flatten_document;
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    let mut doc = Document::new_empty();
+    let root = doc.root().unwrap();
+    let pages_ref = doc
+        .get(root)
+        .as_dict()
+        .unwrap()
+        .reference(b"Pages")
+        .unwrap();
+
+    // 在 /Pages 上放一个继承的 /Resources /XObject /FmFlat0，确认压平不会覆盖它
+    let mut inherited_form_dict = Dict::new();
+    inherited_form_dict.set(
+        b"BBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]),
+    );
+    let inherited_xobj_ref = doc.add(Object::Stream(Stream::flate(
+        inherited_form_dict,
+        b"0 0 10 10 re f",
+    )));
+    let mut xobj_dict = Dict::new();
+    xobj_dict.set(b"FmFlat0".to_vec(), Object::Ref(inherited_xobj_ref));
+    let mut inherited_res = Dict::new();
+    inherited_res.set(b"XObject".to_vec(), Object::Dict(xobj_dict));
+
+    let mut yes_ap_dict = Dict::new();
+    yes_ap_dict.set(
+        b"BBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(12), Object::Int(12)]),
+    );
+    let yes_ap_ref = doc.add(Object::Stream(Stream::flate(
+        yes_ap_dict,
+        b"0 0 12 12 re f",
+    )));
+    let mut ap_n_dict = Dict::new();
+    ap_n_dict.set(b"Yes".to_vec(), Object::Ref(yes_ap_ref));
+    let mut ap_dict = Dict::new();
+    ap_dict.set(b"N".to_vec(), Object::Dict(ap_n_dict));
+
+    // 未勾选复选框 1：显式 /AS /Off，/AP /N 中只有 /Yes（无 /Off）
+    let mut cb_off = Dict::new();
+    cb_off.set(b"Type".to_vec(), Object::name("Annot"));
+    cb_off.set(b"Subtype".to_vec(), Object::name("Widget"));
+    cb_off.set(b"FT".to_vec(), Object::name("Btn"));
+    cb_off.set(b"AS".to_vec(), Object::name("Off"));
+    cb_off.set(b"AP".to_vec(), Object::Dict(ap_dict.clone()));
+    cb_off.set(
+        b"Rect".to_vec(),
+        Object::Array(vec![Object::Int(10), Object::Int(10), Object::Int(22), Object::Int(22)]),
+    );
+    let cb_off_ref = doc.add(Object::Dict(cb_off));
+
+    // 未勾选复选框 2：无 /AS 且无 /V，/AP /N 中只有 /Yes -> 不可错画勾选态
+    let mut cb_unset = Dict::new();
+    cb_unset.set(b"Type".to_vec(), Object::name("Annot"));
+    cb_unset.set(b"Subtype".to_vec(), Object::name("Widget"));
+    cb_unset.set(b"FT".to_vec(), Object::name("Btn"));
+    cb_unset.set(b"AP".to_vec(), Object::Dict(ap_dict.clone()));
+    cb_unset.set(
+        b"Rect".to_vec(),
+        Object::Array(vec![Object::Int(30), Object::Int(10), Object::Int(42), Object::Int(22)]),
+    );
+    let cb_unset_ref = doc.add(Object::Dict(cb_unset));
+
+    // 已勾选复选框 3：/AS /Yes -> 应绘制到 FmFlat1（不得覆盖继承的 FmFlat0）
+    let mut cb_yes = Dict::new();
+    cb_yes.set(b"Type".to_vec(), Object::name("Annot"));
+    cb_yes.set(b"Subtype".to_vec(), Object::name("Widget"));
+    cb_yes.set(b"FT".to_vec(), Object::name("Btn"));
+    cb_yes.set(b"AS".to_vec(), Object::name("Yes"));
+    cb_yes.set(b"AP".to_vec(), Object::Dict(ap_dict));
+    cb_yes.set(
+        b"Rect".to_vec(),
+        Object::Array(vec![Object::Int(50), Object::Int(10), Object::Int(62), Object::Int(22)]),
+    );
+    let cb_yes_ref = doc.add(Object::Dict(cb_yes));
+
+    let mut page = Dict::new();
+    page.set(b"Type".to_vec(), Object::name("Page"));
+    page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+    page.set(
+        b"MediaBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)]),
+    );
+    page.set(
+        b"Annots".to_vec(),
+        Object::Array(vec![
+            Object::Ref(cb_off_ref),
+            Object::Ref(cb_unset_ref),
+            Object::Ref(cb_yes_ref),
+        ]),
+    );
+    let page_ref = doc.add(Object::Dict(page));
+
+    doc.update_dict(pages_ref, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+        d.set(b"Resources".to_vec(), Object::Dict(inherited_res));
+    })
+    .unwrap();
+
+    let drawn = flatten_document(&mut doc).unwrap();
+    assert_eq!(drawn, 1, "仅已勾选的复选框应绘制，未勾选复选框应安静消费为空白");
+
+    let page_dict = doc.get(page_ref).as_dict().unwrap().clone();
+    let res = page_dict.get(b"Resources").and_then(|r| doc.dict(r)).unwrap();
+    let xobjs = res.get(b"XObject").and_then(|x| doc.dict(x)).unwrap();
+    assert_eq!(
+        xobjs.reference(b"FmFlat0"),
+        Some(inherited_xobj_ref),
+        "继承的 FmFlat0 不得被压平外观覆盖"
+    );
+    assert!(xobjs.contains(b"FmFlat1") || xobjs.contains(b"FmFlat2"));
+}
+
+#[test]
+fn dispatch_merge_emits_incomplete_form_warning_and_dedups_warnings() {
+    let (_guard, dir) = test_temp_dir("docsy_test_incomplete_form_warning");
+    let cjk_form = dir.join("cjk_form.pdf");
+    let out_pdf = dir.join("merged.pdf");
+    create_form_test_pdf(&cjk_form, "party_name", "中文原告姓名");
+
+    let res = dispatch_merge(&MergeRequest {
+        inputs: vec![cjk_form.to_string_lossy().to_string()],
+        output_path: out_pdf.clone(),
+        policy: OutputPolicy::for_policy(MergePolicy::Print, false),
+        preferred_backend: Some(BackendType::PdfCraft),
+        conversion_state: None,
+    })
+    .expect("无法原生合成中文无外观表单时应回退 Qpdf 并带显式提醒");
+
+    assert_eq!(res.backend, BackendType::Qpdf);
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| matches!(w, BackendWarning::IncompleteFormAppearances { .. })),
+        "必须显式附带 IncompleteFormAppearances 提醒，warnings={:?}",
+        res.warnings
+    );
+
+    // 验证警告列表中不存在重复项
+    let mut seen = Vec::new();
+    for w in &res.warnings {
+        assert!(!seen.contains(w), "warnings 中不得存在重复项: {:?}", w);
+        seen.push(w.clone());
+    }
+}
+
+#[test]
+fn pdfcraft_patch_combine_preserves_duplicate_direct_filespec_attachments() {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, Stream, write_full};
+
+    let make_doc_with_direct_filespec = || {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(
+            b"MediaBox".to_vec(),
+            Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]),
+        );
+        let page_ref = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let mut ef_stream_dict = Dict::new();
+        ef_stream_dict.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
+        let ef_ref = doc.add(Object::Stream(Stream::flate(ef_stream_dict, b"identical attachment payload")));
+        let mut ef_map = Dict::new();
+        ef_map.set(b"F".to_vec(), Object::Ref(ef_ref));
+        let mut direct_filespec = Dict::new();
+        direct_filespec.set(b"Type".to_vec(), Object::name("Filespec"));
+        direct_filespec.set(b"F".to_vec(), Object::String(PdfString::text("note.txt")));
+        direct_filespec.set(b"EF".to_vec(), Object::Dict(ef_map));
+
+        let mut tree = Dict::new();
+        tree.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("note.txt")),
+                Object::Dict(direct_filespec),
+            ]),
+        );
+        let tree_ref = doc.add(Object::Dict(tree));
+        let mut names = Dict::new();
+        names.set(b"EmbeddedFiles".to_vec(), Object::Ref(tree_ref));
+        doc.update_dict(root, |c| {
+            c.set(b"Names".to_vec(), Object::Dict(names));
+        })
+        .unwrap();
+        doc
+    };
+
+    let d1 = make_doc_with_direct_filespec();
+    let d2 = make_doc_with_direct_filespec();
+    let mut combiner = pdfcraft_organize::Combiner::new();
+    combiner.add("doc1", &d1, None).unwrap();
+    combiner.add("doc2", &d2, None).unwrap();
+    let combined = combiner.finish().unwrap();
+    let saved = write_full(&combined, &SaveOptions::default()).unwrap();
+    let reopened = Document::open(std::sync::Arc::new(saved)).unwrap();
+
+    let root = reopened.root().unwrap();
+    let names = reopened
+        .get(root)
+        .as_dict()
+        .unwrap()
+        .get(b"Names")
+        .and_then(|n| reopened.dict(n))
+        .unwrap();
+    let tree = names
+        .get(b"EmbeddedFiles")
+        .and_then(|t| reopened.dict(t))
+        .unwrap();
+    let pairs = tree
+        .get(b"Names")
+        .map(|n| reopened.resolve(n))
+        .and_then(|n| n.as_array().cloned())
+        .unwrap();
+    assert_eq!(pairs.len(), 4, "两个文档的同名附件均须保留（带去重后缀）");
+    for pair in pairs.chunks_exact(2) {
+        let fs = reopened.resolve(&pair[1]);
+        let ef_ref = fs
+            .as_dict()
+            .unwrap()
+            .get(b"EF")
+            .and_then(|e| reopened.dict(e))
+            .unwrap()
+            .reference(b"F")
+            .unwrap();
+        let stream_obj = reopened.get(ef_ref);
+        let Object::Stream(s) = &*stream_obj else {
+            panic!("直接 FileSpec 指向的嵌入文件流不得被 dedupe_resources 提前释放为 Null");
+        };
+        assert_eq!(s.decoded().unwrap(), b"identical attachment payload");
+    }
+}
+
+#[test]
+fn pdfcraft_patch_content_unclosed_brackets_parse_in_linear_time() {
+    let start = std::time::Instant::now();
+    let bad_arrays = "[".repeat(20_000);
+    let parsed_arrays = pdfcraft_content::parse(bad_arrays.as_bytes());
+    assert!(parsed_arrays.skipped >= 20_000);
+
+    let bad_dicts = "<<".repeat(10_000);
+    let parsed_dicts = pdfcraft_content::parse(bad_dicts.as_bytes());
+    assert!(parsed_dicts.skipped >= 10_000);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "未闭合 [ / << 必须在线性时间内解析完毕，实际耗时 {:?}",
+        start.elapsed()
+    );
+
+    // COS parser 超过最大嵌套深度时必须返回 Err 而非在数组内部静默吞字节
+    let deep = "[".repeat(200);
+    let mut lx = pdfcraft_cos::Lexer::new(deep.as_bytes(), 0);
+    assert!(lx.object().is_err());
+}
+
+#[test]
+fn pdfcraft_patch_remove_encryption_strips_crypt_filter_on_save() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_full};
+
+    let mut doc = Document::new_empty();
+    let mut s_dict = Dict::new();
+    s_dict.set(
+        b"Filter".to_vec(),
+        Object::Array(vec![Object::name("Crypt"), Object::name("FlateDecode")]),
+    );
+    let mut crypt_parm = Dict::new();
+    crypt_parm.set(b"Name".to_vec(), Object::name("Identity"));
+    s_dict.set(
+        b"DecodeParms".to_vec(),
+        Object::Array(vec![Object::Dict(crypt_parm), Object::Null]),
+    );
+    let flate_raw = Stream::flate(Dict::new(), b"hello decrypted stream").raw.to_vec();
+    let s_ref = doc.add(Object::Stream(Stream::from_raw(s_dict, flate_raw)));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        c.set(b"DocsyTestStream".to_vec(), Object::Ref(s_ref));
+    })
+    .unwrap();
+
+    doc.remove_encryption();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let reopened = Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let root2 = reopened.root().unwrap();
+    let s_ref2 = reopened
+        .get(root2)
+        .as_dict()
+        .unwrap()
+        .reference(b"DocsyTestStream")
+        .unwrap();
+    let obj = reopened.get(s_ref2);
+    let Object::Stream(s) = &*obj else {
+        panic!("expected stream");
+    };
+    let filters = s.dict.get(b"Filter").cloned();
+    let filter_str = format!("{filters:?}");
+    assert!(
+        !filter_str.contains("Crypt"),
+        "remove_encryption 保存后流字典中不得残留 /Crypt 过滤器: {filter_str}"
+    );
+    assert_eq!(s.decoded().unwrap(), b"hello decrypted stream");
+}
+
+#[test]
+fn pdfcraft_patch_combiner_merges_acroform_dr_from_multiple_sources() {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    let make_form_doc = |field_name: &str, font_key: &str, base_font: &str| {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut widget = Dict::new();
+        widget.set(b"Type".to_vec(), Object::name("Annot"));
+        widget.set(b"Subtype".to_vec(), Object::name("Widget"));
+        widget.set(b"FT".to_vec(), Object::name("Tx"));
+        widget.set(b"T".to_vec(), Object::String(PdfString::text(field_name)));
+        widget.set(
+            b"Rect".to_vec(),
+            Object::Array(vec![Object::Int(10), Object::Int(10), Object::Int(100), Object::Int(30)]),
+        );
+        let widget_ref = doc.add(Object::Dict(widget));
+
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(
+            b"MediaBox".to_vec(),
+            Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)]),
+        );
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(widget_ref)]));
+        let page_ref = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), Object::name(base_font));
+        let font_ref = doc.add(Object::Dict(font));
+        let mut font_map = Dict::new();
+        font_map.set(font_key.as_bytes().to_vec(), Object::Ref(font_ref));
+        let mut dr = Dict::new();
+        dr.set(b"Font".to_vec(), Object::Dict(font_map));
+        let mut acro = Dict::new();
+        acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(widget_ref)]));
+        acro.set(b"DR".to_vec(), Object::Dict(dr));
+        doc.update_dict(root, |c| {
+            c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+        })
+        .unwrap();
+        doc
+    };
+
+    let d1 = make_form_doc("field_a", "Helv", "Helvetica");
+    let d2 = make_form_doc("field_b", "Cour", "Courier");
+    let mut combiner = pdfcraft_organize::Combiner::new();
+    combiner.add("form1", &d1, None).unwrap();
+    combiner.add("form2", &d2, None).unwrap();
+    let combined = combiner.finish().unwrap();
+
+    let root = combined.root().unwrap();
+    let acro = combined
+        .get(root)
+        .as_dict()
+        .unwrap()
+        .get(b"AcroForm")
+        .and_then(|a| combined.dict(a))
+        .unwrap();
+    let dr = acro.get(b"DR").and_then(|r| combined.dict(r)).unwrap();
+    let fonts = dr.get(b"Font").and_then(|f| combined.dict(f)).unwrap();
+    assert!(fonts.contains(b"Helv"), "第一份表单的 /DR /Font /Helv 须保留");
+    assert!(fonts.contains(b"Cour"), "第二份表单的 /DR /Font /Cour 须合并进 /AcroForm /DR");
+}
+
+#[test]
+fn pdfcraft_patch_prune_keeps_xobject_after_trailing_comment_in_previous_content_stream() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    let mut doc = Document::new_empty();
+    let root = doc.root().unwrap();
+    let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+
+    let mut img_dict = Dict::new();
+    img_dict.set(b"Type".to_vec(), Object::name("XObject"));
+    img_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+    img_dict.set(
+        b"BBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]),
+    );
+    let img_ref = doc.add(Object::Stream(Stream::flate(img_dict, b"0 0 10 10 re f")));
+
+    let mut xobj_map = Dict::new();
+    xobj_map.set(b"Img1".to_vec(), Object::Ref(img_ref));
+    let mut res = Dict::new();
+    res.set(b"XObject".to_vec(), Object::Dict(xobj_map));
+
+    // 第一段流以无换行的 `% comment` 结尾；如果用空格而非换行拼接，下一段流的 `/Img1 Do` 会被当成注释！
+    let s1 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q Q % trailing comment".to_vec())));
+    let s2 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/Img1 Do".to_vec())));
+
+    let mut page = Dict::new();
+    page.set(b"Type".to_vec(), Object::name("Page"));
+    page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+    page.set(
+        b"MediaBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]),
+    );
+    page.set(b"Resources".to_vec(), Object::Dict(res));
+    page.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(s1), Object::Ref(s2)]));
+    let page_ref = doc.add(Object::Dict(page));
+    doc.update_dict(pages_ref, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+
+    let removed = pdfcraft_organize::prune_unused_xobjects(&mut doc).unwrap();
+    assert_eq!(removed, 0, "前一段内容流末尾的 % 注释不得导致下一段流绘制的 /Img1 被误删");
+    let page_res = doc
+        .get(page_ref)
+        .as_dict()
+        .unwrap()
+        .get(b"Resources")
+        .and_then(|r| doc.dict(r))
+        .unwrap();
+    let page_xobj = page_res.get(b"XObject").and_then(|x| doc.dict(x)).unwrap();
+    assert!(page_xobj.contains(b"Img1"));
+}
+
+#[test]
+fn pdfcraft_patch_recompress_flate_skips_xmp_metadata_stream() {
+    use pdfcraft_cos::{Dict, Object, Stream};
+
+    let xml = b"<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta>".repeat(20);
+    let mut md = Dict::new();
+    md.set(b"Type".to_vec(), Object::name("Metadata"));
+    md.set(b"Subtype".to_vec(), Object::name("XML"));
+    let xmp_stream = Stream::from_raw(md, xml.clone());
+    assert!(
+        xmp_stream.recompress_flate(1 << 20).is_none(),
+        "/Type /Metadata XMP 元数据流必须保持未压缩"
+    );
+
+    let plain_stream = Stream::from_raw(Dict::new(), xml);
+    assert!(
+        plain_stream.recompress_flate(1 << 20).is_some(),
+        "普通未压缩流仍应正常执行 Flate 重压缩"
+    );
+}
+
+#[test]
+fn pdfcraft_patch_combine_recounts_nested_open_bookmarks() {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    let mut src = Document::new_empty();
+    let root = src.root().unwrap();
+    let pages_ref = src.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+    let mut page = Dict::new();
+    page.set(b"Type".to_vec(), Object::name("Page"));
+    page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+    page.set(
+        b"MediaBox".to_vec(),
+        Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]),
+    );
+    let page_ref = src.add(Object::Dict(page));
+    src.update_dict(pages_ref, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+
+    // 构造 3 层展开书签：Chapter (open) -> Section (open) -> Sub (leaf)
+    let outlines_ref = src.add(Object::Null);
+    let chap_ref = src.add(Object::Null);
+    let sec_ref = src.add(Object::Null);
+    let sub_ref = src.add(Object::Null);
+
+    let dest = Object::Array(vec![Object::Ref(page_ref), Object::name("Fit")]);
+    let mut sub = Dict::new();
+    sub.set(b"Title".to_vec(), Object::String(PdfString::text("Sub")));
+    sub.set(b"Parent".to_vec(), Object::Ref(sec_ref));
+    sub.set(b"Dest".to_vec(), dest.clone());
+    src.set(sub_ref, Object::Dict(sub));
+
+    let mut sec = Dict::new();
+    sec.set(b"Title".to_vec(), Object::String(PdfString::text("Section")));
+    sec.set(b"Parent".to_vec(), Object::Ref(chap_ref));
+    sec.set(b"First".to_vec(), Object::Ref(sub_ref));
+    sec.set(b"Last".to_vec(), Object::Ref(sub_ref));
+    sec.set(b"Count".to_vec(), Object::Int(1));
+    sec.set(b"Dest".to_vec(), dest.clone());
+    src.set(sec_ref, Object::Dict(sec));
+
+    let mut chap = Dict::new();
+    chap.set(b"Title".to_vec(), Object::String(PdfString::text("Chapter")));
+    chap.set(b"Parent".to_vec(), Object::Ref(outlines_ref));
+    chap.set(b"First".to_vec(), Object::Ref(sec_ref));
+    chap.set(b"Last".to_vec(), Object::Ref(sec_ref));
+    chap.set(b"Count".to_vec(), Object::Int(2));
+    chap.set(b"Dest".to_vec(), dest);
+    src.set(chap_ref, Object::Dict(chap));
+
+    let mut outlines = Dict::new();
+    outlines.set(b"Type".to_vec(), Object::name("Outlines"));
+    outlines.set(b"First".to_vec(), Object::Ref(chap_ref));
+    outlines.set(b"Last".to_vec(), Object::Ref(chap_ref));
+    outlines.set(b"Count".to_vec(), Object::Int(3));
+    src.set(outlines_ref, Object::Dict(outlines));
+    src.update_dict(root, |c| {
+        c.set(b"Outlines".to_vec(), Object::Ref(outlines_ref));
+    })
+    .unwrap();
+
+    let mut combiner = pdfcraft_organize::Combiner::new();
+    combiner.add("Book", &src, None).unwrap();
+    let combined = combiner.finish().unwrap();
+
+    let out_root = combined.root().unwrap();
+    let out_outlines_ref = combined
+        .get(out_root)
+        .as_dict()
+        .unwrap()
+        .reference(b"Outlines")
+        .unwrap();
+    let book_ref = combined
+        .get(out_outlines_ref)
+        .as_dict()
+        .unwrap()
+        .reference(b"First")
+        .unwrap();
+    // Book 节点折叠，展开后会显示 Chapter + Section + Sub = 3 个后代，因此 /Count 必须为 -3（而非 -1）
+    assert_eq!(
+        combined.get(book_ref).as_dict().unwrap().int(b"Count"),
+        Some(-3),
+        "add_outline 必须通过 recount 计算递归可见后代总数"
+    );
+    let out_chap_ref = combined
+        .get(book_ref)
+        .as_dict()
+        .unwrap()
+        .reference(b"First")
+        .unwrap();
+    assert_eq!(
+        combined.get(out_chap_ref).as_dict().unwrap().int(b"Count"),
+        Some(2),
+        "展开的 Chapter 节点 /Count 应包含 Section + Sub = 2"
+    );
+}
+
+#[test]
+fn pdfcraft_patch_hybrid_xrefstm_retries_with_header_offset() {
+    use pdfcraft_cos::Document;
+
+    // 构造带前置 20 字节杂质的混合 xref PDF：表里 4 0 R 是 free，真正位置只在 /XRefStm 里（相对 %PDF- 偏移）
+    let mut body = b"%PDF-1.5\n".to_vec();
+    let off1 = body.len();
+    body.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    let off2 = body.len();
+    body.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    let off3 = body.len();
+    body.extend_from_slice(
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /DocsyHybrid 4 0 R >>\nendobj\n",
+    );
+    let off4 = body.len();
+    body.extend_from_slice(b"4 0 obj\n(found_via_hybrid_xrefstm)\nendobj\n");
+
+    let off_xrefstm = body.len();
+    // 1 条 /Type /XRef 流记录对象 4：W = [1 2 1], Index = [4 1]
+    let mut stm_data = Vec::new();
+    stm_data.push(1u8);
+    stm_data.extend_from_slice(&(off4 as u16).to_be_bytes());
+    stm_data.push(0u8);
+    body.extend_from_slice(
+        format!(
+            "5 0 obj\n<< /Type /XRef /Size 6 /W [1 2 1] /Index [4 1] /Length {} >>\nstream\n",
+            stm_data.len()
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&stm_data);
+    body.extend_from_slice(b"\nendstream\nendobj\n");
+
+    let off_xref = body.len();
+    body.extend_from_slice(
+        format!(
+            "xref\n0 5\n0000000000 65535 f \n{off1:010} 00000 n \n{off2:010} 00000 n \n{off3:010} 00000 n \n0000000000 65535 f \ntrailer\n<< /Size 6 /Root 1 0 R /XRefStm {off_xrefstm} >>\nstartxref\n{off_xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+
+    let mut prefixed = b"JUNK_PREAMBLE_BYTES\n".to_vec();
+    prefixed.extend_from_slice(&body);
+
+    let doc = Document::open(std::sync::Arc::new(prefixed)).unwrap();
+    let val = doc.get(pdfcraft_cos::ObjRef::new(4, 0));
+    assert_eq!(
+        val.as_string().map(|s| s.bytes.as_slice()),
+        Some(b"found_via_hybrid_xrefstm".as_slice()),
+        "含前置字节偏移的混合 /XRefStm 必须按 header_offset 回退成功读取"
+    );
 }

@@ -23,20 +23,60 @@ fn wait_timeout_prompt(conversion_state: &Arc<ConversionState>) -> bool {
     }
 }
 
-/// Run a child process with interactive timeout.
+fn is_cancellation_error(err: &anyhow::Error) -> bool {
+    crate::operations::check_current_cancelled().is_err()
+        || err.to_string().contains("操作已取消")
+        || err.to_string().contains("用户取消了转换")
+}
+
+fn terminate_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let _ = crate::external::hidden_command("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("pkill")
+            .args(["-TERM", "-P", &pid.to_string()])
+            .output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Run a child process with interactive timeout, CancellationToken polling, and SubprocessRegistry tracking.
 /// When the initial timeout expires, calls `on_timeout` to ask the user whether to continue.
 /// If the user chooses to continue, waits another `timeout` period.
-/// Returns Ok(output) on success and Err when the user cancels.
+/// Returns Ok(output) on success and Err when cancelled.
 fn run_process_with_interactive_timeout(
     cmd: &mut std::process::Command,
     initial_timeout: std::time::Duration,
     on_timeout: &dyn Fn() -> bool,
 ) -> Result<std::process::Output> {
+    crate::operations::check_current_cancelled()?;
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .context("启动转换进程失败")?;
+    let pid = child.id();
+    let reg_id = format!("word_convert:{pid}");
+    if let Some(registry) = crate::get_subprocess_registry() {
+        registry.register(&reg_id, pid);
+    }
+    struct UnregisterGuard(String);
+    impl Drop for UnregisterGuard {
+        fn drop(&mut self) {
+            if let Some(registry) = crate::get_subprocess_registry() {
+                registry.unregister(&self.0);
+            }
+        }
+    }
+    let _reg_guard = UnregisterGuard(reg_id);
+
     let mut stdout_reader = child
         .stdout
         .take()
@@ -48,14 +88,22 @@ fn run_process_with_interactive_timeout(
 
     let timeout = initial_timeout;
     let mut wait_started = std::time::Instant::now();
-    let poll_interval = std::time::Duration::from_secs(1);
+    let poll_interval = std::time::Duration::from_millis(200);
 
     loop {
+        if let Err(cancel_err) = crate::operations::check_current_cancelled() {
+            terminate_process_tree(&mut child);
+            crate::external::finish_bounded_output_reader(stdout_reader.take());
+            crate::external::finish_bounded_output_reader(stderr_reader.take());
+            return Err(cancel_err);
+        }
+
         // Check if process finished
         match child.try_wait() {
             Ok(Some(status)) => {
                 let stdout = crate::external::finish_bounded_output_reader(stdout_reader.take());
                 let stderr = crate::external::finish_bounded_output_reader(stderr_reader.take());
+                crate::operations::check_current_cancelled()?;
                 return Ok(std::process::Output {
                     status,
                     stdout,
@@ -66,8 +114,7 @@ fn run_process_with_interactive_timeout(
                 // Still running
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_tree(&mut child);
                 crate::external::finish_bounded_output_reader(stdout_reader.take());
                 crate::external::finish_bounded_output_reader(stderr_reader.take());
                 anyhow::bail!("检查转换进程状态失败: {e}");
@@ -78,8 +125,7 @@ fn run_process_with_interactive_timeout(
         if wait_started.elapsed() >= timeout {
             let should_continue = on_timeout();
             if !should_continue {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_tree(&mut child);
                 crate::external::finish_bounded_output_reader(stdout_reader.take());
                 crate::external::finish_bounded_output_reader(stderr_reader.take());
                 anyhow::bail!("用户取消了转换");
@@ -88,6 +134,37 @@ fn run_process_with_interactive_timeout(
         }
 
         std::thread::sleep(poll_interval);
+    }
+}
+
+fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.display().to_string();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw
+    }
+}
+
+fn libreoffice_profile_url(profile_dir: &Path) -> String {
+    let normalized = strip_windows_verbatim_prefix(profile_dir).replace('\\', "/");
+    let mut encoded = String::with_capacity(normalized.len());
+    for byte in normalized.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                encoded.push(byte as char);
+            }
+            _ => {
+                encoded.push_str(&format!("%{:02X}", byte));
+            }
+        }
+    }
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
     }
 }
 
@@ -169,6 +246,10 @@ pub fn convert_word_to_pdf_file(
         return Ok(output_pdf_path.display().to_string());
     }
 
+    if crate::util::fs::same_path(Path::new(doc_path), output_pdf_path) {
+        anyhow::bail!("输出 PDF 路径不能与源 Word 文档相同，已阻止覆盖原件");
+    }
+
     // Create an isolated temporary directory for the conversion
     let temp_conv_dir = crate::util::fs::temp_named_path("docsy_word_conv", "");
     fs::create_dir_all(&temp_conv_dir).context("创建临时转换目录失败")?;
@@ -195,12 +276,17 @@ fn convert_doc_or_docx_to_pdf_in_dir(
     conversion_dir: &Path,
     conversion_state: &Arc<ConversionState>,
 ) -> Result<String> {
+    crate::operations::check_current_cancelled()?;
     let mut attempts = Vec::new();
 
     // 1. Try available engines directly
-    if let Ok(path) = try_available_engines(doc_path, conversion_dir, conversion_state, &mut attempts) {
-        return Ok(path);
+    match try_available_engines(doc_path, conversion_dir, conversion_state, &mut attempts) {
+        Ok(path) => return Ok(path),
+        Err(err) if is_cancellation_error(&err) => return Err(err),
+        Err(_) => {}
     }
+
+    crate::operations::check_current_cancelled()?;
 
     // 2. If it's a legacy .doc, try doc2x to convert to .docx, then retry available engines
     let ext = Path::new(doc_path)
@@ -212,9 +298,11 @@ fn convert_doc_or_docx_to_pdf_in_dir(
     if ext == "doc" {
         match try_doc2x_to_docx(doc_path, conversion_dir) {
             Ok(temp_docx) => {
+                crate::operations::check_current_cancelled()?;
                 let temp_docx_path = temp_docx.path().to_string_lossy().to_string();
                 match try_available_engines(&temp_docx_path, conversion_dir, conversion_state, &mut attempts) {
                     Ok(path) => return Ok(path),
+                    Err(err) if is_cancellation_error(&err) => return Err(err),
                     Err(err) => {
                         attempts.push(format!("doc2x 转为 docx 后重试转换失败: {err}"));
                     }
@@ -239,10 +327,13 @@ fn try_available_engines(
     conversion_state: &Arc<ConversionState>,
     attempts: &mut Vec<String>,
 ) -> Result<String> {
+    crate::operations::check_current_cancelled()?;
+
     #[cfg(any(windows, target_os = "macos"))]
     {
         match convert_doc_to_pdf_with_word(doc_path, conversion_dir, conversion_state) {
             Ok(path) => return Ok(path),
+            Err(err) if is_cancellation_error(&err) => return Err(err),
             Err(err) => attempts.push(format!("Microsoft Word 转换失败: {err}")),
         }
     }
@@ -252,13 +343,18 @@ fn try_available_engines(
         attempts.push("当前平台不支持 Microsoft Word 自动转换".to_string());
     }
 
+    crate::operations::check_current_cancelled()?;
+
     #[cfg(windows)]
     {
         match convert_doc_to_pdf_with_wps(doc_path, conversion_dir, conversion_state) {
             Ok(path) => return Ok(path),
+            Err(err) if is_cancellation_error(&err) => return Err(err),
             Err(err) => attempts.push(format!("WPS Writer 转换失败: {err}")),
         }
     }
+
+    crate::operations::check_current_cancelled()?;
 
     match crate::external::LibreOfficeTool.binary_path() {
         Ok(lo_bin) => match convert_doc_to_pdf_with_libreoffice(
@@ -268,6 +364,7 @@ fn try_available_engines(
             conversion_state,
         ) {
             Ok(path) => Ok(path),
+            Err(err) if is_cancellation_error(&err) => Err(err),
             Err(err) => {
                 attempts.push(format!("LibreOffice 转换失败: {err}"));
                 anyhow::bail!("LibreOffice 转换失败: {err}")
@@ -299,35 +396,41 @@ fn convert_doc_to_pdf_with_word(
 ) -> Result<String> {
     let input = std::fs::canonicalize(doc_path)
         .with_context(|| format!("读取 DOC/DOCX 文件失败: {doc_path}"))?;
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-    let output = output_dir.join(format!("{stem}.pdf"));
-    let script = format!(
-        "$ErrorActionPreference='Stop';\
-         $word=$null;$doc=$null;\
-         try {{\
-           $word=New-Object -ComObject Word.Application;\
-           $word.Visible=$false;\
-           $doc=$word.Documents.Open('{input}', $false, $true);\
-           $doc.ExportAsFixedFormat('{output}', 17);\
-         }} finally {{\
-           if ($doc -ne $null) {{ $doc.Close([ref]$false) | Out-Null }};\
-           if ($word -ne $null) {{ $word.Quit() | Out-Null }};\
-         }}",
-        input = powershell_escape(&input.display().to_string()),
-        output = powershell_escape(&output.display().to_string()),
-    );
+    let stem = path_safe_stem(doc_path);
+    // Operate on an isolated staged copy so Word never locks or alters the user's original document.
+    let staged_copy = crate::util::fs::copy_unique(&input, output_dir)
+        .context("创建 Word 转换临时副本失败")?;
+    let _staged_guard = crate::util::fs::TempPathGuard::new(staged_copy.clone());
+    let output = crate::util::fs::unique_output_path(output_dir, &stem, "pdf");
+
+    // Pass paths through environment variables rather than interpolating into PowerShell quotes
+    // (PowerShell 5.1 treats Unicode curly quotes ‘/’ as string delimiters).
+    let script = "\
+        $ErrorActionPreference='Stop';\
+        $word=$null;$doc=$null;\
+        try {\
+          $word=New-Object -ComObject Word.Application;\
+          $word.Visible=$false;\
+          try { $word.DisplayAlerts=0 } catch { };\
+          $doc=$word.Documents.Open($env:DOCSY_WORD_INPUT, $false, $true);\
+          $doc.ExportAsFixedFormat($env:DOCSY_WORD_OUTPUT, 17);\
+        } finally {\
+          if ($doc -ne $null) { try { $doc.Close([ref]$false) | Out-Null } catch { } };\
+          if ($word -ne $null) { try { $word.Quit() | Out-Null } catch { } };\
+          [System.GC]::Collect();\
+          [System.GC]::WaitForPendingFinalizers();\
+        }";
 
     let mut cmd = crate::external::hidden_command("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        &script,
-    ]);
+    cmd.env("DOCSY_WORD_INPUT", strip_windows_verbatim_prefix(&staged_copy))
+        .env("DOCSY_WORD_OUTPUT", strip_windows_verbatim_prefix(&output))
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]);
 
     let output_result =
         run_process_with_interactive_timeout(&mut cmd, std::time::Duration::from_secs(60), &|| {
@@ -352,42 +455,42 @@ fn convert_doc_to_pdf_with_wps(
 ) -> Result<String> {
     let input = std::fs::canonicalize(doc_path)
         .with_context(|| format!("读取 Word 文件失败: {doc_path}"))?;
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-    let output = output_dir.join(format!("{stem}.pdf"));
-    let script = format!(
-        "$ErrorActionPreference='Stop';\
-         $wps=$null;$doc=$null;\
-         try {{\
-           $wps=New-Object -ComObject KWPS.Application;\
-           $wps.Visible=$false;\
-           try {{ $wps.DisplayAlerts=$false }} catch {{ }};\
-           $doc=$wps.Documents.Open('{input}', $false, $true);\
-           try {{\
-             $doc.ExportAsFixedFormat('{output}', 17);\
-           }} catch {{\
-             $doc.SaveAs('{output}', 17);\
-           }};\
-         }} finally {{\
-           if ($doc -ne $null) {{ try {{ $doc.Close([ref]$false) | Out-Null }} catch {{ }} }};\
-           if ($wps -ne $null) {{ try {{ $wps.Quit() | Out-Null }} catch {{ }} }};\
-           [System.GC]::Collect();\
-           [System.GC]::WaitForPendingFinalizers();\
-         }}",
-        input = powershell_escape(&input.display().to_string()),
-        output = powershell_escape(&output.display().to_string()),
-    );
+    let stem = path_safe_stem(doc_path);
+    let staged_copy = crate::util::fs::copy_unique(&input, output_dir)
+        .context("创建 WPS 转换临时副本失败")?;
+    let _staged_guard = crate::util::fs::TempPathGuard::new(staged_copy.clone());
+    let output = crate::util::fs::unique_output_path(output_dir, &stem, "pdf");
+
+    let script = "\
+        $ErrorActionPreference='Stop';\
+        $wps=$null;$doc=$null;\
+        try {\
+          $wps=New-Object -ComObject KWPS.Application;\
+          $wps.Visible=$false;\
+          try { $wps.DisplayAlerts=0 } catch { try { $wps.DisplayAlerts=$false } catch { } };\
+          $doc=$wps.Documents.Open($env:DOCSY_WORD_INPUT, $false, $true);\
+          try {\
+            $doc.ExportAsFixedFormat($env:DOCSY_WORD_OUTPUT, 17);\
+          } catch {\
+            $doc.SaveAs($env:DOCSY_WORD_OUTPUT, 17);\
+          };\
+        } finally {\
+          if ($doc -ne $null) { try { $doc.Close([ref]$false) | Out-Null } catch { } };\
+          if ($wps -ne $null) { try { $wps.Quit() | Out-Null } catch { } };\
+          [System.GC]::Collect();\
+          [System.GC]::WaitForPendingFinalizers();\
+        }";
 
     let mut cmd = crate::external::hidden_command("powershell");
-    cmd.args([
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        &script,
-    ]);
+    cmd.env("DOCSY_WORD_INPUT", strip_windows_verbatim_prefix(&staged_copy))
+        .env("DOCSY_WORD_OUTPUT", strip_windows_verbatim_prefix(&output))
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ]);
 
     let output_result =
         run_process_with_interactive_timeout(&mut cmd, std::time::Duration::from_secs(60), &|| {
@@ -412,10 +515,7 @@ fn convert_doc_to_pdf_with_word(
 ) -> Result<String> {
     let input = std::fs::canonicalize(doc_path)
         .with_context(|| format!("读取 Word 文件失败: {doc_path}"))?;
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
+    let stem = path_safe_stem(doc_path);
     // A stable exchange folder lets Word reuse its user-granted folder access.
     // Input and output share this folder; Word never needs the final destination.
     let source_dir = dirs::cache_dir().context("无法定位转换缓存目录")?.join("Docsy").join("WordConversion");
@@ -424,10 +524,16 @@ fn convert_doc_to_pdf_with_word(
     fs::set_permissions(&source_dir, fs::Permissions::from_mode(0o700))?;
     let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(source_dir.join(".conversion.lock"))?;
     lock.try_lock().context("另一个 Word 转换正在进行，请完成后重试")?;
-    // Never operate on an already-open original; only close our isolated copy.
-    let staged = crate::util::fs::copy_unique(&input, &source_dir).context("创建 Word 转换副本失败")?;
+    // Never operate on an already-open original; copy under a sanitized ASCII-safe unique name
+    // so HFS colon conversion and duplicate stems in Word's open document list never collide.
+    let ext = input
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("docx");
+    let staged = crate::util::fs::unique_output_path(&source_dir, &format!("docsy_stage_{stem}"), ext);
+    fs::copy(&input, &staged).context("创建 Word 转换副本失败")?;
     let _source_guard = crate::util::fs::TempPathGuard::new(staged.clone());
-    let output = crate::util::fs::unique_output_path(&source_dir, stem, "pdf");
+    let output = crate::util::fs::unique_output_path(&source_dir, &format!("docsy_out_{stem}"), "pdf");
     let _output_guard = crate::util::fs::TempPathGuard::new(output.clone());
     // Use a lazy document reference as in docx2pdf's macOS adapter. Fetching
     // `active document` as an AppleScript value fails in some Word releases.
@@ -436,7 +542,10 @@ fn convert_doc_to_pdf_with_word(
 ObjC.import('Foundation');
 function canonical(value) {
   var path = String(value);
-  if (path.charAt(0) !== '/') path = '/' + path.split(':').slice(1).join('/');
+  if (path.charAt(0) !== '/') {
+    var parts = path.split(':');
+    path = '/' + parts.slice(1).map(function(p) { return p.replace(/\//g, ':'); }).join('/');
+  }
   return ObjC.unwrap($(path).stringByStandardizingPath.stringByResolvingSymlinksInPath);
 }
 function run(argv) {
@@ -490,7 +599,7 @@ function run(argv) {
             crate::external::command_failure_detail(&result)
         );
     }
-    let published = crate::util::fs::copy_unique_with_stem(&output, output_dir, stem, "pdf")?;
+    let published = crate::util::fs::copy_unique_with_stem(&output, output_dir, &stem, "pdf")?;
     Ok(published.display().to_string())
 }
 
@@ -509,9 +618,16 @@ fn convert_doc_to_pdf_with_libreoffice(
     output_dir: &Path,
     conversion_state: &Arc<ConversionState>,
 ) -> Result<String> {
+    let profile_dir = crate::util::fs::temp_named_path("docsy_lo_profile", "");
+    fs::create_dir_all(&profile_dir).context("创建 LibreOffice 隔离配置目录失败")?;
+    let _profile_guard = crate::util::fs::TempDirGuard::new(profile_dir.clone())
+        .context("创建 LibreOffice 临时目录守卫失败")?;
+
     let mut command = crate::external::hidden_command(lo_bin);
     command
+        .arg(format!("-env:UserInstallation={}", libreoffice_profile_url(&profile_dir)))
         .arg("--headless")
+        .arg("--norestore")
         .arg("--convert-to")
         .arg("pdf")
         .arg("--outdir")
@@ -542,11 +658,6 @@ fn convert_doc_to_pdf_with_libreoffice(
     }
 
     Ok(pdf_path.display().to_string())
-}
-
-#[cfg(windows)]
-fn powershell_escape(value: &str) -> String {
-    value.replace('\'', "''")
 }
 
 #[cfg(test)]
@@ -652,5 +763,56 @@ mod tests {
         assert_eq!(fs::read(&published_path).unwrap(), b"new content");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_word_file_rejects_same_output_path_without_overwriting() {
+        let temp_dir = crate::util::fs::temp_named_path("docsy_wc_same_word", "dir");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let src_docx = temp_dir.join("contract.docx");
+        fs::write(&src_docx, b"PK\x03\x04original docx bytes").unwrap();
+
+        let state = Arc::new(ConversionState::new());
+        let err = convert_word_to_pdf_file(&src_docx.to_string_lossy(), &src_docx, &state)
+            .unwrap_err();
+        assert!(err.to_string().contains("不能与源 Word 文档相同"));
+        assert_eq!(fs::read(&src_docx).unwrap(), b"PK\x03\x04original docx bytes");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cancelled_word_conversion_aborts_immediately() {
+        let temp_dir = crate::util::fs::temp_named_path("docsy_wc_cancel", "dir");
+        fs::create_dir_all(&temp_dir).unwrap();
+        let src_docx = temp_dir.join("cancel.docx");
+        let dst_pdf = temp_dir.join("cancel.pdf");
+        fs::write(&src_docx, b"PK\x03\x04dummy").unwrap();
+
+        let state = Arc::new(ConversionState::new());
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let res = crate::operations::with_current_cancel(token, || {
+            convert_word_to_pdf_file(&src_docx.to_string_lossy(), &dst_pdf, &state)
+        });
+        let err = res.unwrap_err();
+        assert!(err.to_string().contains("操作已取消"));
+        assert!(!dst_pdf.exists());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_windows_verbatim_strip_and_libreoffice_profile_url() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\Users\‘测试’\a.docx")),
+            r"C:\Users\‘测试’\a.docx"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\a.docx")),
+            r"\\server\share\a.docx"
+        );
+        let url = libreoffice_profile_url(Path::new("/tmp/lo profile/测试"));
+        assert!(url.starts_with("file:///tmp/lo%20profile/"));
     }
 }

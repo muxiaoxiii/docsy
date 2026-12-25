@@ -23,7 +23,7 @@ use super::header_footer::OverlayTextConfig;
 use super::overlay_pdf::build_overlay_pdf;
 use super::page_info::PageSize;
 use crate::external::ExternalTool;
-use crate::util::fs::{safe_file_stem, temp_named_path, unique_output_path};
+use crate::util::fs::{copy_unique_with_stem, safe_file_stem, temp_named_path, TempPathGuard};
 
 /// A4 纸张物理尺寸 (mm)
 pub const A4_WIDTH_MM: f64 = 210.0;
@@ -235,33 +235,62 @@ struct LongSliceSourceCacheEntry {
     key: String,
     size: u64,
     modified_millis: u128,
+    estimated_bytes: usize,
     image: Arc<DynamicImage>,
 }
 
 static LONG_SLICE_SOURCE_CACHE: LazyLock<Mutex<VecDeque<LongSliceSourceCacheEntry>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const LONG_SLICE_SOURCE_CACHE_ENTRIES: usize = 2;
+const LONG_SLICE_SOURCE_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+const LONG_SLICE_MAX_IMAGE_PIXELS: u64 = 100_000_000;
+const LONG_SLICE_MAX_OUTPUT_PAGES: usize = 2000;
 const LONG_SLICE_PREVIEW_DPI: u32 = 140;
 const LONG_SLICE_PREVIEW_SOURCE_DPI: u32 = 150;
 const LONG_SLICE_EXPORT_SOURCE_DPI: u32 = 300;
+const LONG_SLICE_MAX_RENDER_DPI: u32 = 1200;
+
+fn estimate_image_bytes(img: &DynamicImage) -> usize {
+    let (w, h) = img.dimensions();
+    (w as usize)
+        .saturating_mul(h as usize)
+        .saturating_mul(4)
+}
 
 fn load_source_page_uncached(
     input_path: &Path,
     source_page_index: usize,
     dpi: u32,
 ) -> Result<DynamicImage> {
+    crate::operations::check_current_cancelled()?;
     if is_pdf_path(input_path) {
-        let preview_png = super::preview::render_pdf_page_to_png(
+        let preview_png = super::preview::render_pdf_page_to_png_with_max_dpi(
             input_path,
             source_page_index as u32,
             dpi,
+            LONG_SLICE_MAX_RENDER_DPI,
         )
         .with_context(|| format!("长图 PDF 第 {source_page_index} 页解析与渲染失败"))?;
-        let image = image::open(&preview_png).context("读取渲染后的 PDF 图像失败");
-        let _ = fs::remove_file(preview_png);
-        image.context("读取渲染后的 PDF 图像失败")
+        let _png_guard = TempPathGuard::new(preview_png.clone());
+        let image = image::open(&preview_png).context("读取渲染后的 PDF 图像失败")?;
+        let pixels = (image.width() as u64).saturating_mul(image.height() as u64);
+        if pixels > LONG_SLICE_MAX_IMAGE_PIXELS {
+            bail!("渲染后的 PDF 页面像素数 ({pixels}) 超出安全上限，请先拆分源文件");
+        }
+        Ok(image)
     } else {
-        crate::util::images::open_oriented(input_path).context("读取输入图片失败")
+        if let Ok((w, h)) = image::image_dimensions(input_path) {
+            let pixels = (w as u64).saturating_mul(h as u64);
+            if pixels > LONG_SLICE_MAX_IMAGE_PIXELS {
+                bail!("输入图片像素尺寸过大（{w}×{h}），超出安全内存上限，请先裁切或缩放后再分页");
+            }
+        }
+        let image = crate::util::images::open_oriented(input_path).context("读取输入图片失败")?;
+        let pixels = (image.width() as u64).saturating_mul(image.height() as u64);
+        if pixels > LONG_SLICE_MAX_IMAGE_PIXELS {
+            bail!("输入图片像素尺寸过大（{}×{}），超出安全内存上限", image.width(), image.height());
+        }
+        Ok(image)
     }
 }
 
@@ -270,6 +299,7 @@ fn load_source_page_as_image(
     source_page_index: usize,
     dpi: u32,
 ) -> Result<Arc<DynamicImage>> {
+    let clamped_dpi = dpi.clamp(36, LONG_SLICE_MAX_RENDER_DPI);
     let metadata = fs::metadata(input_path)?;
     let size = metadata.len();
     let modified_millis = metadata
@@ -278,7 +308,7 @@ fn load_source_page_as_image(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let key = format!("{}:{source_page_index}:{dpi}", input_path.display());
+    let key = format!("{}:{source_page_index}:{clamped_dpi}", input_path.display());
     {
         let mut cache = LONG_SLICE_SOURCE_CACHE
             .lock()
@@ -293,19 +323,28 @@ fn load_source_page_as_image(
         }
     }
 
-    let image = Arc::new(load_source_page_uncached(input_path, source_page_index, dpi)?);
-    let mut cache = LONG_SLICE_SOURCE_CACHE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    cache.retain(|entry| entry.key != key);
-    cache.push_back(LongSliceSourceCacheEntry {
-        key,
-        size,
-        modified_millis,
-        image: image.clone(),
-    });
-    while cache.len() > LONG_SLICE_SOURCE_CACHE_ENTRIES {
-        cache.pop_front();
+    let image = Arc::new(load_source_page_uncached(input_path, source_page_index, clamped_dpi)?);
+    let estimated_bytes = estimate_image_bytes(&image);
+    if estimated_bytes <= LONG_SLICE_SOURCE_CACHE_MAX_BYTES {
+        let mut cache = LONG_SLICE_SOURCE_CACHE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.retain(|entry| entry.key != key);
+        cache.push_back(LongSliceSourceCacheEntry {
+            key,
+            size,
+            modified_millis,
+            estimated_bytes,
+            image: image.clone(),
+        });
+        while cache.len() > LONG_SLICE_SOURCE_CACHE_ENTRIES
+            || cache.iter().map(|e| e.estimated_bytes).sum::<usize>() > LONG_SLICE_SOURCE_CACHE_MAX_BYTES
+        {
+            if cache.len() <= 1 {
+                break;
+            }
+            cache.pop_front();
+        }
     }
     Ok(image)
 }
@@ -464,14 +503,17 @@ pub fn calculate_slices(
     let px_per_mm = img_w as f64 / content_w_mm;
     let ideal_slice_h_px = (avail_h_mm * px_per_mm).max(50.0);
 
-    let overlap_px = (args.overlap_mm.max(0.0) * px_per_mm) as u32;
+    // 限制重叠量不得超过可用内容高度的 75%，防止恶意/极端 overlap_mm 引发页数爆炸
+    let safe_overlap_mm = args.overlap_mm.clamp(0.0, avail_h_mm * 0.75);
+    let overlap_px = (safe_overlap_mm * px_per_mm) as u32;
+    let min_step_px = ((ideal_slice_h_px * 0.25) as u32).max(10);
     let search_range_px = ((ideal_slice_h_px * 0.20) as u32).clamp(40, 400);
 
     let mut slices = Vec::new();
     let mut curr_y: u32 = 0;
     let mut page_idx = first_page_index;
 
-    while curr_y < img_h {
+    while curr_y < img_h && slices.len() < LONG_SLICE_MAX_OUTPUT_PAGES {
         let target_bottom = (curr_y as f64 + ideal_slice_h_px) as u32;
 
         let actual_bottom = if target_bottom >= img_h {
@@ -502,7 +544,7 @@ pub fn calculate_slices(
             break;
         }
 
-        curr_y = (actual_bottom.saturating_sub(overlap_px)).max(curr_y + 10);
+        curr_y = (actual_bottom.saturating_sub(overlap_px)).max(curr_y + min_step_px);
         page_idx += 1;
     }
 
@@ -700,6 +742,58 @@ fn compute_content_x_mm(paper_w_mm: f64, margin_mm: f64, content_w_mm: f64, alig
     }
 }
 
+fn pdf_has_annotations_or_forms(doc: &lopdf::Document) -> bool {
+    if let Ok(catalog_id) = doc.trailer.get(b"Root").and_then(|o| o.as_reference()) {
+        if let Ok(cat) = doc.get_dictionary(catalog_id) {
+            if cat.get(b"AcroForm").is_ok() {
+                return true;
+            }
+        }
+    }
+    for (_, page_id) in doc.get_pages() {
+        let Ok(page_dict) = doc.get_dictionary(page_id) else {
+            continue;
+        };
+        let Ok(annots_obj) = page_dict.get(b"Annots") else {
+            continue;
+        };
+        let has_any = match annots_obj {
+            lopdf::Object::Array(arr) => !arr.is_empty(),
+            lopdf::Object::Reference(id) => doc
+                .get_object(*id)
+                .ok()
+                .and_then(|o| o.as_array().ok())
+                .is_some_and(|arr| !arr.is_empty()),
+            _ => true,
+        };
+        if has_any {
+            return true;
+        }
+    }
+    false
+}
+
+fn flatten_pdf_for_vector_slicing(input_path: &Path) -> Result<lopdf::Document> {
+    const MAX_NATIVE_FLATTEN_BYTES: u64 = 128 * 1024 * 1024;
+    let file_len = fs::metadata(input_path).map(|m| m.len()).unwrap_or(u64::MAX);
+    if file_len > MAX_NATIVE_FLATTEN_BYTES {
+        bail!("含批注/签章的大 PDF 超出矢量压平内存阈值，回退为栅格化切片以保留全部可视元素");
+    }
+    let raw = fs::read(input_path).context("读取来源 PDF 以压平批注失败")?;
+    let mut pdoc = pdfcraft_cos::Document::open(Arc::new(raw))
+        .map_err(|e| anyhow::anyhow!("解析含批注 PDF 失败，回退栅格化切片: {e}"))?;
+    if pdoc.security().is_some() {
+        bail!("加密 PDF 回退为栅格化切片");
+    }
+    super::backend::flatten::flatten_document(&mut pdoc)
+        .map_err(|e| anyhow::anyhow!("原生压平批注/表单受限，回退栅格化切片以保留全部可视元素: {e}"))?;
+    let flattened_bytes = pdfcraft_cos::write_full(&pdoc, &pdfcraft_cos::SaveOptions::default())
+        .map_err(|e| anyhow::anyhow!("写回压平后 PDF 失败，回退栅格化切片: {e}"))?;
+    let doc = lopdf::Document::load_mem(&flattened_bytes)
+        .context("重新加载压平后 PDF 失败")?;
+    Ok(doc)
+}
+
 fn try_render_base_slices_vector_pdf(
     input_path: &Path,
     sources: &[SourceSlicePlan],
@@ -709,8 +803,13 @@ fn try_render_base_slices_vector_pdf(
     args: &LongSliceArgs,
 ) -> Result<Vec<u8>> {
     let mut doc = lopdf::Document::load(input_path).context("加载来源 PDF 失败")?;
-    if doc.is_encrypted() {
+    if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
         bail!("加密 PDF 回退为栅格化切片");
+    }
+    // 矢量切片通过 Form XObject 包装原页 /Contents，会丢弃独立 /Annots 层；
+    // 若存在电子签章、公章、批注或表单 Widget，必须先压平外观进内容流，否则回退栅格化保所见即所得！
+    if pdf_has_annotations_or_forms(&doc) {
+        doc = flatten_pdf_for_vector_slicing(input_path)?;
     }
 
     let page_sizes = super::page_info::get_page_infos(&input_path.to_string_lossy())?;
@@ -1070,6 +1169,7 @@ fn render_base_slices_pdf(
         // output always use the same cuts and overlap.
         let y_scale = source.height() as f64 / planned.height as f64;
         for slice in &planned.slices {
+            crate::operations::check_current_cancelled()?;
             let start = ((slice.y_start_px as f64 * y_scale).round() as u32)
                 .min(source.height().saturating_sub(1));
             let end =
@@ -1153,6 +1253,14 @@ fn apply_overlay_in_memory(base_pdf_bytes: &[u8], overlay_bytes: &[u8]) -> Resul
             }
         }
         base_doc.objects.insert(id, obj.clone());
+    }
+    // 同步推进 base_doc.max_id，防止 PDF 1.5+ CrossReferenceStream 分配的新对象号
+    // 与已插入的 overlay 对象编号冲突并覆盖 overlay 对象，或写出非法 trailer /Size。
+    base_doc.max_id = base_doc.max_id.max(overlay_doc.max_id);
+    for &(obj_num, _) in base_doc.objects.keys() {
+        if obj_num > base_doc.max_id {
+            base_doc.max_id = obj_num;
+        }
     }
 
     let base_pages: Vec<lopdf::ObjectId> = base_doc.get_pages().into_values().collect();
@@ -1288,6 +1396,9 @@ fn apply_overlay_if_needed(
         let base_temp = temp_named_path("docsy_base_slice", "pdf");
         let overlay_temp = temp_named_path("docsy_overlay_slice", "pdf");
         let output_temp = temp_named_path("docsy_merged_slice", "pdf");
+        let _base_guard = TempPathGuard::new(base_temp.clone());
+        let _overlay_guard = TempPathGuard::new(overlay_temp.clone());
+        let _output_guard = TempPathGuard::new(output_temp.clone());
 
         fs::write(&base_temp, base_pdf_bytes)?;
         fs::write(&overlay_temp, &overlay_bytes)?;
@@ -1297,24 +1408,13 @@ fn apply_overlay_if_needed(
             .arg("--overlay")
             .arg(&overlay_temp)
             .arg("--")
-            .arg(&output_temp)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .arg(&output_temp);
 
-        let status = cmd.status();
-        let _ = fs::remove_file(&base_temp);
-        let _ = fs::remove_file(&overlay_temp);
+        let result = super::qpdf::run_cancellable("长图分页页眉页脚叠加", cmd)
+            .context("调用 qpdf 合并页眉页脚失败")?;
 
-        match status {
-            Ok(status) if status.success() && output_temp.exists() => {
-                let res = fs::read(&output_temp);
-                let _ = fs::remove_file(&output_temp);
-                return Ok(res?);
-            }
-            Ok(_) => {
-                let _ = fs::remove_file(&output_temp);
-            }
-            Err(error) => return Err(error).context("调用 qpdf 合并页眉页脚失败"),
+        if super::qpdf::status_is_success(&result.status) && output_temp.exists() {
+            return fs::read(&output_temp).context("读取 qpdf 叠加输出失败");
         }
     }
 
@@ -1552,15 +1652,16 @@ pub fn process_long_slice(args: &LongSliceArgs) -> Result<LongSliceResult> {
         total_pages as u32,
     )?;
 
-    let temp_output = temp_named_path("docsy_long_slice", "pdf");
-    fs::write(&temp_output, final_bytes).context("写入临时 PDF 失败")?;
+    fs::create_dir_all(&parent)
+        .with_context(|| format!("创建长图分页输出目录失败: {}", parent.display()))?;
 
-    let final_output = unique_output_path(&parent, &target_stem, "pdf");
-    fs::rename(&temp_output, &final_output).or_else(|_| {
-        fs::copy(&temp_output, &final_output)?;
-        let _ = fs::remove_file(&temp_output);
-        Ok::<(), anyhow::Error>(())
-    })?;
+    let temp_output = temp_named_path("docsy_long_slice", "pdf");
+    let _temp_guard = TempPathGuard::new(temp_output.clone());
+    fs::write(&temp_output, final_bytes).context("写入临时 PDF 失败")?;
+    let _ = crate::util::fs::set_private_permissions(&temp_output);
+
+    let final_output = copy_unique_with_stem(&temp_output, &parent, &target_stem, "pdf")
+        .context("落盘长图分页 PDF 失败")?;
 
     Ok(LongSliceResult {
         output_path: final_output.to_string_lossy().to_string(),
@@ -2119,5 +2220,180 @@ mod tests {
         let replaced = load_source_page_as_image(&input, 1, LONG_SLICE_PREVIEW_SOURCE_DPI).unwrap();
         assert!(!Arc::ptr_eq(&first, &replaced));
         assert_eq!(replaced.width(), 16);
+    }
+
+    #[test]
+    fn apply_overlay_in_memory_updates_max_id_for_pdf15_xref_stream() {
+        // Base PDF 1.5 with CrossReferenceStream (saved via lopdf compress/save_modern)
+        let mut base = lopdf::Document::with_version("1.5");
+        let pages_id = base.new_object_id();
+        let content_id = base.add_object(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"q 0 0 100 100 re f Q".to_vec(),
+        ));
+        let page_id = base.add_object(lopdf::dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.0.into(), 0.0.into(), 595.28.into(), 841.89.into()],
+            "Resources" => lopdf::dictionary! {},
+            "Contents" => content_id,
+        });
+        base.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![lopdf::Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = base.add_object(lopdf::dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        base.trailer.set("Root", cat_id);
+        base.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+        let mut base_bytes = Vec::new();
+        base.save_to(&mut base_bytes).unwrap();
+
+        let page_sizes = vec![PageSize {
+            width_pt: 595.28,
+            height_pt: 841.89,
+            raw_width_pt: 595.28,
+            raw_height_pt: 841.89,
+            box_x0: 0.0,
+            box_y0: 0.0,
+            rotate: 0,
+        }];
+        let footer = OverlayTextConfig {
+            text: "第 {page} 页 / 共 {total} 页".into(),
+            region: "footer".into(),
+            font_family: "sans".into(),
+            font_size: 9.0,
+            margin_mm: 5.0,
+            align: "center".into(),
+            ..Default::default()
+        };
+        let (overlay_bytes, _) = build_overlay_pdf(None, Some(&footer), &[], &page_sizes, 1, 1).unwrap();
+
+        let merged_bytes = apply_overlay_in_memory(&base_bytes, &overlay_bytes).unwrap();
+        let reloaded = lopdf::Document::load_mem(&merged_bytes).expect("merged PDF 1.5 must parse cleanly");
+        let max_obj = reloaded.objects.keys().map(|(n, _)| *n).max().unwrap_or(0);
+        let size = reloaded.trailer.get(b"Size").unwrap().as_i64().unwrap() as u32;
+        assert!(
+            size > max_obj,
+            "trailer /Size ({size}) must exceed highest object id ({max_obj})"
+        );
+        // Verify all overlay font & content references still resolve (were NOT overwritten by XRefStm!)
+        let merged_page = *reloaded.get_pages().values().next().unwrap();
+        let merged_dict = reloaded.get_dictionary(merged_page).unwrap();
+        let contents = merged_dict.get(b"Contents").unwrap().as_array().unwrap();
+        assert_eq!(contents.len(), 2);
+        for c in contents {
+            let r = c.as_reference().unwrap();
+            assert!(reloaded.get_object(r).unwrap().as_stream().is_ok());
+        }
+    }
+
+    #[test]
+    fn vector_slicing_flattens_visible_stamp_annotation_instead_of_dropping_it() {
+        let dir = temp_named_path("docsy_vector_slice_annot", "dir");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let pdf_path = dir.join("signed_long.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let ap_stream = lopdf::Stream::new(
+            lopdf::dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "FormType" => 1,
+                "BBox" => vec![0.0.into(), 0.0.into(), 100.0.into(), 40.0.into()],
+            },
+            b"q 1 0 0 rg 0 0 100 40 re f Q".to_vec(),
+        );
+        let ap_id = doc.add_object(lopdf::Object::Stream(ap_stream));
+        let annot_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![50.0.into(), 50.0.into(), 150.0.into(), 90.0.into()],
+            "F" => 4,
+            "AP" => lopdf::dictionary! { "N" => ap_id },
+        });
+        let content_id = doc.add_object(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"q 0 0 0 rg 10 10 200 10 re f Q".to_vec(),
+        ));
+        let page_id = doc.add_object(lopdf::dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.0.into(), 0.0.into(), 595.0.into(), 1600.0.into()],
+            "Resources" => lopdf::dictionary! {},
+            "Contents" => content_id,
+            "Annots" => vec![lopdf::Object::Reference(annot_id)],
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![lopdf::Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        doc.save(&pdf_path).unwrap();
+
+        let args = LongSliceArgs {
+            input_path: pdf_path.to_string_lossy().to_string(),
+            footer_enabled: false,
+            ..Default::default()
+        };
+        let sources = vec![SourceSlicePlan {
+            source_page_index: 1,
+            width: 595,
+            height: 1600,
+            slices: vec![
+                SliceInfo {
+                    page_index: 1,
+                    source_page_index: 1,
+                    y_start_px: 0,
+                    y_end_px: 800,
+                    height_px: 800,
+                    height_mm: 270.0,
+                },
+                SliceInfo {
+                    page_index: 2,
+                    source_page_index: 1,
+                    y_start_px: 800,
+                    y_end_px: 1600,
+                    height_px: 800,
+                    height_mm: 270.0,
+                },
+            ],
+        }];
+
+        let out_bytes = try_render_base_slices_vector_pdf(&pdf_path, &sources, 210.0, 297.0, 200.0, &args)
+            .expect("stamp with /AP /N should flatten cleanly into vector slices");
+        let out_doc = lopdf::Document::load_mem(&out_bytes).unwrap();
+        // Verify flattened red stamp graphics ("1 0 0 rg 0 0 100 40 re f") survived inside a Form XObject!
+        let found_stamp_graphic = out_doc.objects.values().any(|obj| {
+            obj.as_stream()
+                .ok()
+                .and_then(|s| s.decompressed_content().ok().or_else(|| Some(s.content.clone())))
+                .is_some_and(|b| String::from_utf8_lossy(&b).contains("1 0 0 rg"))
+        });
+        assert!(found_stamp_graphic, "flattened stamp appearance must be preserved in vector slices");
+    }
+
+    #[test]
+    fn extreme_overlap_is_clamped_against_page_explosion() {
+        let args = LongSliceArgs {
+            overlap_mm: 500.0,
+            smart_cut: false,
+            ..Default::default()
+        };
+        let (_, _, _, slices) = calculate_slices(800, 12000, None, &args, 1, 1);
+        assert!(slices.len() < 100, "clamped overlap should prevent page explosion, got {}", slices.len());
     }
 }

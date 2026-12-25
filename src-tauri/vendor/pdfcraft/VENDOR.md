@@ -49,6 +49,18 @@ This directory contains vendored crates from `storytold/pdfcraft`.
 8. **Selective Upstream Bugfix Backport (`2d980e2cb`, #8009)**:
    - `crates/organize/src/outline.rs`: `outline_root` verifies the referenced `/Outlines` object is actually a `Dict`, so malformed catalogs pointing `/Outlines` at `null`/array/free entries create a fresh outline root instead of failing `add_bookmark`.
 
+9. **Batch 2 Hardening & Correctness Patches (v1.5.2 Zero-Trust Audit)**:
+   - `crates/organize/src/import/combine.rs` (`E2-36`): run `dedupe_resources` after `finish_page_labels`, `add_outline`, and `set_attachments` so direct FileSpec `/EF` refs are rewritten before duplicate embedded streams are freed.
+   - `crates/content/src/lib.rs` + `crates/cos/src/parser.rs` (`E2-37`): enforce a linear `O(N)` rescan budget on unclosed `[`/`<<`/`<` tokens in content streams and propagate `MAX_DEPTH` errors inside arrays and dicts.
+   - `crates/cos/src/{security,writer,document/open}.rs` + `crates/organize/src/import/copy.rs` (`E2-38`, `E2-82`): strip `/Filter /Crypt` & `/DecodeParms` on `remove_encryption()` saves and when copying decrypted streams from encrypted sources; honor `/StmF`/`/StrF` crypt filter lengths before falling back to `/StdCF`.
+   - `crates/organize/src/import/fields.rs` (`E2-39`): merge `/AcroForm /DR` resource subdicts across multiple combined form PDFs instead of keeping only the first document's `/DR`.
+   - `crates/organize/src/prune.rs` (`E2-40`): join multiple `/Contents` streams with `\n` instead of space so a trailing `% comment` never comments out operators in the next stream.
+   - `crates/organize/src/pdfx.rs` (`E2-41`): enforce an aggregate 16 MiB decode budget across `/OutputIntents` and compare compact 128-bit profile fingerprints instead of retaining raw ICC profile bytes in RAM.
+   - `crates/cos/src/object.rs` (`E2-67`): skip `/Type /Metadata` XMP streams in `recompress_flate`.
+   - `crates/organize/src/import/{copy,carry}.rs` (`E2-68`, `E2-69`): resolve/sanitize indirect elements in `/Dest` and outline `/C`/`/Title`/`/F`, remove malformed non-dict `/A`, propagate `ocgs`/`fields` from non-GoTo actions, and call `outline::recount` at the end of `add_outline`.
+   - `crates/cos/src/document/{open,reader}.rs` (`E2-70`, `E2-71`): clear stale authentication before `reconstruct`, re-index encrypted `ObjStm` members after post-reconstruction authentication, and retry hybrid `/XRefStm` relative to `header_offset`.
+   - `crates/organize/src/dedupe.rs` (`E2-83`): pin mapped objects referenced by any object whose `set_existing` rewrite fails so referenced targets are never freed.
+
 ## Selective Upstream Follow Policy
 
 Docsy pins `storytold/pdfcraft` at `v0.21.1` (plus targeted backports `b06bedefa`, `50ed2e55d`, `2d980e2cb`) and **does not** track major upstream restructures (e.g. `v0.22+` extraction into external `storytold/craft-libs` `craft-pdf`).

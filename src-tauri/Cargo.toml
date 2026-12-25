@@ -53,6 +53,7 @@ calamine = { version = "0.39", features = ["dates"] }
 rust_xlsxwriter = "0.105"
 htmd = "0.5"
 pdfcraft-cos = { path = "vendor/pdfcraft/crates/cos" }
+pdfcraft-content = { path = "vendor/pdfcraft/crates/content" }
 pdfcraft-organize = { path = "vendor/pdfcraft/crates/organize" }
 
 [features]

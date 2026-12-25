@@ -121,7 +121,30 @@ pub fn select_backend(preferred: Option<BackendType>) -> BackendType {
         .unwrap_or(BackendType::PdfCraft)
 }
 
-/// 分派执行合并，具备候选后端预检与严格受控回退机制。
+/// 去重后端警告列表（保持首次出现顺序）。
+fn dedup_warnings(warnings: &mut Vec<BackendWarning>) {
+    let mut unique = Vec::with_capacity(warnings.len());
+    for warning in warnings.drain(..) {
+        if !unique.contains(&warning) {
+            unique.push(warning);
+        }
+    }
+    *warnings = unique;
+}
+
+fn is_incomplete_form_appearance_error(err: &BackendError) -> bool {
+    match err {
+        BackendError::Unsupported(msg) => {
+            msg.contains("NeedAppearances")
+                || msg.contains("/AP /N")
+                || msg.contains("外观流")
+                || msg.contains("表单外观")
+        }
+        _ => false,
+    }
+}
+
+/// 分派执行合并，具备候选后端预检与受控回退机制。
 pub fn dispatch_merge(req: &MergeRequest) -> Result<MergeResult, BackendError> {
     let chosen_type = select_backend(req.preferred_backend);
 
@@ -146,11 +169,14 @@ pub fn dispatch_merge(req: &MergeRequest) -> Result<MergeResult, BackendError> {
                         to: "Qpdf".to_string(),
                         reason: reason.to_string(),
                     });
+                    dedup_warnings(&mut res.warnings);
                     return Ok(res);
                 }
                 warnings
             }
             Err(BackendError::Cancelled) => return Err(BackendError::Cancelled),
+            Err(BackendError::IoError(e)) => return Err(BackendError::IoError(e)),
+            Err(BackendError::Other(e)) => return Err(BackendError::Other(e)),
             Err(err) => {
                 if req.policy.merge_policy == MergePolicy::Structural {
                     return Err(err);
@@ -165,6 +191,7 @@ pub fn dispatch_merge(req: &MergeRequest) -> Result<MergeResult, BackendError> {
                     to: "Qpdf".to_string(),
                     reason: reason.to_string(),
                 });
+                dedup_warnings(&mut res.warnings);
                 return Ok(res);
             }
         };
@@ -173,35 +200,50 @@ pub fn dispatch_merge(req: &MergeRequest) -> Result<MergeResult, BackendError> {
         match candidate.merge(req) {
             Ok(mut res) => {
                 res.warnings.splice(0..0, preflight_warnings);
+                dedup_warnings(&mut res.warnings);
                 Ok(res)
             }
             Err(BackendError::Cancelled) => Err(BackendError::Cancelled),
             Err(BackendError::IoError(e)) => Err(BackendError::IoError(e)),
+            Err(BackendError::Other(e)) => Err(BackendError::Other(e)),
             Err(err) => {
                 if req.policy.merge_policy == MergePolicy::Structural {
                     return Err(err);
                 }
-                let reason = FallbackReason::CandidateExecutionFailed(err.to_string());
+                let incomplete_form_ap = is_incomplete_form_appearance_error(&err);
+                let err_msg = err.to_string();
+                let reason = FallbackReason::CandidateExecutionFailed(err_msg.clone());
                 let mut fallback_req = req.clone();
                 fallback_req.preferred_backend = Some(BackendType::Qpdf);
                 let mut res = qpdf.merge(&fallback_req)?;
                 res.fallback_reason = Some(reason.clone());
                 res.warnings.splice(0..0, preflight_warnings);
+                if incomplete_form_ap {
+                    res.warnings.push(BackendWarning::IncompleteFormAppearances {
+                        path: req.output_path.display().to_string(),
+                        message: format!(
+                            "部分表单或注释缺少可原生压平的外观流（{err_msg}）；已回退至 Qpdf 完成压平，请检查输出文件中的表单/注释内容是否完整"
+                        ),
+                    });
+                }
                 res.warnings.push(BackendWarning::FallbackTriggered {
                     from: "PdfCraft".to_string(),
                     to: "Qpdf".to_string(),
                     reason: reason.to_string(),
                 });
+                dedup_warnings(&mut res.warnings);
                 Ok(res)
             }
         }
     } else {
         let backend = QpdfBackend::new();
-        backend.merge(req)
+        let mut res = backend.merge(req)?;
+        dedup_warnings(&mut res.warnings);
+        Ok(res)
     }
 }
 
-/// 分派执行页面提取，具备严格受控回退机制。
+/// 分派执行页面提取，具备受控回退机制。
 pub fn dispatch_extract(req: &ExtractRequest) -> Result<ExtractResult, BackendError> {
     let chosen_type = select_backend(req.preferred_backend);
 
@@ -226,11 +268,14 @@ pub fn dispatch_extract(req: &ExtractRequest) -> Result<ExtractResult, BackendEr
                         to: "Qpdf".to_string(),
                         reason: reason.to_string(),
                     });
+                    dedup_warnings(&mut res.warnings);
                     return Ok(res);
                 }
                 warnings
             }
             Err(BackendError::Cancelled) => return Err(BackendError::Cancelled),
+            Err(BackendError::IoError(e)) => return Err(BackendError::IoError(e)),
+            Err(BackendError::Other(e)) => return Err(BackendError::Other(e)),
             Err(err) => {
                 let reason = FallbackReason::PreflightRefused(err.to_string());
                 let mut fallback_req = req.clone();
@@ -242,6 +287,7 @@ pub fn dispatch_extract(req: &ExtractRequest) -> Result<ExtractResult, BackendEr
                     to: "Qpdf".to_string(),
                     reason: reason.to_string(),
                 });
+                dedup_warnings(&mut res.warnings);
                 return Ok(res);
             }
         };
@@ -249,10 +295,12 @@ pub fn dispatch_extract(req: &ExtractRequest) -> Result<ExtractResult, BackendEr
         match candidate.extract(req) {
             Ok(mut res) => {
                 res.warnings.splice(0..0, preflight_warnings);
+                dedup_warnings(&mut res.warnings);
                 Ok(res)
             }
             Err(BackendError::Cancelled) => Err(BackendError::Cancelled),
             Err(BackendError::IoError(e)) => Err(BackendError::IoError(e)),
+            Err(BackendError::Other(e)) => Err(BackendError::Other(e)),
             Err(err) => {
                 let reason = FallbackReason::CandidateExecutionFailed(err.to_string());
                 let mut fallback_req = req.clone();
@@ -265,12 +313,15 @@ pub fn dispatch_extract(req: &ExtractRequest) -> Result<ExtractResult, BackendEr
                     to: "Qpdf".to_string(),
                     reason: reason.to_string(),
                 });
+                dedup_warnings(&mut res.warnings);
                 Ok(res)
             }
         }
     } else {
         let backend = QpdfBackend::new();
-        backend.extract(req)
+        let mut res = backend.extract(req)?;
+        dedup_warnings(&mut res.warnings);
+        Ok(res)
     }
 }
 

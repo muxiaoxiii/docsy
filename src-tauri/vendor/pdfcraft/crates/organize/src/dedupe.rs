@@ -233,6 +233,32 @@ fn contains_ref(o: &Object, map: &HashMap<ObjRef, ObjRef>) -> bool {
     }
 }
 
+fn collect_mapped_refs(o: &Object, map: &HashMap<ObjRef, ObjRef>, out: &mut HashSet<ObjRef>) {
+    match o {
+        Object::Ref(r) => {
+            if map.contains_key(r) {
+                out.insert(*r);
+            }
+        }
+        Object::Array(a) => {
+            for x in a {
+                collect_mapped_refs(x, map, out);
+            }
+        }
+        Object::Dict(d) => {
+            for (_, v) in d.iter() {
+                collect_mapped_refs(v, map, out);
+            }
+        }
+        Object::Stream(s) => {
+            for (_, v) in s.dict.iter() {
+                collect_mapped_refs(v, map, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Merge duplicate resources among `candidates` (into each other or into equal objects already
 /// in `doc`), rewrite references inside `candidates`, and free the merged-away objects.
 /// When `index_existing` is false, only candidates are compared (a brand-new document).
@@ -291,6 +317,7 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
     if map.is_empty() {
         return 0;
     }
+    let mut pinned = HashSet::new();
     for r in &sorted {
         if map.contains_key(r) {
             continue;
@@ -298,17 +325,23 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
         let o = doc.get(*r);
         if contains_ref(&o, &map) {
             let new = rewrite(&o, &map);
-            let _ = doc.set_existing(*r, new);
+            if doc.set_existing(*r, new).is_err() {
+                collect_mapped_refs(&o, &map, &mut pinned);
+            }
         }
     }
     let trailer = Object::Dict(doc.trailer().clone());
     if contains_ref(&trailer, &map) && let Object::Dict(rewritten) = rewrite(&trailer, &map) {
         *doc.trailer_mut() = rewritten;
     }
+    let mut freed = 0usize;
     for r in map.keys() {
-        doc.free(*r);
+        if !pinned.contains(r) {
+            doc.free(*r);
+            freed += 1;
+        }
     }
-    map.len()
+    freed
 }
 
 #[cfg(test)]

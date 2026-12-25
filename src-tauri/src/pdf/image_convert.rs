@@ -227,7 +227,8 @@ pub fn export(args: &ImagePdfArgs) -> Result<String> {
             }
             let [x, y, w, h] = placement.crop_px;
             let cropped = source.crop_imm(x, y, w, h);
-            let image = crate::util::images::rotate(cropped, placement.rotation)?;
+            let rotated = crate::util::images::rotate(cropped, placement.rotation)?;
+            let image = normalize_image_for_pdf_embed(rotated);
             let pixels = image.width();
             let raw = RawImage::from_dynamic_image(image).map_err(|e| anyhow::anyhow!(e))?;
             let id = doc.add_image(&raw);
@@ -254,10 +255,15 @@ pub fn export(args: &ImagePdfArgs) -> Result<String> {
             ops,
         ));
     }
-    // Keep original cropped pixels; no resampling or additional lossy compression.
+    // Keep original cropped pixels with lossless Flate compression (no nearest-neighbour resampling
+    // or lossy JPEG re-encoding, while avoiding 36MB+/image uncompressed raw pixel OOM).
     let bytes = doc.save(
         &PdfSaveOptions {
-            image_optimization: None,
+            image_optimization: Some(printpdf::ImageOptimizationOptions {
+                max_image_size: None,
+                format: Some(printpdf::ImageCompression::Flate),
+                ..Default::default()
+            }),
             ..Default::default()
         },
         &mut Vec::new(),
@@ -278,9 +284,17 @@ pub fn export(args: &ImagePdfArgs) -> Result<String> {
     let parent = args
         .output_dir
         .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .map(Path::new)
-        .unwrap_or_else(|| source.parent().unwrap_or_else(|| Path::new(".")));
-    std::fs::create_dir_all(parent)?;
+        .unwrap_or_else(|| {
+            source
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+        });
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
+    }
     let stem = crate::util::fs::safe_file_stem(
         source
             .file_stem()
@@ -297,6 +311,42 @@ pub fn export(args: &ImagePdfArgs) -> Result<String> {
         crate::util::fs::copy_unique_with_stem(&temp, parent, &format!("{stem}_A4"), "pdf")?;
     Ok(output.to_string_lossy().into_owned())
 }
+/// 将 16-bit PNG/TIFF 及透明图规范化为 `printpdf::RawImage` 支持的 8-bit 像素格式（透明通道合成白底）。
+fn normalize_image_for_pdf_embed(img: image::DynamicImage) -> image::DynamicImage {
+    use image::DynamicImage;
+    match img {
+        DynamicImage::ImageRgb8(_) | DynamicImage::ImageLuma8(_) => img,
+        DynamicImage::ImageLuma16(g16) => {
+            let (w, h) = g16.dimensions();
+            let raw: Vec<u8> = g16.as_raw().iter().map(|&v| (v >> 8) as u8).collect();
+            DynamicImage::ImageLuma8(
+                image::GrayImage::from_raw(w, h, raw).unwrap_or_else(|| DynamicImage::ImageLuma16(g16).to_luma8()),
+            )
+        }
+        other => {
+            let rgba = other.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let mut rgb = image::RgbImage::new(w, h);
+            for (src, dst) in rgba.pixels().zip(rgb.pixels_mut()) {
+                let a = src[3] as u16;
+                if a == 255 {
+                    *dst = image::Rgb([src[0], src[1], src[2]]);
+                } else if a == 0 {
+                    *dst = image::Rgb([255, 255, 255]);
+                } else {
+                    let inv = 255 - a;
+                    *dst = image::Rgb([
+                        ((src[0] as u16 * a + 255 * inv + 127) / 255) as u8,
+                        ((src[1] as u16 * a + 255 * inv + 127) / 255) as u8,
+                        ((src[2] as u16 * a + 255 * inv + 127) / 255) as u8,
+                    ]);
+                }
+            }
+            DynamicImage::ImageRgb8(rgb)
+        }
+    }
+}
+
 pub fn convert_image_to_pdf(input: &str) -> Result<String> {
     let (w, h) = source_dimensions(Path::new(input))?;
     export(&ImagePdfArgs {
@@ -659,5 +709,38 @@ mod tests {
             assert!(n[4] + n[0] <= width - margin + 0.1 && n[5] + n[3] <= height - margin + 0.1);
             assert!((n[3] / n[0] - dimensions.1 as f64 / dimensions.0 as f64).abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn converts_16bit_png_and_embeds_lossless_flate_compressed_stream() {
+        let dir = crate::util::fs::temp_named_path("docsy-image-16bit", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = crate::util::fs::TempDirGuard::new(dir.clone()).unwrap();
+        let input = dir.join("sample16.png");
+        let img16 = image::ImageBuffer::<image::Rgb<u16>, Vec<u16>>::from_pixel(
+            300,
+            200,
+            image::Rgb([0x8000, 0x4000, 0xC000]),
+        );
+        image::DynamicImage::ImageRgb16(img16).save(&input).unwrap();
+
+        let output = convert_image_to_pdf(input.to_str().unwrap()).unwrap();
+        let pdf = lopdf::Document::load(&output).unwrap();
+        let stream = pdf
+            .objects
+            .values()
+            .filter_map(|o| o.as_stream().ok())
+            .find(|s| s.dict.get(b"Subtype").and_then(|v| v.as_name()).ok() == Some(b"Image".as_slice()))
+            .expect("embedded image stream");
+        assert_eq!(
+            stream.dict.get(b"Filter").and_then(|v| v.as_name()).ok(),
+            Some(b"FlateDecode".as_slice()),
+            "embedded image should use lossless FlateDecode rather than uncompressed raw pixels"
+        );
+        assert!(
+            stream.content.len() < 300 * 200 * 3 / 4,
+            "uniform 16-bit image must be compressed, got {} bytes",
+            stream.content.len()
+        );
     }
 }

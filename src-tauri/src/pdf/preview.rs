@@ -140,8 +140,18 @@ fn read_preview_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
 }
 
 pub(crate) fn render_pdf_page_to_png(input: &Path, page: u32, dpi: u32) -> Result<PathBuf> {
+    render_pdf_page_to_png_with_max_dpi(input, page, dpi, 300)
+}
+
+pub(crate) fn render_pdf_page_to_png_with_max_dpi(
+    input: &Path,
+    page: u32,
+    dpi: u32,
+    max_dpi: u32,
+) -> Result<PathBuf> {
     let pdftoppm = find_pdftoppm().context("未找到 pdftoppm，无法渲染 PDF 预览")?;
-    match run_pdftoppm(&pdftoppm, input, page, dpi) {
+    let clamped_max = max_dpi.clamp(72, 1200);
+    match run_pdftoppm(&pdftoppm, input, page, dpi, clamped_max) {
         Ok(output) => Ok(output),
         Err(first_error) => {
             let repaired = temp_named_path("docsy_pdf_preview_repaired", "pdf");
@@ -150,15 +160,15 @@ pub(crate) fn render_pdf_page_to_png(input: &Path, page: u32, dpi: u32) -> Resul
                 let _ = fs::remove_file(&repaired);
                 return Err(first_error);
             }
-            let retry = run_pdftoppm(&pdftoppm, &repaired, page, dpi);
+            let retry = run_pdftoppm(&pdftoppm, &repaired, page, dpi, clamped_max);
             let _ = fs::remove_file(&repaired);
             retry.with_context(|| format!("原文件预览失败；qpdf 修复后重试仍失败：{first_error:#}"))
         }
     }
 }
 
-fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32) -> Result<PathBuf> {
-    let safe_dpi = dpi.clamp(36, 300);
+fn run_pdftoppm(pdftoppm: &Path, input: &Path, page: u32, dpi: u32, max_dpi: u32) -> Result<PathBuf> {
+    let safe_dpi = dpi.clamp(36, max_dpi.max(36));
     let prefix = temp_named_path("docsy_pdf_preview", "");
     let output = PathBuf::from(format!("{}.png", prefix.display()));
 

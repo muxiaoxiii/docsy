@@ -49,13 +49,15 @@ impl PdfBackend for QpdfBackend {
             let has_bm = crate::pdf::bookmarks::has_pdf_bookmarks(path).unwrap_or(false);
             let mut has_anticopy = false;
             let mut anticopy_ver = None;
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-                    if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
-                        has_anticopy = true;
-                        let stripped = text.strip_prefix("u:").unwrap_or(&text);
-                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(stripped) {
-                            anticopy_ver = json.get("version").and_then(|v| v.as_u64());
+            if crate::pdf::qpdf::within_native_read_budget(path) {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                        if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
+                            has_anticopy = true;
+                            let stripped = text.strip_prefix("u:").unwrap_or(&text);
+                            if let Ok(json) = serde_json::from_str::<serde_json::Value>(stripped) {
+                                anticopy_ver = json.get("version").and_then(|v| v.as_u64());
+                            }
                         }
                     }
                 }
@@ -95,13 +97,15 @@ impl PdfBackend for QpdfBackend {
         let has_bm = crate::pdf::bookmarks::has_pdf_bookmarks(path).unwrap_or(false);
         let mut has_anticopy = false;
         let mut anticopy_ver = None;
-        if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-                if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
-                    has_anticopy = true;
-                    let stripped = text.strip_prefix("u:").unwrap_or(&text);
-                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(stripped) {
-                        anticopy_ver = json.get("version").and_then(|v| v.as_u64());
+        if crate::pdf::qpdf::within_native_read_budget(path) {
+            if let Ok(bytes) = std::fs::read(path) {
+                if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                    if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
+                        has_anticopy = true;
+                        let stripped = text.strip_prefix("u:").unwrap_or(&text);
+                        if let Ok(json) = serde_json::from_str::<serde_json::Value>(stripped) {
+                            anticopy_ver = json.get("version").and_then(|v| v.as_u64());
+                        }
                     }
                 }
             }

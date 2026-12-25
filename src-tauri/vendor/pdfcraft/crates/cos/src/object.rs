@@ -305,7 +305,8 @@ impl Stream {
 
     /// Losslessly compress plain or Flate streams, reusing any existing predictor bytes.
     pub fn recompress_flate(&self, max: usize) -> Option<Self> {
-        if self.raw.len() > max || self.dict.contains(b"F") {
+        // Keep XMP metadata streams uncompressed so external PDF/A & PDF/X tools can scan packets.
+        if self.raw.len() > max || self.dict.contains(b"F") || self.dict.name(b"Type") == Some(b"Metadata") {
             return None;
         }
         let mut dict = self.dict.clone();

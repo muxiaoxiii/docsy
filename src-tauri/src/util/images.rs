@@ -167,6 +167,11 @@ fn decode_heic_to_cached_png(path: &Path) -> Result<PathBuf> {
 
     let cache_dir = heic_cache_dir();
     fs::create_dir_all(&cache_dir).context("创建 HEIC 转码缓存目录失败")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700));
+    }
     let cached_png = cache_dir.join(format!("{key}.png"));
     if cached_png.exists() && fs::metadata(&cached_png).map(|m| m.len() > 0).unwrap_or(false) {
         return Ok(cached_png);
@@ -176,16 +181,25 @@ fn decode_heic_to_cached_png(path: &Path) -> Result<PathBuf> {
         anyhow!("处理 HEIC / HEIF 图片需要 FFmpeg，当前未检测到 FFmpeg，请先安装 FFmpeg")
     })?;
 
+    crate::operations::check_current_cancelled()?;
     let tmp_png = crate::util::fs::sibling_temp_path(&cached_png, "docsy_heic_tmp").with_extension("png");
     let _tmp_guard = crate::util::fs::TempPathGuard::new(tmp_png.clone());
 
-    let output = crate::external::hidden_command(&ffmpeg_bin)
-        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+    let mut cmd = crate::external::hidden_command(&ffmpeg_bin);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
         .arg(path)
         .args(["-frames:v", "1", "-vcodec", "png"])
-        .arg(&tmp_png)
-        .output()
-        .with_context(|| format!("调用 FFmpeg 转码 HEIC/HEIF 失败: {}", path.display()))?;
+        .arg(&tmp_png);
+    let output = if let Some(registry) = crate::get_subprocess_registry() {
+        let op_id = format!("ffmpeg_heic:{}", std::process::id());
+        registry
+            .spawn_and_wait(&op_id, cmd)
+            .with_context(|| format!("调用 FFmpeg 转码 HEIC/HEIF 失败: {}", path.display()))?
+    } else {
+        cmd.output()
+            .with_context(|| format!("调用 FFmpeg 转码 HEIC/HEIF 失败: {}", path.display()))?
+    };
+    crate::operations::check_current_cancelled()?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

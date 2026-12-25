@@ -3,10 +3,11 @@
 //! 对齐 ISO 32000-1 §12.5.5 (Appearance Streams) 与 §8.4.2 (Annotation Flags)：
 //! - 将可见注释与表单控件（含 `/Widget`、`/Stamp`、`/Watermark` 等）的 `/AP /N` 外观流烘焙进页面 `/Contents`；
 //! - 支持带状态外观字典（如复选框/单选框通过 `/AS` 选择子流）与带旋转/缩放的 `/Matrix` 仿射变换；
-//! - 遵循打印压平语义：包含 `NoView` (`F` bit 6) 注释，剔除 `Invisible` (`F` bit 1) 与 `Hidden` (`F` bit 2) 注释而不绘制；
+//! - 遵循打印压平语义：包含 `NoView` (`F` bit 6) 注释，剔除 `Hidden` (`F` bit 2) 以及无 `/AP` 的 `Invisible` (`F` bit 1) 注释；
 //! - 对退化 `/BBox`（宽或高为 0）不绘制任何内容并安全移除注释与字段引用；
-//! - 对 `NeedAppearances=true`（过期外观）或缺少 `/AP /N` 的可见表单 Widget 主动返回 `BackendError::Unsupported`，
-//!   由 `dispatch_merge` 受控回退至 `qpdf` 或显式报错，绝不静默产出残缺或仍可编辑的打印件。
+//! - 对简单缺失 `/AP` 的 ASCII `/Tx` 与 `/Btn` 表单控件尝试安全合成外观；
+//! - 对 `NeedAppearances=true`（过期外观）或无法可靠合成的缺失 `/AP /N` 控件返回 `BackendError::Unsupported`，
+//!   由长图切片自动切换栅格路径，或由合并分派器向用户显式发出 `IncompleteFormAppearances` 提醒。
 
 use super::BackendError;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
@@ -39,7 +40,7 @@ pub fn flatten_document(doc: &mut Document) -> Result<usize, BackendError> {
     // 检查是否存在 NeedAppearances=true 且包含页面 Widget 的情况（过期外观）
     if has_need_appearances(doc) && document_has_widgets(doc, &pages) {
         return Err(BackendError::Unsupported(
-            "文档包含 NeedAppearances=true 的未更新表单外观，需回退至 Qpdf 重新生成外观后再压平"
+            "文档包含 NeedAppearances=true 的未更新表单外观，原生压平器无法确保外观与字段值一致"
                 .to_string(),
         ));
     }
@@ -173,8 +174,8 @@ fn flatten_page(
             .and_then(|v| doc.resolve(v).as_int())
             .unwrap_or(0);
 
-        // Invisible 或 Hidden 的注释/Widget：不绘制外观，但从页面 /Annots 和 /AcroForm /Fields 中移除
-        if flags & (INVISIBLE | HIDDEN) != 0 {
+        // Hidden 注释一律不绘制；Invisible 仅在无 /AP 外观流时跳过（ISO 32000-1 Table 165）
+        if (flags & HIDDEN) != 0 || ((flags & INVISIBLE) != 0 && annot_dict.get(b"AP").is_none()) {
             any_removed = true;
             if let Some(r) = annot_ref {
                 removed_widgets.insert(r);
@@ -194,23 +195,38 @@ fn flatten_page(
             continue;
         };
 
-        let ap_ref = match normal_appearance(doc, annot_dict) {
-            Some(ap) => {
+        let is_button_widget = is_widget
+            && inherited_attr(doc, annot_dict, b"FT")
+                .is_some_and(|v| doc.resolve(&v).as_name() == Some(b"Btn"));
+
+        let ap_ref = match normal_appearance(doc, annot_dict, is_button_widget) {
+            NormalAppearance::Stream(ap) => {
                 drop(resolved);
-                ap
+                Some(ap)
             }
-            None => {
-                if is_widget {
-                    return Err(BackendError::Unsupported(
-                        "可见表单 Widget 缺少 /AP /N 外观流，无法执行原生打印压平".to_string(),
-                    ));
-                }
+            NormalAppearance::OffEmpty => {
+                // 标准 PDF 允许未勾选复选框/未选中单选框省略 /Off 外观流：合法按空白压平消费，绝不报错或错画勾选态
+                drop(resolved);
+                None
+            }
+            NormalAppearance::Missing => {
                 let annot_cloned = annot_dict.clone();
                 drop(resolved);
-                if let Some(synthesized) =
+                if is_widget {
+                    if let Some(synthesized) =
+                        synthesize_missing_widget_appearance(doc, &annot_cloned, rect_box)
+                    {
+                        synthesized
+                    } else {
+                        return Err(BackendError::Unsupported(
+                            "可见表单 Widget 缺少 /AP /N 外观流且无法可靠合成，无法执行原生打印压平"
+                                .to_string(),
+                        ));
+                    }
+                } else if let Some(synthesized) =
                     synthesize_missing_appearance(doc, &subtype, &annot_cloned, rect_box)
                 {
-                    synthesized
+                    Some(synthesized)
                 } else {
                     return Err(BackendError::Unsupported(format!(
                         "可见注释 (/{}) 缺少 /AP /N 外观流且暂不支持原生合成，需回退至外置工具处理",
@@ -221,18 +237,20 @@ fn flatten_page(
         };
 
         // 计算将 Form XObject /BBox (经 /Matrix 变换后) 映射到注释 /Rect 的仿射矩阵（含 NoRotate 补偿）
-        if let Some([a, b, c, d, e, f]) = placement(doc, ap_ref, rect_box, flags, page_rotate) {
-            ensure_form_xobject_headers(doc, ap_ref)?;
-            let name = unique_xobject_name(&mut used_names, idx);
-            let name_str = String::from_utf8_lossy(&name);
-            new_xobjects.push((name.clone(), ap_ref));
+        if let Some(ap_ref) = ap_ref {
+            if let Some([a, b, c, d, e, f]) = placement(doc, ap_ref, rect_box, flags, page_rotate)? {
+                ensure_form_xobject_headers(doc, ap_ref)?;
+                let name = unique_xobject_name(&mut used_names, idx);
+                let name_str = String::from_utf8_lossy(&name);
+                new_xobjects.push((name.clone(), ap_ref));
 
-            let snippet = format!(
-                "q\n{:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm\n/{} Do\nQ\n",
-                a, b, c, d, e, f, name_str
-            );
-            overlay.extend_from_slice(snippet.as_bytes());
-            drawn += 1;
+                let snippet = format!(
+                    "q\n{:.6} {:.6} {:.6} {:.6} {:.6} {:.6} cm\n/{} Do\nQ\n",
+                    a, b, c, d, e, f, name_str
+                );
+                overlay.extend_from_slice(snippet.as_bytes());
+                drawn += 1;
+            }
         }
 
         // 无论是否因 zero_bbox 跳过绘制，该注释/Widget 都已被压平消费，需从 /Annots 与 /Fields 移除
@@ -265,21 +283,37 @@ fn flatten_page(
     Ok(drawn)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NormalAppearance {
+    Stream(ObjRef),
+    /// 未勾选复选框或未选中单选按钮且规范允许省略 `/Off` 外观流：应压平为空白，绝不画成勾选态
+    OffEmpty,
+    Missing,
+}
+
 /// 解析注释的正常外观流 `/AP /N`。
 ///
 /// `/N` 可以直接是 Form XObject 流引用，也可以是按 `/AS`（或字段 `/V`）索引的状态外观字典。
-fn normal_appearance(doc: &Document, annot: &Dict) -> Option<ObjRef> {
-    let ap_obj = annot.get(b"AP")?;
-    let ap = doc.dict(ap_obj)?;
-    let n_obj = ap.get(b"N")?;
+fn normal_appearance(doc: &Document, annot: &Dict, is_button_widget: bool) -> NormalAppearance {
+    let Some(ap_obj) = annot.get(b"AP") else {
+        return NormalAppearance::Missing;
+    };
+    let Some(ap) = doc.dict(ap_obj) else {
+        return NormalAppearance::Missing;
+    };
+    let Some(n_obj) = ap.get(b"N") else {
+        return NormalAppearance::Missing;
+    };
 
     if let Object::Ref(r) = n_obj {
         if matches!(&*doc.get(*r), Object::Stream(_)) {
-            return Some(*r);
+            return NormalAppearance::Stream(*r);
         }
     }
 
-    let state_dict = doc.dict(n_obj)?;
+    let Some(state_dict) = doc.dict(n_obj) else {
+        return NormalAppearance::Missing;
+    };
     let state_name = annot
         .name(b"AS")
         .map(<[u8]>::to_vec)
@@ -291,27 +325,144 @@ fn normal_appearance(doc: &Document, annot: &Dict) -> Option<ObjRef> {
     if let Some(ref state) = state_name {
         if let Some(r) = state_dict.reference(state) {
             if matches!(&*doc.get(r), Object::Stream(_)) {
-                return Some(r);
+                return NormalAppearance::Stream(r);
             }
         }
+        if state.as_slice() == b"Off" {
+            return NormalAppearance::OffEmpty;
+        }
+        return NormalAppearance::Missing;
     }
 
-    // 若状态为 Off，不回退到勾选态流
-    if state_name.as_deref() == Some(b"Off") {
-        return None;
+    // 未设置 /AS 也未设置 /V：对于复选框/单选按钮（/FT /Btn）或含 /Off 键的状态字典，默认为未勾选（空白），
+    // 绝不随意拾取某个非 Off 外观流把未勾选框画成已勾选！
+    if is_button_widget || state_dict.contains(b"Off") {
+        return NormalAppearance::OffEmpty;
     }
 
-    // 兜底：若状态字典中仅有一个非 Off 外观流，选取它
-    for (k, v) in state_dict.iter() {
-        if k.as_slice() != b"Off" {
-            if let Some(r) = v.as_ref() {
-                if matches!(&*doc.get(r), Object::Stream(_)) {
-                    return Some(r);
+    // 仅当非按钮注释的状态字典中严格只有唯一一个非 Off 外观流时才采用
+    let non_off_streams: Vec<ObjRef> = state_dict
+        .iter()
+        .filter(|(k, _)| k.as_slice() != b"Off")
+        .filter_map(|(_, v)| v.as_ref())
+        .filter(|r| matches!(&*doc.get(*r), Object::Stream(_)))
+        .collect();
+    if non_off_streams.len() == 1 {
+        NormalAppearance::Stream(non_off_streams[0])
+    } else {
+        NormalAppearance::Missing
+    }
+}
+
+/// 为缺少 `/AP /N` 的常见可见表单 Widget 尝试安全原生合成外观流：
+/// - `/FT /Btn`：未勾选/无值返回 `Some(None)`（空白），明确勾选状态绘制对勾；
+/// - `/FT /Tx`：空值返回 `Some(None)`，纯 ASCII 可打印文本使用标准 `/Helvetica` 绘制；
+/// - 含非 ASCII（如 CJK）或复杂多行/下拉控件返回 `None`，交由上层显式警告。
+fn synthesize_missing_widget_appearance(
+    doc: &mut Document,
+    annot: &Dict,
+    rect: [f64; 4],
+) -> Option<Option<ObjRef>> {
+    let ft = inherited_attr(doc, annot, b"FT")
+        .and_then(|v| doc.resolve(&v).as_name().map(<[u8]>::to_vec))?;
+    let rx1 = rect[0].min(rect[2]);
+    let ry1 = rect[1].min(rect[3]);
+    let rx2 = rect[0].max(rect[2]);
+    let ry2 = rect[1].max(rect[3]);
+    let w = rx2 - rx1;
+    let h = ry2 - ry1;
+    if w <= 1e-6 || h <= 1e-6 {
+        return Some(None);
+    }
+
+    match ft.as_slice() {
+        b"Btn" => {
+            let state = annot
+                .name(b"AS")
+                .map(<[u8]>::to_vec)
+                .or_else(|| {
+                    inherited_attr(doc, annot, b"V")
+                        .and_then(|v| doc.resolve(&v).as_name().map(<[u8]>::to_vec))
+                });
+            match state.as_deref() {
+                None | Some(b"Off") => Some(None),
+                Some(_) => {
+                    let lw = (w.min(h) * 0.14).clamp(0.8, 3.0);
+                    let ops = format!(
+                        "q\n0 g\n0 G\n{lw:.3} w\n1 J\n1 j\n{:.4} {:.4} m\n{:.4} {:.4} l\n{:.4} {:.4} l\nS\nQ\n",
+                        w * 0.2,
+                        h * 0.5,
+                        w * 0.42,
+                        h * 0.24,
+                        w * 0.82,
+                        h * 0.78,
+                    );
+                    let mut form_dict = Dict::new();
+                    form_dict.set(b"Type".to_vec(), Object::name("XObject"));
+                    form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+                    form_dict.set(
+                        b"BBox".to_vec(),
+                        Object::Array(vec![
+                            Object::Real(0.0),
+                            Object::Real(0.0),
+                            Object::Real(w),
+                            Object::Real(h),
+                        ]),
+                    );
+                    let stream = Stream::flate(form_dict, ops.as_bytes());
+                    Some(Some(doc.add(Object::Stream(stream))))
                 }
             }
         }
+        b"Tx" => {
+            let val = inherited_attr(doc, annot, b"V")
+                .and_then(|v| doc.resolve(&v).as_string().map(|s| s.to_text()))
+                .unwrap_or_default();
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                return Some(None);
+            }
+            // 仅对单行可打印 ASCII 安全用 Helvetica 合成；含 CJK/多行时返回 None 避免乱码，触发清晰警告
+            if !trimmed.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+                return None;
+            }
+            let escaped = trimmed
+                .replace('\\', r"\\")
+                .replace('(', r"\(")
+                .replace(')', r"\)");
+            let font_size = (h * 0.65).clamp(6.0, 14.0);
+            let baseline_y = ((h - font_size) * 0.5).max(1.5);
+            let ops = format!(
+                "q\n0 0 {w:.4} {h:.4} re W n\nBT\n0 g\n/Helv {font_size:.2} Tf\n2 {baseline_y:.2} Td\n({escaped}) Tj\nET\nQ\n"
+            );
+            let mut helv = Dict::new();
+            helv.set(b"Type".to_vec(), Object::name("Font"));
+            helv.set(b"Subtype".to_vec(), Object::name("Type1"));
+            helv.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+            helv.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+            let mut fonts = Dict::new();
+            fonts.set(b"Helv".to_vec(), Object::Dict(helv));
+            let mut resources = Dict::new();
+            resources.set(b"Font".to_vec(), Object::Dict(fonts));
+
+            let mut form_dict = Dict::new();
+            form_dict.set(b"Type".to_vec(), Object::name("XObject"));
+            form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+            form_dict.set(
+                b"BBox".to_vec(),
+                Object::Array(vec![
+                    Object::Real(0.0),
+                    Object::Real(0.0),
+                    Object::Real(w),
+                    Object::Real(h),
+                ]),
+            );
+            form_dict.set(b"Resources".to_vec(), Object::Dict(resources));
+            let stream = Stream::flate(form_dict, ops.as_bytes());
+            Some(Some(doc.add(Object::Stream(stream))))
+        }
+        _ => None,
     }
-    None
 }
 
 /// 沿 Widget 的 `/Parent` 链向上查找表单字段属性（如 `/FT`、`/V`）。
@@ -516,17 +667,23 @@ fn placement(
     rect: [f64; 4],
     flags: i64,
     page_rotate: i32,
-) -> Option<[f64; 6]> {
+) -> Result<Option<[f64; 6]>, BackendError> {
     let ap_obj = doc.get(ap_ref);
     let Object::Stream(stream) = &*ap_obj else {
-        return None;
+        return Err(BackendError::Unsupported(
+            "注释 /AP /N 不是有效的 Form XObject 流".to_string(),
+        ));
     };
-    let bbox = rect_of(doc, &stream.dict, b"BBox")?;
+    let Some(bbox) = rect_of(doc, &stream.dict, b"BBox") else {
+        return Err(BackendError::Unsupported(
+            "可见注释外观流缺少 /BBox，无法安全定位压平".to_string(),
+        ));
+    };
     let m = matrix_of(doc, &stream.dict, b"Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
 
     let [bx1, by1, bx2, by2] = bbox;
     if (bx2 - bx1).abs() <= 1e-6 || (by2 - by1).abs() <= 1e-6 {
-        return None;
+        return Ok(None);
     }
 
     let corners = [(bx1, by1), (bx2, by1), (bx2, by2), (bx1, by2)];
@@ -548,7 +705,7 @@ fn placement(
     let tw = tx2 - tx1;
     let th = ty2 - ty1;
     if tw <= 1e-6 || th <= 1e-6 || !tw.is_finite() || !th.is_finite() {
-        return None;
+        return Ok(None);
     }
 
     let rx1 = rect[0].min(rect[2]);
@@ -557,7 +714,7 @@ fn placement(
     let rw = (rect[2] - rect[0]).abs();
     let rh = (rect[3] - rect[1]).abs();
     if rw <= 1e-6 || rh <= 1e-6 {
-        return None;
+        return Ok(None);
     }
 
     let sx = rw / tw;
@@ -571,19 +728,19 @@ fn placement(
             90 => [0.0, 1.0, -1.0, 0.0, px + py, py - px],
             180 => [-1.0, 0.0, 0.0, -1.0, 2.0 * px, 2.0 * py],
             270 => [0.0, -1.0, 1.0, 0.0, px - py, px + py],
-            _ => return Some(base),
+            _ => return Ok(Some(base)),
         };
-        return Some([
+        return Ok(Some([
             rot[0] * base[0] + rot[2] * base[1],
             rot[1] * base[0] + rot[3] * base[1],
             rot[0] * base[2] + rot[2] * base[3],
             rot[1] * base[2] + rot[3] * base[3],
             rot[0] * base[4] + rot[2] * base[5] + rot[4],
             rot[1] * base[4] + rot[3] * base[5] + rot[5],
-        ]);
+        ]));
     }
 
-    Some(base)
+    Ok(Some(base))
 }
 
 fn rect_of(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; 4]> {
@@ -641,18 +798,27 @@ fn ensure_form_xobject_headers(doc: &mut Document, ap_ref: ObjRef) -> Result<(),
 
 fn existing_xobject_names(doc: &Document, page: ObjRef) -> HashSet<Vec<u8>> {
     let mut names = HashSet::new();
-    let page_obj = doc.get(page);
-    let Some(page_dict) = page_obj.as_dict() else {
-        return names;
-    };
-    let Some(res) = page_dict.get(b"Resources").and_then(|r| doc.dict(r)) else {
-        return names;
-    };
-    let Some(xobj) = res.get(b"XObject").and_then(|x| doc.dict(x)) else {
-        return names;
-    };
-    for (k, _) in xobj.iter() {
-        names.insert(k.clone());
+    // 沿 /Parent 链收集页面及继承的 /Resources /XObject 名称，防止 FmFlat0 与继承 XObject 冲突
+    let mut cursor = Some(page);
+    let mut hops = 0usize;
+    while let Some(node_ref) = cursor {
+        if hops >= 64 {
+            break;
+        }
+        hops += 1;
+        let node_obj = doc.get(node_ref);
+        let Some(dict) = node_obj.as_dict() else {
+            break;
+        };
+        if let Some(res) = dict.get(b"Resources").and_then(|r| doc.dict(r)) {
+            if let Some(xobj) = res.get(b"XObject").and_then(|x| doc.dict(x)) {
+                for (k, _) in xobj.iter() {
+                    names.insert(k.clone());
+                }
+            }
+            break;
+        }
+        cursor = dict.reference(b"Parent");
     }
     names
 }

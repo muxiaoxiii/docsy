@@ -305,12 +305,57 @@ pub(super) fn register_fields(dst: &mut Document, src: &Document, fields: &[ObjR
                 }
             }
         }
-        // Deep-copy /DR (default resources) when destination AcroForm lacks /DR so form fields keep fonts.
-        if !form.contains(b"DR") {
-            if let Some(src_dr) = src_af.get(b"DR") {
-                let mut dr_copier = super::copy::Copier::new(src, std::collections::HashMap::new(), std::collections::HashMap::new());
+        // Deep-copy or merge `/DR` (default resources) so form fields from every merged source keep
+        // their fonts/XObjects/ExtGStates without losing entries when a prior source already set `/DR`.
+        if let Some(src_dr) = src_af.get(b"DR") {
+            let mut dr_copier = super::copy::Copier::new(src, std::collections::HashMap::new(), std::collections::HashMap::new());
+            if !form.contains(b"DR") {
                 if let Ok(copied_dr) = dr_copier.copy_value(dst, src_dr, None) {
                     form.set(b"DR".to_vec(), copied_dr);
+                }
+            } else if let Some(src_dr_dict) = src.resolve(src_dr).as_dict().cloned() {
+                let dst_dr_obj = form.get(b"DR").cloned();
+                let (dst_dr_ref, mut dst_dr_dict) = match dst_dr_obj {
+                    Some(Object::Ref(r)) => (Some(r), dst.get(r).as_dict().cloned().unwrap_or_default()),
+                    Some(Object::Dict(d)) => (None, d),
+                    _ => (None, Dict::new()),
+                };
+                let mut changed = false;
+                for category in [
+                    b"Font".as_slice(),
+                    b"XObject".as_slice(),
+                    b"ExtGState".as_slice(),
+                    b"ColorSpace".as_slice(),
+                    b"Pattern".as_slice(),
+                    b"Shading".as_slice(),
+                    b"Properties".as_slice(),
+                ] {
+                    let Some(src_cat_obj) = src_dr_dict.get(category) else { continue };
+                    let Some(src_cat) = src.resolve(src_cat_obj).as_dict().cloned() else { continue };
+                    let mut dst_cat = dst_dr_dict
+                        .get(category)
+                        .map(|o| dst.resolve(o))
+                        .and_then(|o| o.as_dict().cloned())
+                        .unwrap_or_default();
+                    let mut cat_changed = false;
+                    for (name, val) in src_cat.iter() {
+                        if !dst_cat.contains(name) {
+                            if let Ok(copied_val) = dr_copier.copy_value(dst, val, None) {
+                                dst_cat.set(name.clone(), copied_val);
+                                cat_changed = true;
+                            }
+                        }
+                    }
+                    if cat_changed {
+                        dst_dr_dict.set(category.to_vec(), Object::Dict(dst_cat));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    match dst_dr_ref {
+                        Some(r) => dst.set(r, Object::Dict(dst_dr_dict)),
+                        None => form.set(b"DR".to_vec(), Object::Dict(dst_dr_dict)),
+                    }
                 }
             }
         }

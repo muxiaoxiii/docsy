@@ -1,8 +1,11 @@
 use anyhow::{Context, Result};
 use image::ImageEncoder;
 use lopdf::{content::Content, Document, Object, ObjectId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+const MAX_COMPRESS_STREAM_DECODE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_FORM_CONTENT_DECODE_BYTES: usize = 32 * 1024 * 1024;
 
 /// 图片压缩阶段进度。total 为 0 表示阶段没有可计数的子项。
 #[derive(Debug, Clone)]
@@ -120,10 +123,16 @@ fn compress_pdf_whole(
     }
     crate::operations::check_current_cancelled()?;
     let mut doc = Document::load(input).context("读取 PDF 失败")?;
+    if doc.is_encrypted() || doc.trailer.get(b"Encrypt").is_ok() {
+        anyhow::bail!("该 PDF 已加密，请先在「PDF 解密」中解除密码保护后再执行压缩");
+    }
+    if doc.get_pages().is_empty() {
+        anyhow::bail!("PDF 不包含可读取页面，已停止压缩并保留原文件");
+    }
 
     let image_ids = collect_image_xobjects(&doc);
     progress(CompressProgress::item("分析页面图像", 0, image_ids.len()));
-    let effective_dpi = collect_effective_dpi(&doc, &image_ids, progress)?;
+    let effective_dpi = collect_effective_dpi_axes(&doc, &image_ids, progress)?;
     let mut compressed_count = 0u32;
     let mut saved_bytes: u64 = 0;
 
@@ -170,15 +179,40 @@ fn compress_pdf_whole(
     let stage = crate::util::fs::sibling_temp_path(output, "docsy-compress");
     let _stage_guard = crate::util::fs::TempPathGuard::new(stage.clone());
     doc.save(&stage).context("保存压缩 PDF 失败")?;
+    // 如果压缩后体积反而大于等于原文件且没有任何图片变小，则回退为原文件副本，避免体积膨胀。
+    let input_len = std::fs::metadata(input).map(|m| m.len()).unwrap_or(u64::MAX);
+    let stage_len = std::fs::metadata(&stage).map(|m| m.len()).unwrap_or(u64::MAX);
+    if compressed_count == 0 && stage_len >= input_len {
+        std::fs::copy(input, &stage).context("复制原 PDF 失败")?;
+    }
     let _ = crate::util::fs::set_private_permissions(&stage);
     crate::util::fs::replace_file(&stage, output).context("落盘压缩 PDF 失败")?;
     Ok(())
 }
 
-/// 收集所有 Image XObject 的 ObjectId。
+/// 收集所有可参与压缩评估的 Image XObject ObjectId，排除被 `/SMask` 或 `/Mask` 引用的透明蒙版流。
 fn collect_image_xobjects(doc: &Document) -> Vec<ObjectId> {
+    let mut mask_ids: HashSet<ObjectId> = HashSet::new();
+    for obj in doc.objects.values() {
+        let dict = match obj {
+            Object::Stream(stream) => Some(&stream.dict),
+            Object::Dictionary(dict) => Some(dict),
+            _ => None,
+        };
+        if let Some(dict) = dict {
+            for key in [b"SMask".as_slice(), b"Mask".as_slice()] {
+                if let Ok(Object::Reference(mask_ref)) = dict.get(key) {
+                    mask_ids.insert(*mask_ref);
+                }
+            }
+        }
+    }
+
     let mut image_ids = Vec::new();
     for (&obj_id, obj) in doc.objects.iter() {
+        if mask_ids.contains(&obj_id) {
+            continue;
+        }
         if let Object::Stream(stream) = obj {
             let dict = &stream.dict;
             if let Ok(Object::Name(subtype)) = dict.get(b"Subtype") {
@@ -222,8 +256,8 @@ fn mat_mul(m1: Matrix, m2: Matrix) -> Matrix {
 }
 
 /// 图片绘制在单位正方形上，CTM 的 x/y 基向量长度即放置尺寸（点）。
-/// 返回两轴有效 DPI 的较大值；基向量退化时返回 None。
-fn placement_dpi(pixel_w: u32, pixel_h: u32, ctm: &Matrix) -> Option<f64> {
+/// 返回两轴有效 DPI `(dpi_x, dpi_y)`；基向量退化时返回 None。
+fn placement_dpi_axes(pixel_w: u32, pixel_h: u32, ctm: &Matrix) -> Option<(f64, f64)> {
     let place_w = ctm[0].hypot(ctm[1]);
     let place_h = ctm[2].hypot(ctm[3]);
     if place_w <= 0.0 || place_h <= 0.0 {
@@ -231,25 +265,48 @@ fn placement_dpi(pixel_w: u32, pixel_h: u32, ctm: &Matrix) -> Option<f64> {
     }
     let dpi_x = pixel_w as f64 / (place_w / 72.0);
     let dpi_y = pixel_h as f64 / (place_h / 72.0);
-    Some(dpi_x.max(dpi_y))
+    if !dpi_x.is_finite() || !dpi_y.is_finite() {
+        return None;
+    }
+    Some((dpi_x, dpi_y))
 }
 
-/// 解析每页内容流，跟踪 q/Q/cm 维护 CTM，统计每张图片被放置时的有效 DPI。
-/// 对于具有多处不同显示尺寸的共享图片，取最小 DPI（即视觉尺寸最大、像素需求最高的一处），
-/// 确保降采样时大尺寸展示不会被过度劣化。
-/// 解析失败的页/表单直接跳过（保守起见不降采样）。
-pub fn collect_effective_dpi(
+/// 返回两轴有效 DPI 的较大值；基向量退化时返回 None。
+#[cfg(test)]
+fn placement_dpi(pixel_w: u32, pixel_h: u32, ctm: &Matrix) -> Option<f64> {
+    placement_dpi_axes(pixel_w, pixel_h, ctm).map(|(x, y)| x.max(y))
+}
+
+fn collect_page_resource_dicts<'a>(doc: &'a Document, page_id: ObjectId) -> Vec<&'a lopdf::Dictionary> {
+    let mut dicts = Vec::new();
+    if let Ok((direct, indirect_ids)) = doc.get_page_resources(page_id) {
+        if let Some(d) = direct {
+            dicts.push(d);
+        }
+        for res_id in indirect_ids {
+            if let Ok(d) = doc.get_dictionary(res_id) {
+                dicts.push(d);
+            }
+        }
+    }
+    dicts
+}
+
+/// 解析每页内容流，跟踪 q/Q/cm 维护 CTM，统计每张图片被放置时的两轴有效 DPI `(dpi_x, dpi_y)`。
+/// 对于具有多处不同显示尺寸的共享图片，各轴分别取最小 DPI（对应最大像素需求），
+/// 确保降采样时大尺寸展示及非等比缩放轴均不会被过度劣化。
+fn collect_effective_dpi_axes(
     doc: &Document,
     image_ids: &[ObjectId],
     progress: &mut dyn FnMut(CompressProgress),
-) -> Result<HashMap<ObjectId, f64>> {
-    let mut dpi_map: HashMap<ObjectId, f64> = HashMap::new();
+) -> Result<HashMap<ObjectId, (f64, f64)>> {
+    let mut dpi_map: HashMap<ObjectId, (f64, f64)> = HashMap::new();
     if image_ids.is_empty() {
         return Ok(dpi_map);
     }
     let pages = doc.get_pages();
     let page_total = pages.len();
-    let mut ancestor_forms = std::collections::HashSet::new();
+    let mut ancestor_forms = HashSet::new();
     for (page_index, (_, page_id)) in pages.into_iter().enumerate() {
         crate::operations::check_current_cancelled()?;
         progress(CompressProgress::item(
@@ -261,14 +318,11 @@ pub fn collect_effective_dpi(
         let Ok(content) = Content::decode(&content_bytes) else {
             continue;
         };
-        let resources = doc
-            .get_page_resources(page_id)
-            .ok()
-            .and_then(|(dict, _)| dict);
+        let resources = collect_page_resource_dicts(doc, page_id);
         scan_content_stream(
             doc,
             &content.operations,
-            resources,
+            &resources,
             IDENTITY,
             &mut dpi_map,
             0,
@@ -283,11 +337,11 @@ pub fn collect_effective_dpi(
 fn scan_content_stream(
     doc: &Document,
     operations: &[lopdf::content::Operation],
-    resources: Option<&lopdf::Dictionary>,
+    resources: &[&lopdf::Dictionary],
     base_ctm: Matrix,
-    dpi_map: &mut HashMap<ObjectId, f64>,
+    dpi_map: &mut HashMap<ObjectId, (f64, f64)>,
     depth: u32,
-    ancestor_forms: &mut std::collections::HashSet<ObjectId>,
+    ancestor_forms: &mut HashSet<ObjectId>,
 ) {
     let mut ctm = base_ctm;
     let mut stack: Vec<Matrix> = Vec::new();
@@ -305,7 +359,7 @@ fn scan_content_stream(
                 let Some(name) = op.operands.first().and_then(|o| o.as_name().ok()) else {
                     continue;
                 };
-                let Some(xobject) = resolve_xobject(doc, resources, name) else {
+                let Some((obj_id, xobject)) = resolve_xobject_with_id(doc, resources, name) else {
                     continue;
                 };
                 let Object::Stream(stream) = xobject else {
@@ -316,24 +370,31 @@ fn scan_content_stream(
                         let w = dict_u32(&stream.dict, b"Width");
                         let h = dict_u32(&stream.dict, b"Height");
                         if let (Some(w), Some(h)) = (w, h) {
-                            if let Some(dpi) = placement_dpi(w, h, &ctm) {
-                                if let Ok(obj_id) = xobject_id(doc, resources, name) {
-                                    let entry = dpi_map.entry(obj_id).or_insert(dpi);
-                                    // 取多用途中的最小 DPI（即视觉最大用途的 DPI，对应最大像素需求）
-                                    if dpi < *entry {
-                                        *entry = dpi;
-                                    }
+                            if let Some((dpi_x, dpi_y)) = placement_dpi_axes(w, h, &ctm) {
+                                if let Some(id) = obj_id {
+                                    dpi_map
+                                        .entry(id)
+                                        .and_modify(|(ex, ey)| {
+                                            if dpi_x < *ex {
+                                                *ex = dpi_x;
+                                            }
+                                            if dpi_y < *ey {
+                                                *ey = dpi_y;
+                                            }
+                                        })
+                                        .or_insert((dpi_x, dpi_y));
                                 }
                             }
                         }
                     }
                     Ok(Object::Name(subtype)) if subtype == b"Form" && depth < 8 => {
-                        if let Ok(form_id) = xobject_id(doc, resources, name) {
+                        if let Some(form_id) = obj_id {
                             if !ancestor_forms.contains(&form_id) {
                                 ancestor_forms.insert(form_id);
                                 recurse_form_xobject(
                                     doc,
                                     stream,
+                                    resources,
                                     ctm,
                                     dpi_map,
                                     depth,
@@ -351,14 +412,15 @@ fn scan_content_stream(
     }
 }
 
-/// 递归进入 Form XObject：CTM 左乘其 /Matrix，用其自身 /Resources 解析引用，深度上限为 8 层。
+/// 递归进入 Form XObject：CTM 左乘其 /Matrix，优先用其自身 /Resources（缺失时继承父级资源），深度上限为 8 层。
 fn recurse_form_xobject(
     doc: &Document,
     stream: &lopdf::Stream,
+    parent_resources: &[&lopdf::Dictionary],
     ctm: Matrix,
-    dpi_map: &mut HashMap<ObjectId, f64>,
+    dpi_map: &mut HashMap<ObjectId, (f64, f64)>,
     depth: u32,
-    ancestor_forms: &mut std::collections::HashSet<ObjectId>,
+    ancestor_forms: &mut HashSet<ObjectId>,
 ) {
     let form_matrix = stream
         .dict
@@ -373,16 +435,26 @@ fn recurse_form_xobject(
         .get_deref(b"Resources", doc)
         .ok()
         .and_then(|r| r.as_dict().ok());
-    let content_bytes = stream
-        .decompressed_content()
-        .unwrap_or_else(|_| stream.content.clone());
+    let mut scoped_resources: Vec<&lopdf::Dictionary> = Vec::with_capacity(parent_resources.len() + 1);
+    if let Some(fr) = form_resources {
+        scoped_resources.push(fr);
+    }
+    scoped_resources.extend_from_slice(parent_resources);
+    let content_bytes = if stream.dict.get(b"Filter").is_ok() {
+        match stream.decompressed_content_with_limit(MAX_FORM_CONTENT_DECODE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(_) => return,
+        }
+    } else {
+        stream.content.clone()
+    };
     let Ok(content) = Content::decode(&content_bytes) else {
         return;
     };
     scan_content_stream(
         doc,
         &content.operations,
-        form_resources,
+        &scoped_resources,
         form_ctm,
         dpi_map,
         depth + 1,
@@ -390,27 +462,30 @@ fn recurse_form_xobject(
     );
 }
 
-/// 从资源字典解析 Do 算子引用的 XObject 对象。
-fn resolve_xobject<'a>(
+/// 从资源字典列表按顺序解析 Do 算子引用的 XObject 及其间接 ObjectId。
+fn resolve_xobject_with_id<'a>(
     doc: &'a Document,
-    resources: Option<&'a lopdf::Dictionary>,
+    resources: &[&'a lopdf::Dictionary],
     name: &[u8],
-) -> Option<&'a Object> {
-    let xobjects = resources?.get_deref(b"XObject", doc).ok()?.as_dict().ok()?;
-    xobjects.get_deref(name, doc).ok()
-}
-
-/// 取 XObject 的间接引用 ObjectId（内联对象拿不到，返回 Err）。
-fn xobject_id(
-    doc: &Document,
-    resources: Option<&lopdf::Dictionary>,
-    name: &[u8],
-) -> Result<ObjectId> {
-    let xobjects = resources
-        .context("缺少资源字典")?
-        .get_deref(b"XObject", doc)?
-        .as_dict()?;
-    xobjects.get(name)?.as_reference().map_err(Into::into)
+) -> Option<(Option<ObjectId>, &'a Object)> {
+    for res in resources {
+        let Ok(xobjects_obj) = res.get_deref(b"XObject", doc) else {
+            continue;
+        };
+        let Ok(xobjects) = xobjects_obj.as_dict() else {
+            continue;
+        };
+        let Ok(entry) = xobjects.get(name) else {
+            continue;
+        };
+        let id = entry.as_reference().ok();
+        let resolved = match entry {
+            Object::Reference(r) => doc.get_object(*r).ok()?,
+            other => other,
+        };
+        return Some((id, resolved));
+    }
+    None
 }
 
 fn operands_to_matrix(operands: &[Object]) -> Option<Matrix> {
@@ -456,9 +531,9 @@ enum ImagePlan {
     },
 }
 
-/// 判定单张图片的处理策略。法律证据文件：宁可不动也不能毁画质。
+/// 判定单张图片的处理策略。两轴分别按有效 DPI 判定降采样，避免非等比放置时把低 DPI 轴压糊。
 #[allow(clippy::too_many_arguments)]
-fn plan_image_action(
+fn plan_image_action_axes(
     filter: Option<&[u8]>,
     bpc: u32,
     image_mask: bool,
@@ -467,11 +542,11 @@ fn plan_image_action(
     width: u32,
     height: u32,
     decoded_len: usize,
-    max_effective_dpi: Option<f64>,
+    effective_dpi_axes: Option<(f64, f64)>,
     options: &CompressOptions,
 ) -> ImagePlan {
     // 1-bit / 蒙版 / 带透明蒙版 / 非 DeviceRGB/DeviceGray：一律跳过
-    if bpc == 1 || image_mask || has_smask || !color_ok {
+    if bpc != 8 || image_mask || has_smask || !color_ok {
         return ImagePlan::Skip;
     }
     let is_dct = filter == Some(b"DCTDecode".as_slice());
@@ -481,12 +556,23 @@ fn plan_image_action(
         return ImagePlan::Skip;
     }
 
-    // 仅当有效 DPI 超标才降采样：新像素尺寸 = target_dpi × 放置英寸 = 原像素 × target/实际
-    let downsample_to = max_effective_dpi.and_then(|dpi| {
-        if options.target_dpi > 0 && dpi > options.target_dpi as f64 {
-            let scale = options.target_dpi as f64 / dpi;
-            let nw = ((width as f64 * scale).round() as u32).max(1);
-            let nh = ((height as f64 * scale).round() as u32).max(1);
+    // 按轴分别判定是否超过 target_dpi；不放大，且仅缩放超标轴以防各向异性压糊
+    let downsample_to = effective_dpi_axes.and_then(|(dpi_x, dpi_y)| {
+        if options.target_dpi == 0 {
+            return None;
+        }
+        let target = options.target_dpi as f64;
+        let nw = if dpi_x > target {
+            ((width as f64 * (target / dpi_x)).round() as u32).clamp(1, width)
+        } else {
+            width
+        };
+        let nh = if dpi_y > target {
+            ((height as f64 * (target / dpi_y)).round() as u32).clamp(1, height)
+        } else {
+            height
+        };
+        if nw < width || nh < height {
             Some((nw, nh))
         } else {
             None
@@ -494,7 +580,7 @@ fn plan_image_action(
     });
 
     if is_dct {
-        // DCTDecode 且 DPI 不超标：原样保留，绝不转码（避免代际损失）
+        // DCTDecode 且两轴 DPI 均不超标：原样保留，绝不转码（避免代际损失）
         return match downsample_to {
             Some(size) => ImagePlan::ReencodeJpeg {
                 quality: options.jpeg_quality,
@@ -519,12 +605,95 @@ fn plan_image_action(
     }
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn plan_image_action(
+    filter: Option<&[u8]>,
+    bpc: u32,
+    image_mask: bool,
+    has_smask: bool,
+    color_ok: bool,
+    width: u32,
+    height: u32,
+    decoded_len: usize,
+    max_effective_dpi: Option<f64>,
+    options: &CompressOptions,
+) -> ImagePlan {
+    plan_image_action_axes(
+        filter,
+        bpc,
+        image_mask,
+        has_smask,
+        color_ok,
+        width,
+        height,
+        decoded_len,
+        max_effective_dpi.map(|d| (d, d)),
+        options,
+    )
+}
+
+/// 检查 Flate/原始流的 `/DecodeParms` 是否存在 `lopdf 0.44` 无法正确反预测的参数。
+/// `lopdf 0.44` 仅处理直接字典中的 PNG Predictor (10..=15)，会静默忽略 TIFF Predictor 2、
+/// 间接引用 `/DecodeParms` 以及数组 `/DecodeParms`，直接重编码会把图像毁成花屏。
+fn has_unsupported_flate_decode_parms(doc: &Document, dict: &lopdf::Dictionary) -> bool {
+    let Ok(raw_parms) = dict.get(b"DecodeParms") else {
+        return false;
+    };
+    let is_direct_dict = matches!(raw_parms, Object::Dictionary(_));
+    let resolved_dict = match raw_parms {
+        Object::Null => return false,
+        Object::Dictionary(d) => Some(d),
+        Object::Reference(id) => match doc.get_object(*id).ok() {
+            Some(Object::Null) => return false,
+            Some(Object::Dictionary(d)) => Some(d),
+            _ => return true,
+        },
+        Object::Array(arr) => match arr.as_slice() {
+            [] => return false,
+            [Object::Null] => return false,
+            [Object::Dictionary(d)] => Some(d),
+            [Object::Reference(id)] => match doc.get_object(*id).ok() {
+                Some(Object::Null) => return false,
+                Some(Object::Dictionary(d)) => Some(d),
+                _ => return true,
+            },
+            _ => return true,
+        },
+        _ => return true,
+    };
+
+    let Some(parms) = resolved_dict else {
+        return false;
+    };
+    let predictor = match parms.get_deref(b"Predictor", doc).ok() {
+        None => 1,
+        Some(Object::Integer(v)) => *v,
+        _ => return true,
+    };
+    if predictor == 1 {
+        return false;
+    }
+    // 只有直接字典中的 PNG Predictor (10..=15) 且参数均为直接整数时，lopdf 才能可靠反预测。
+    if !is_direct_dict || !(10..=15).contains(&predictor) {
+        return true;
+    }
+    for key in [b"Columns".as_slice(), b"Colors".as_slice(), b"BitsPerComponent".as_slice()] {
+        if let Ok(val) = parms.get(key) {
+            if !matches!(val, Object::Integer(v) if *v > 0) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 按策略处理单张图片。
 fn recompress_image(
     doc: &mut Document,
     obj_id: ObjectId,
     options: &CompressOptions,
-    max_effective_dpi: Option<f64>,
+    effective_dpi_axes: Option<(f64, f64)>,
 ) -> Result<()> {
     // 先提取需要的信息，避免借用冲突
     let (filter, width, height, is_gray, plain, original_compressed_size);
@@ -553,8 +722,9 @@ fn recompress_image(
         width = dict_u32(dict, b"Width").context("缺少 Width")?;
         height = dict_u32(dict, b"Height").context("缺少 Height")?;
         let bpc = match dict.get_deref(b"BitsPerComponent", doc).ok() {
-            Some(Object::Integer(i)) => *i as u32,
-            _ => 8,
+            Some(Object::Integer(i)) if *i > 0 => *i as u32,
+            Some(_) => 0,
+            None => 8,
         };
         let image_mask = matches!(
             dict.get_deref(b"ImageMask", doc).ok(),
@@ -571,12 +741,13 @@ fn recompress_image(
         };
         is_gray = gray;
 
-        // Only 8-bpc unmasked DeviceRGB/DeviceGray images with no custom /Decode
-        // and a single FlateDecode/DCTDecode/uncompressed filter can be safely re-encoded.
         let supported_filter = !unsupported_filter_chain
             && (filter.is_none()
                 || filter.as_deref() == Some(b"FlateDecode".as_slice())
                 || filter.as_deref() == Some(b"DCTDecode".as_slice()));
+        let needs_plain = filter.is_none() || filter.as_deref() == Some(b"FlateDecode".as_slice());
+        let unsupported_decode_parms =
+            needs_plain && has_unsupported_flate_decode_parms(doc, dict);
         if bpc != 8
             || image_mask
             || has_smask
@@ -584,14 +755,24 @@ fn recompress_image(
             || has_custom_decode
             || !color_ok
             || !supported_filter
+            || unsupported_decode_parms
         {
             return Ok(());
         }
 
-        // FlateDecode / 无 Filter 需要先解压拿到原始像素数据长度
-        let needs_plain = filter.is_none() || filter.as_deref() == Some(b"FlateDecode".as_slice());
+        // FlateDecode / 无 Filter 需要先解压拿到原始像素数据长度（带上限防解压炸弹）
         plain = if needs_plain {
-            Some(stream.get_plain_content().context("解压 stream 失败")?)
+            let decoded = if filter.is_some() {
+                stream
+                    .decompressed_content_with_limit(MAX_COMPRESS_STREAM_DECODE_BYTES)
+                    .context("解压 stream 失败")?
+            } else {
+                if stream.content.len() > MAX_COMPRESS_STREAM_DECODE_BYTES {
+                    anyhow::bail!("原始图像流超过安全内存上限");
+                }
+                stream.content.clone()
+            };
+            Some(decoded)
         } else {
             None
         };
@@ -600,7 +781,7 @@ fn recompress_image(
             .map(|p| p.len())
             .unwrap_or(stream.content.len());
 
-        plan = plan_image_action(
+        plan = plan_image_action_axes(
             filter.as_deref(),
             bpc,
             image_mask,
@@ -609,7 +790,7 @@ fn recompress_image(
             width,
             height,
             decoded_len,
-            max_effective_dpi,
+            effective_dpi_axes,
             options,
         );
     }
@@ -629,7 +810,7 @@ fn recompress_image(
         width,
         height,
         is_gray,
-        max_effective_dpi,
+        effective_dpi_axes,
         quality,
         downsample_to
     );
@@ -639,17 +820,20 @@ fn recompress_image(
     let raw = match plain {
         Some(raw) => raw,
         None => {
-            // DCTDecode：取原始 JPEG 码流解码
+            // DCTDecode：直接取原始 JPEG 码流（lopdf::get_plain_content 对 DCTDecode 恒返 Unimplemented）
             let Object::Stream(stream) = doc.get_object(obj_id)? else {
                 anyhow::bail!("不是 stream 对象");
             };
-            stream.get_plain_content().context("读取 JPEG 码流失败")?
+            if stream.content.len() > MAX_COMPRESS_STREAM_DECODE_BYTES {
+                anyhow::bail!("JPEG 码流超过安全内存上限");
+            }
+            stream.content.clone()
         }
     };
     let pixels = if is_raw_pixels {
         decode_raw_pixels(&raw, width, height, is_gray)?
     } else {
-        decode_jpeg_pixels(&raw, is_gray)?
+        decode_jpeg_pixels(&raw, width, height, is_gray)?
     };
 
     // 降采样（Lanczos3）
@@ -694,10 +878,19 @@ fn recompress_image(
     Ok(())
 }
 
-/// 解码 JPEG 数据，按目标色彩空间输出灰度或 RGB 像素。
-fn decode_jpeg_pixels(data: &[u8], gray: bool) -> Result<Vec<u8>> {
+/// 解码 JPEG 数据，校验尺寸一致并按目标色彩空间输出灰度或 RGB 像素。
+fn decode_jpeg_pixels(data: &[u8], expected_w: u32, expected_h: u32, gray: bool) -> Result<Vec<u8>> {
     let img = image::load_from_memory_with_format(data, image::ImageFormat::Jpeg)
         .context("JPEG 解码失败")?;
+    if img.width() != expected_w || img.height() != expected_h {
+        anyhow::bail!(
+            "JPEG 实际尺寸 ({}x{}) 与字典声明 ({}x{}) 不一致",
+            img.width(),
+            img.height(),
+            expected_w,
+            expected_h
+        );
+    }
     if gray {
         Ok(img.to_luma8().into_raw())
     } else {
@@ -708,7 +901,10 @@ fn decode_jpeg_pixels(data: &[u8], gray: bool) -> Result<Vec<u8>> {
 /// 解码原始像素数据（FlateDecode 或无过滤器），gray 决定通道数。
 fn decode_raw_pixels(data: &[u8], width: u32, height: u32, gray: bool) -> Result<Vec<u8>> {
     let channels = if gray { 1usize } else { 3usize };
-    let expected_size = (width as usize) * (height as usize) * channels;
+    let expected_size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(channels))
+        .context("图像尺寸过大导致字节数溢出")?;
 
     if data.len() < expected_size {
         anyhow::bail!(
@@ -1128,5 +1324,241 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn skips_tiff_predictor_2_and_indirect_decode_parms_without_corruption() {
+        use lopdf::{dictionary, Dictionary, Stream};
+        let mut doc = Document::with_version("1.5");
+        let w = 200u32;
+        let h = 200u32;
+        let raw = vec![128u8; (w * h * 3) as usize]; // > 64KB
+
+        // Image 1: direct TIFF Predictor 2
+        let mut s1 = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "DecodeParms" => dictionary! { "Predictor" => 2, "Colors" => 3, "Columns" => w as i64 },
+            },
+            raw.clone(),
+        );
+        s1.compress().unwrap();
+        let img1_id = doc.add_object(Object::Stream(s1));
+
+        // Image 2: indirect PNG Predictor 12
+        let parms_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Predictor" => 12,
+            "Colors" => 3,
+            "Columns" => w as i64,
+        }));
+        let mut s2 = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "DecodeParms" => parms_id,
+            },
+            raw,
+        );
+        s2.compress().unwrap();
+        let img2_id = doc.add_object(Object::Stream(s2));
+
+        let orig1 = doc.get_object(img1_id).unwrap().as_stream().unwrap().content.clone();
+        let orig2 = doc.get_object(img2_id).unwrap().as_stream().unwrap().content.clone();
+
+        recompress_image(&mut doc, img1_id, &opts(3), Some((400.0, 400.0))).unwrap();
+        recompress_image(&mut doc, img2_id, &opts(3), Some((400.0, 400.0))).unwrap();
+
+        let after1 = doc.get_object(img1_id).unwrap().as_stream().unwrap();
+        let after2 = doc.get_object(img2_id).unwrap().as_stream().unwrap();
+        assert_eq!(after1.dict.get(b"Filter").unwrap().as_name().unwrap(), b"FlateDecode");
+        assert_eq!(after1.content, orig1);
+        assert_eq!(after2.dict.get(b"Filter").unwrap().as_name().unwrap(), b"FlateDecode");
+        assert_eq!(after2.content, orig2);
+        let _ = Dictionary::new();
+    }
+
+    #[test]
+    fn excludes_smask_images_and_downsamples_real_dct_via_indirect_resources() {
+        use lopdf::{dictionary, Dictionary, Stream};
+        let mut doc = Document::with_version("1.5");
+        let w = 600u32;
+        let h = 600u32;
+        // High-frequency RGB pattern so JPEG is sizable and downsampling shrinks it cleanly
+        let mut pixels = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                pixels.push(((x * 3 + y * 5) % 256) as u8);
+                pixels.push(((x * 7 + y * 2) % 256) as u8);
+                pixels.push(((x * 11 + y * 13) % 256) as u8);
+            }
+        }
+        let jpeg = encode_jpeg(&pixels, w, h, false, 98).unwrap();
+        let dct_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => w as i64,
+                "Height" => h as i64,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "Filter" => "DCTDecode",
+            },
+            jpeg,
+        );
+        let dct_id = doc.add_object(Object::Stream(dct_stream));
+
+        // Large 8-bit DeviceGray FlateDecode SMask (> 64KB) referenced by a masked image
+        let mut smask_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 300,
+                "Height" => 300,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![200u8; 300 * 300],
+        );
+        smask_stream.compress().unwrap();
+        let smask_id = doc.add_object(Object::Stream(smask_stream));
+
+        let masked_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 300,
+                "Height" => 300,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+                "SMask" => smask_id,
+            },
+            vec![128u8; 300 * 300 * 3],
+        );
+        let masked_id = doc.add_object(Object::Stream(masked_stream));
+
+        // Indirect /Resources dictionary on page; place 600x600 image in 72x72pt (600 DPI!)
+        let res_id = doc.add_object(Object::Dictionary(dictionary! {
+            "XObject" => dictionary! { "ImDct" => dct_id, "ImMask" => masked_id },
+        }));
+        let content_id = doc.add_object(Object::Stream(Stream::new(
+            Dictionary::new(),
+            b"q 72 0 0 72 0 0 cm /ImDct Do Q".to_vec(),
+        )));
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => res_id,
+            "Contents" => content_id,
+        }));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        }));
+        doc.trailer.set("Root", catalog_id);
+
+        // 1. SMask must be excluded from candidate images
+        let candidates = collect_image_xobjects(&doc);
+        assert!(candidates.contains(&dct_id));
+        assert!(!candidates.contains(&smask_id), "SMask must never be compressed");
+
+        // 2. Indirect /Resources must compute real 600 DPI
+        let dpi_map = collect_effective_dpi_axes(&doc, &candidates, &mut |_| {}).unwrap();
+        let (dx, dy) = dpi_map.get(&dct_id).copied().expect("indirect resources DPI missing");
+        assert!((dx - 600.0).abs() < 1.0 && (dy - 600.0).abs() < 1.0);
+
+        // 3. DCTDecode downsampling must actually execute (no longer dead code!)
+        recompress_image(&mut doc, dct_id, &opts(3), Some((dx, dy))).unwrap();
+        let after = doc.get_object(dct_id).unwrap().as_stream().unwrap();
+        assert_eq!(dict_u32(&after.dict, b"Width"), Some(150));
+        assert_eq!(dict_u32(&after.dict, b"Height"), Some(150));
+        assert_eq!(after.dict.get(b"Filter").unwrap().as_name().unwrap(), b"DCTDecode");
+    }
+
+    #[test]
+    fn anisotropic_dpi_only_downsamples_excess_axis() {
+        let o = opts(2); // target 200
+        let plan = plan_image_action_axes(
+            Some(b"DCTDecode"),
+            8,
+            false,
+            false,
+            true,
+            1000,
+            4000,
+            99999,
+            Some((100.0, 400.0)),
+            &o,
+        );
+        assert_eq!(
+            plan,
+            ImagePlan::ReencodeJpeg {
+                quality: 85,
+                downsample_to: Some((1000, 2000))
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_encrypted_pdf_without_writing_corrupt_output() {
+        use lopdf::dictionary;
+        let dir = crate::pdf::temp_named_path("compress_enc_reject", "dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("enc.pdf");
+        let output = dir.join("out.pdf");
+        // Build a minimal PDF carrying /Encrypt in trailer
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        let encrypt_id = doc.add_object(dictionary! {
+            "Filter" => "Standard",
+            "V" => 1,
+            "R" => 2,
+            "O" => Object::string_literal(vec![0u8; 32]),
+            "U" => Object::string_literal(vec![0u8; 32]),
+            "P" => -4,
+        });
+        doc.trailer.set("Root", catalog_id);
+        doc.trailer.set("Encrypt", encrypt_id);
+        doc.save(&input).unwrap();
+
+        let err = compress_pdf_whole(&input, &output, &opts(2), &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("加密"));
+        assert!(!output.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

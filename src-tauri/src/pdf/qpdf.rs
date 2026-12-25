@@ -57,11 +57,14 @@ pub fn inspect(path: &str) -> Result<InspectResult> {
 
 const MAX_NATIVE_QPDF_READ_BYTES: u64 = 64 * 1024 * 1024;
 
-fn is_encrypted(path: &str) -> Result<bool> {
-    let within_budget = std::fs::metadata(path)
+pub(crate) fn within_native_read_budget(path: &Path) -> bool {
+    std::fs::metadata(path)
         .map(|m| m.len() <= MAX_NATIVE_QPDF_READ_BYTES)
-        .unwrap_or(false);
-    if within_budget {
+        .unwrap_or(false)
+}
+
+fn is_encrypted(path: &str) -> Result<bool> {
+    if within_native_read_budget(Path::new(path)) {
         if let Ok(bytes) = std::fs::read(path) {
             match pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
                 Ok(doc) => return Ok(doc.security().is_some()),
@@ -111,7 +114,8 @@ pub fn unlock(input: &Path) -> Result<UnlockResult> {
         });
     }
 
-    // 原生优先：直接移除空用户密码文档的编辑/权限密码（/Encrypt 字典），无需外置 qpdf
+    // 原生优先：直接移除空用户密码文档的编辑/权限密码（/Encrypt 字典），无需外置 qpdf（超大文件走 qpdf 流式防 OOM）
+    if within_native_read_budget(input) {
     if let Ok(bytes) = std::fs::read(input) {
         match pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
             Ok(mut doc) => {
@@ -163,6 +167,7 @@ pub fn unlock(input: &Path) -> Result<UnlockResult> {
             }
             Err(_) => {}
         }
+    }
     }
 
     let qpdf = crate::external::QpdfTool;
@@ -234,6 +239,7 @@ pub fn merge_with_state(
             temp_converted_guards.push(crate::util::fs::TempPathGuard::new(temp_pdf_path));
             resolved_inputs.push(converted);
         } else {
+            validate_recovery_backup(Path::new(input))?;
             resolved_inputs.push(input.clone());
         }
     }
@@ -389,6 +395,7 @@ pub fn extract_pages_with_target(
     if !input_path.exists() {
         anyhow::bail!("PDF 文件不存在: {}", input);
     }
+    validate_recovery_backup(input_path)?;
     let total_pages = page_count(input)?;
     if let Some(page) = pages.iter().find(|page| **page > total_pages) {
         anyhow::bail!("页码 {page} 超过 PDF 总页数 {total_pages}");
@@ -396,23 +403,54 @@ pub fn extract_pages_with_target(
 
     let qpdf = crate::external::QpdfTool;
     let bin = qpdf.binary_path()?;
-    let output_path = if let Some(target) = target_output_path {
-        if let Some(parent) = target.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("创建提取输出目录失败: {}", parent.display()))?;
-            }
-        }
-        unique_output_path(target, "")
+    let (out_parent, out_stem, out_ext) = if let Some(target) = target_output_path {
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pages")
+            .to_string();
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("pdf")
+            .to_string();
+        (parent, stem, ext)
     } else {
-        unique_output_path_in_dir(input_path, output_dir, "_pages")
+        let parent = output_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                input_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf()
+            });
+        let stem = format!(
+            "{}_pages",
+            input_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("output")
+        );
+        let ext = input_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("pdf")
+            .to_string();
+        (parent, stem, ext)
     };
-    if let Some(parent) = output_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let sibling_temp = crate::util::fs::sibling_temp_path(&output_path, "docsy-qpdf-extract");
+    std::fs::create_dir_all(&out_parent)
+        .with_context(|| format!("创建提取输出目录失败: {}", out_parent.display()))?;
+    let sibling_temp = crate::util::fs::sibling_temp_path(
+        &out_parent.join(format!("{out_stem}.{out_ext}")),
+        "docsy-qpdf-extract",
+    );
     let sibling_guard = crate::util::fs::TempPathGuard::new(sibling_temp);
 
     let mut command = crate::external::hidden_command(&bin);
@@ -461,13 +499,18 @@ pub fn extract_pages_with_target(
         true,
     );
 
-    crate::util::fs::replace_file(sibling_guard.path(), &output_path)
-        .with_context(|| format!("发布提取文件失败: {}", output_path.display()))?;
+    let published = crate::util::fs::copy_unique_with_stem(
+        sibling_guard.path(),
+        &out_parent,
+        &out_stem,
+        &out_ext,
+    )
+    .with_context(|| format!("发布提取文件失败: {}", out_parent.display()))?;
 
     let input_size = std::fs::metadata(input_path)?.len();
-    let output_size = std::fs::metadata(&output_path)?.len();
+    let output_size = std::fs::metadata(&published)?.len();
     Ok(PdfOutputResult {
-        output_path: output_path.display().to_string(),
+        output_path: published.display().to_string(),
         input_size,
         output_size,
     })
@@ -556,19 +599,23 @@ pub fn optimize_in_place(input: &str) -> Result<OptimizeResult> {
 // Legacy backups used transient object numbers. Refuse to rewrite them until
 // restored, rather than retaining bytes which can no longer restore the fonts.
 pub(crate) fn validate_recovery_backup(input: &Path) -> Result<()> {
-    if let Ok(bytes) = std::fs::read(input) {
-        if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-            if doc.security().is_some() {
-                // fall through to qpdf check
-            } else {
-                if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
-                    let raw = text.strip_prefix("u:").unwrap_or(&text);
-                    let backup = serde_json::from_str::<serde_json::Value>(raw).ok();
-                    if backup.as_ref().and_then(|data| data["version"].as_u64()) != Some(2) {
-                        anyhow::bail!("此 PDF 含旧版防复制恢复备份，重写会改变字体编号。请先执行“恢复原始文字映射”，再优化或重新防复制；原文件未修改。");
+    if within_native_read_budget(input) {
+        if let Ok(bytes) = std::fs::read(input) {
+            if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                if doc.security().is_none() {
+                    if let Some(text) = pdfcraft_organize::info(&doc, "DocsyAntiCopyBackup") {
+                        let raw = text.strip_prefix("u:").unwrap_or(&text);
+                        let backup = serde_json::from_str::<serde_json::Value>(raw).ok();
+                        if !backup
+                            .as_ref()
+                            .and_then(|data| data["version"].as_u64())
+                            .is_some_and(|v| v >= 2)
+                        {
+                            anyhow::bail!("此 PDF 含旧版防复制恢复备份，重写会改变字体编号。请先执行“恢复原始文字映射”，再优化或重新防复制；原文件未修改。");
+                        }
                     }
+                    return Ok(());
                 }
-                return Ok(());
             }
         }
     }
@@ -586,7 +633,11 @@ pub(crate) fn validate_recovery_backup(input: &Path) -> Result<()> {
     if let Some(value) = info.get("/DocsyAntiCopyBackup") {
         let backup = value.as_str().and_then(|text| text.strip_prefix("u:"))
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
-        if backup.as_ref().and_then(|data| data["version"].as_u64()) != Some(2) {
+        if !backup
+            .as_ref()
+            .and_then(|data| data["version"].as_u64())
+            .is_some_and(|v| v >= 2)
+        {
             anyhow::bail!("此 PDF 含旧版防复制恢复备份，重写会改变字体编号。请先执行“恢复原始文字映射”，再优化或重新防复制；原文件未修改。");
         }
     }
@@ -598,6 +649,9 @@ fn rebuild_pages_native(input_path: &Path, output_path: &Path) -> Result<()> {
 
     if crate::util::fs::same_path(input_path, output_path) {
         anyhow::bail!("输出路径不能与源 PDF 相同");
+    }
+    if !within_native_read_budget(input_path) {
+        anyhow::bail!("大文件交由 qpdf 流式无损优化以避免内存峰值");
     }
     crate::operations::check_current_cancelled()?;
     let bytes = std::fs::read(input_path)?;
@@ -706,20 +760,23 @@ pub(crate) fn add_merge_args(command: &mut std::process::Command) {
 }
 
 pub fn page_count(input: &str) -> Result<u32> {
-    if let Ok(bytes) = std::fs::read(input) {
-        if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
-            if let Ok(count) = pdfcraft_organize::page_count(&doc) {
-                if count > 0 {
-                    return u32::try_from(count).context("PDF 页数超过支持范围");
+    let input_path = Path::new(input);
+    if within_native_read_budget(input_path) {
+        if let Ok(bytes) = std::fs::read(input_path) {
+            if let Ok(doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)) {
+                if let Ok(count) = pdfcraft_organize::page_count(&doc) {
+                    if count > 0 {
+                        return u32::try_from(count).context("PDF 页数超过支持范围");
+                    }
                 }
             }
         }
-    }
 
-    if let Ok(doc) = lopdf::Document::load(input) {
-        let count = doc.get_pages().len();
-        if count > 0 {
-            return u32::try_from(count).context("PDF 页数超过支持范围");
+        if let Ok(doc) = lopdf::Document::load(input_path) {
+            let count = doc.get_pages().len();
+            if count > 0 {
+                return u32::try_from(count).context("PDF 页数超过支持范围");
+            }
         }
     }
 

@@ -89,6 +89,8 @@ pub enum BackendWarning {
     FormFieldRenamed { original: String, renamed: String },
     /// 提取页面时，原文档的书签或附件未迁移至单页产物。
     StructureOmittedOnExtract { path: String, item: String },
+    /// 表单字段缺失或存在过期的外观流，打印压平后建议复核表单显示内容。
+    IncompleteFormAppearances { path: String, message: String },
     /// 触发了后端回退。
     FallbackTriggered { from: String, to: String, reason: String },
 }
@@ -171,7 +173,10 @@ impl PreflightSummary {
         if self.any_encrypted && policy.refuse_on_encrypted {
             return Some(FallbackReason::UnsupportedEncryption);
         }
-        if self.any_anticopy_backup && policy.merge_policy == MergePolicy::Print {
+        if self.any_anticopy_backup
+            && policy.refuse_on_anticopy_backup
+            && policy.merge_policy == MergePolicy::Print
+        {
             return Some(FallbackReason::DocsyAntiCopyBackupDetected);
         }
         None

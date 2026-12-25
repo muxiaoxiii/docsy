@@ -167,17 +167,26 @@ impl Document {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
         if !ok {
+            // Clear any partial authentication obtained from the broken xref section before
+            // rebuilding from object headers; we authenticate against the rebuilt trailer below.
+            doc.security = None;
+            doc.encrypt_num = None;
+            doc.encrypt_members = Arc::default();
             doc.reconstruct(&mut log)?;
         }
         // Header generations are plaintext, including in encrypted files. Inspect only the
         // bounded headers, not object bodies, and retain the compact xref representation.
         doc.note_xref_generation_repairs(&mut log);
         doc.repair_log = Arc::new(log);
-        // Reconstruction may have found a different trailer: (re)authenticate against it.
+        // Reconstruction may have found a different trailer: (re)authenticate against it, then
+        // re-index encrypted object streams now that the key is available.
         if (!ok || !authenticated)
             && let Some(enc) = doc.trailer.get(b"Encrypt").cloned()
         {
             doc.authenticate(&enc, &credentials)?;
+            if !ok {
+                doc.index_objstm_members()?;
+            }
         }
         if Arc::make_mut(&mut doc.entries).remove_exhausted() {
             Arc::make_mut(&mut doc.repair_log).push("skipped exhausted xref object number 4294967295".into());
@@ -298,6 +307,13 @@ impl Document {
     /// [`Document::embedded_files_locked`]). Such data isn't the file it encrypts.
     pub fn reads_as_stored(&self, s: &crate::Stream) -> bool {
         self.security.as_deref().is_some_and(|h| crate::security::stream_reads_as_stored(self, h, s))
+    }
+
+    /// Return `s.dict` with any `/Crypt` entry removed from `/Filter` (and its matching
+    /// `/DecodeParms`), or `None` when the stream declares no `/Crypt` filter.
+    pub fn dict_without_crypt_filter(&self, s: &crate::Stream) -> Option<Dict> {
+        crate::security::stream_has_crypt_filter(self, &s.dict)
+            .then(|| crate::security::drop_crypt_filter(self, s))
     }
 
     /// The first file identifier, part of the encryption key (empty when there is none).

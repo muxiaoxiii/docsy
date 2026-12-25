@@ -394,11 +394,11 @@ impl Pruner<'_> {
     }
 }
 
-/// The page's content, concatenated (`/Contents` may be one stream or an array) with a space
-/// between pieces as the renderer joins them, decoded against one page's [`DecodeBudget`], and
-/// whether a stream is damaged partway (its part is then what decoded before the damage). An
-/// error when a stream can't be decoded or the budget runs out: the page may draw names that
-/// can't be seen.
+/// The page's content, concatenated (`/Contents` may be one stream or an array) with a newline
+/// between pieces (so a trailing `% comment` in one stream never comments out the next stream),
+/// decoded against one page's [`DecodeBudget`], and whether a stream is damaged partway (its part
+/// is then what decoded before the damage). An error when a stream can't be decoded or the budget
+/// runs out: the page may draw names that can't be seen.
 pub(crate) fn content_bytes(doc: &Document, contents: &Object) -> Result<(Vec<u8>, bool), CosError> {
     let mut out = Vec::new();
     let mut damaged = false;
@@ -406,7 +406,7 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object) -> Result<(Vec<u8
         let (data, partial) = read?;
         damaged |= partial;
         out.extend(data);
-        out.push(b' ');
+        out.push(b'\n');
     }
     Ok((out, damaged))
 }

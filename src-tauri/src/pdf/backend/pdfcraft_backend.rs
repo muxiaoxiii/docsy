@@ -215,12 +215,7 @@ impl PdfBackend for PdfCraftBackend {
             )));
         }
         let doc_info = Self::inspect_file(path)?;
-        if doc_info.has_bookmarks {
-            summary.warnings.push(BackendWarning::StructureOmittedOnExtract {
-                path: path.display().to_string(),
-                item: "Bookmarks".to_string(),
-            });
-        }
+        // pdfcraft_organize::extract_pages 实际会迁移命中提取页的书签，仅嵌入式附件会被省略。
         if doc_info.has_attachments {
             summary.warnings.push(BackendWarning::StructureOmittedOnExtract {
                 path: path.display().to_string(),
@@ -259,9 +254,18 @@ impl PdfBackend for PdfCraftBackend {
                     &temp_pdf,
                     &state,
                 )
-                .map_err(|e| BackendError::ExecutionError {
-                    backend: BackendType::PdfCraft,
-                    message: format!("Word 转 PDF 失败: {e}"),
+                .map_err(|e| {
+                    if crate::operations::check_current_cancelled().is_err()
+                        || e.to_string().contains("操作已取消")
+                        || e.to_string().contains("用户取消了转换")
+                    {
+                        BackendError::Cancelled
+                    } else {
+                        BackendError::ExecutionError {
+                            backend: BackendType::PdfCraft,
+                            message: format!("Word 转 PDF 失败: {e}"),
+                        }
+                    }
                 })?;
                 resolved_inputs.push(PathBuf::from(converted_str));
             } else {
@@ -293,11 +297,12 @@ impl PdfBackend for PdfCraftBackend {
             }
         }
 
-        // 步骤 3：使用 Combiner 逐个加入输入
+        // 步骤 3：使用 Combiner 逐个加入输入（保留首个输入文档引用以复用元数据，避免重复读盘）
         let mut combiner = Combiner::new();
         let mut blank_guards: Vec<crate::util::fs::TempPathGuard> = Vec::new();
+        let mut first_input_doc: Option<Document> = None;
 
-        for input_path in &resolved_inputs {
+        for (idx, input_path) in resolved_inputs.iter().enumerate() {
             Self::check_cancelled()?;
             let doc = Self::open_pdf_document(input_path)?;
             if req.policy.merge_policy == MergePolicy::Print
@@ -322,6 +327,9 @@ impl PdfBackend for PdfCraftBackend {
                     backend: BackendType::PdfCraft,
                     message: format!("添加文档失败: {e}"),
                 })?;
+            if idx == 0 && (req.policy.preserve_info || req.policy.preserve_xmp) {
+                first_input_doc = Some(doc);
+            }
 
             // 双面打印分隔模式：奇数页末尾补一页同尺寸空白页
             if req.policy.duplex_separate && page_count % 2 == 1 {
@@ -419,18 +427,14 @@ impl PdfBackend for PdfCraftBackend {
             }
         }
 
-        // 落实结构保留策略：递归保留首个输入文档的 Info 字典（含嵌套间接引用与防复制备份）与 Catalog /Metadata (XMP)
-        if (req.policy.preserve_info || req.policy.preserve_xmp) && !resolved_inputs.is_empty() {
-            if let Ok(first_bytes) = std::fs::read(&resolved_inputs[0]) {
-                if let Ok(first_doc) = pdfcraft_cos::Document::open(std::sync::Arc::new(first_bytes)) {
-                    let _ = crate::pdf::metadata::copy_info_and_xmp(
-                        &first_doc,
-                        &mut final_doc,
-                        req.policy.preserve_info,
-                        req.policy.preserve_xmp,
-                    );
-                }
-            }
+        // 落实结构保留策略：复用已打开的首个输入文档迁移 Info 字典与 Catalog /Metadata (XMP)
+        if let Some(first_doc) = first_input_doc.as_ref() {
+            let _ = crate::pdf::metadata::copy_info_and_xmp(
+                first_doc,
+                &mut final_doc,
+                req.policy.preserve_info,
+                req.policy.preserve_xmp,
+            );
         }
 
         Self::check_cancelled()?;
@@ -500,12 +504,7 @@ impl PdfBackend for PdfCraftBackend {
         if let Some(root_ref) = doc.root() {
             let root_obj = doc.get(root_ref);
             if let Some(catalog) = root_obj.as_dict() {
-                if catalog.contains(b"Outlines") {
-                    warnings.push(BackendWarning::StructureOmittedOnExtract {
-                        path: req.input_path.display().to_string(),
-                        item: "Bookmarks".to_string(),
-                    });
-                }
+                // extract_pages 实际保留匹配提取页的书签，仅嵌入式附件会被省略。
                 if let Some(names) = catalog.get(b"Names").and_then(|n| doc.dict(n)) {
                     if names.contains(b"EmbeddedFiles") {
                         warnings.push(BackendWarning::StructureOmittedOnExtract {

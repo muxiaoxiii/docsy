@@ -123,11 +123,18 @@ impl<'a> Copier<'a> {
             Object::Stream(s) if self.src.reads_as_stored(s) => Err(OrganizeError::Invalid(
                 "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
             )),
-            Object::Stream(s) => self.copy_dict(dst, &s.dict, None).map(|dict| {
-                let mut s = s.clone();
-                s.dict = dict;
-                Object::Stream(s)
-            }),
+            Object::Stream(s) => {
+                // When copying from an encrypted source into another document, the stream's bytes
+                // are already decrypted (unread-as-stored streams were rejected above), so strip
+                // any `/Filter /Crypt` entry before copying its dictionary.
+                let stripped = self.src.security().is_some().then(|| self.src.dict_without_crypt_filter(s)).flatten();
+                let dict_ref = stripped.as_ref().unwrap_or(&s.dict);
+                self.copy_dict(dst, dict_ref, None).map(|dict| {
+                    let mut s = s.clone();
+                    s.dict = dict;
+                    Object::Stream(s)
+                })
+            }
             other => Ok(other.clone()),
         };
         self.depth = self.depth.saturating_sub(1);
@@ -240,9 +247,17 @@ impl<'a> Copier<'a> {
             Object::Array(a) => {
                 let page = a.first()?.as_ref()?;
                 let new_page = *self.pages.get(&page)?;
-                let mut a = a.clone();
-                a[0] = Object::Ref(new_page);
-                Some(Object::Array(a))
+                let mut out = Vec::with_capacity(a.len());
+                out.push(Object::Ref(new_page));
+                // Resolve indirect coordinates/names so no raw source ObjRef leaks into dst.
+                for item in &a[1..] {
+                    let resolved = self.src.resolve(item);
+                    match &*resolved {
+                        Object::Ref(_) | Object::Stream(_) | Object::Dict(_) | Object::Array(_) => out.push(Object::Null),
+                        scalar => out.push(scalar.clone()),
+                    }
+                }
+                Some(Object::Array(out))
             }
             _ => None,
         }
@@ -291,8 +306,13 @@ impl<'a> Copier<'a> {
                         let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), self.pages.clone()) };
                         let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
                         self.map = c.map;
+                        self.ocgs.extend(c.ocgs);
+                        self.fields.extend(c.fields);
                         d.set(b"A".to_vec(), copied?);
                     }
+                } else {
+                    // Remove malformed/dangling non-dict `/A` so raw source ObjRefs never leak into dst.
+                    d.remove(b"A");
                 }
             }
             dst.set(a, Object::Dict(d));

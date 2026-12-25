@@ -68,7 +68,15 @@ impl Document {
             retained_rows = rows;
             retained_bytes = bytes;
             let hybrid = if let Some(x) = sect_trailer.int(b"XRefStm").filter(|x| *x >= 0) {
-                match self.read_compact_section(x as usize) {
+                let compact_res = match self.read_compact_section(x as usize) {
+                    Ok(v) => Ok(v),
+                    Err(e) if self.header_offset > 0 => {
+                        log.push(format!("hybrid /XRefStm at {x} unreadable ({e}); retrying relative to the header"));
+                        self.read_compact_section((x as usize).saturating_add(self.header_offset))
+                    }
+                    Err(e) => Err(e),
+                };
+                match compact_res {
                     Ok(Some((section, _, _))) => {
                         let Some(rows) = retained_rows.checked_add(section.row_count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else {
                             return Ok(None);
@@ -418,7 +426,20 @@ impl Document {
                 }
             } else if let Some(x) = hybrid {
                 let mut stm = BTreeMap::new();
-                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, log) {
+                let rows_before_stm = merged_rows;
+                let odd_before_stm = odd.len();
+                let stm_res = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, log) {
+                    Ok(v) => Ok(v),
+                    Err(e) if self.header_offset > 0 => {
+                        log.push(format!("hybrid /XRefStm at {x} unreadable ({e}); retrying relative to the header"));
+                        stm.clear();
+                        odd.truncate(odd_before_stm);
+                        merged_rows = rows_before_stm;
+                        self.read_section((x as usize).saturating_add(self.header_offset), &mut stm, &mut odd, &mut merged_rows, log)
+                    }
+                    Err(e) => Err(e),
+                };
+                let read = match stm_res {
                     Ok(_) => {
                         for (&num, &entry) in &stm {
                             if !diagnose {
@@ -778,6 +799,38 @@ impl Document {
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
         log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
+        Ok(())
+    }
+
+    /// Re-scan `/Type /ObjStm` streams after authenticating a reconstructed encrypted document so
+    /// objects stored inside encrypted object streams become reachable.
+    pub(super) fn index_objstm_members(&mut self) -> Result<(), CosError> {
+        let mut entries = self.entries.to_map(&self.data);
+        let nums: Vec<u32> = entries
+            .iter()
+            .filter_map(|(&n, e)| matches!(e, XrefEntry::InFile { .. }).then_some(n))
+            .collect();
+        let mut added = false;
+        for num in nums {
+            if let Ok(o) = self.try_get(num)
+                && let Object::Stream(s) = &*o
+                && s.dict.name(b"Type") == Some(b"ObjStm")
+                && let Ok(stm) = self.objstm(num)
+            {
+                for (idx, member) in stm.index.iter().enumerate() {
+                    if let Some((inner, _)) = member {
+                        entries.entry(*inner).or_insert_with(|| {
+                            added = true;
+                            XrefEntry::InStream { stream: num, index: idx as u32 }
+                        });
+                    }
+                }
+            }
+        }
+        if added {
+            self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries), Arc::default()));
+            self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
+        }
         Ok(())
     }
 }

@@ -138,10 +138,67 @@ pub struct OptimizeResult {
     pub changed: bool,
 }
 
+fn format_backend_notice_message(
+    operation: &str,
+    warnings: &[crate::pdf::backend::BackendWarning],
+    fallback_reason: Option<&crate::pdf::backend::FallbackReason>,
+) -> String {
+    use crate::pdf::backend::BackendWarning;
+    let mut parts: Vec<String> = Vec::new();
+    let mut has_sig = false;
+    let mut has_incomplete_form = false;
+    let mut has_anticopy = false;
+    for w in warnings {
+        match w {
+            BackendWarning::SignatureValidityInvalidated { .. } => has_sig = true,
+            BackendWarning::IncompleteFormAppearances { message, .. } => {
+                has_incomplete_form = true;
+                if !parts.contains(message) {
+                    parts.push(message.clone());
+                }
+            }
+            BackendWarning::AntiCopyBackupDetected { .. } => has_anticopy = true,
+            BackendWarning::StructureOmittedOnExtract { item, .. } => {
+                let label = match item.as_str() {
+                    "Bookmarks" => "书签",
+                    "Attachments" => "嵌入式附件",
+                    other => other,
+                };
+                let msg = format!("页面提取未携带原文档{label}");
+                if !parts.contains(&msg) {
+                    parts.push(msg);
+                }
+            }
+            _ => {}
+        }
+    }
+    if has_sig {
+        parts.insert(
+            0,
+            "源文档包含电子签名/签章，输出副本已压平保留可视外观，但数字签名校验状态不再有效（原文件未修改）"
+                .to_string(),
+        );
+    }
+    if has_anticopy {
+        parts.push("检测到 Docsy 防复制恢复备份，已启用兼容路径以保护原文件".to_string());
+    }
+    if !has_incomplete_form {
+        if let Some(reason) = fallback_reason {
+            parts.push(format!("已自动回退至兼容引擎完成{operation}：{reason}"));
+        }
+    }
+    parts.join("；")
+}
+
 #[tauri::command]
-pub async fn unlock_pdf(input: String) -> Result<UnlockResult, String> {
-    let result =
-        run_blocking(move || crate::pdf::qpdf::unlock(&std::path::PathBuf::from(&input))).await?;
+pub async fn unlock_pdf(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    input: String,
+) -> Result<UnlockResult, String> {
+    let result = run_managed(&manager, "unlock_pdf", None, move |_token| {
+        crate::pdf::qpdf::unlock(&std::path::PathBuf::from(&input))
+    })
+    .await?;
     Ok(UnlockResult {
         output_path: result.output_path,
         skipped: result.skipped,
@@ -174,11 +231,13 @@ pub async fn merge_pdfs(
         let res = crate::pdf::backend::dispatch_merge(&req)
             .map_err(anyhow::Error::from)?;
         if !res.warnings.is_empty() || res.fallback_reason.is_some() {
+            let message = format_backend_notice_message("合并", &res.warnings, res.fallback_reason.as_ref());
             let _ = app_handle.emit("pdf-backend-notice", serde_json::json!({
                 "operation": "merge",
                 "backend": res.backend,
                 "fallbackReason": res.fallback_reason,
                 "warnings": res.warnings,
+                "message": message,
             }));
         }
         Ok(res.output_path.to_string_lossy().to_string())
@@ -237,11 +296,13 @@ pub async fn extract_pdf_pages(
         let res = crate::pdf::backend::dispatch_extract(&req)
             .map_err(anyhow::Error::from)?;
         if !res.warnings.is_empty() || res.fallback_reason.is_some() {
+            let message = format_backend_notice_message("提取页面", &res.warnings, res.fallback_reason.as_ref());
             let _ = app_handle.emit("pdf-backend-notice", serde_json::json!({
                 "operation": "extract",
                 "backend": res.backend,
                 "fallbackReason": res.fallback_reason,
                 "warnings": res.warnings,
+                "message": message,
             }));
         }
         Ok(PdfOutputResult {
@@ -455,12 +516,13 @@ pub async fn detect_anti_copy(
 
 #[tauri::command]
 pub async fn apply_anti_copy(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
     input: String,
     output: String,
     method: String,
 ) -> Result<crate::pdf::anti_ocr::AntiCopyOutput, String> {
     let m = crate::pdf::anti_ocr::AntiCopyMethod::parse(&method);
-    run_blocking(move || {
+    run_managed(&manager, "apply_anti_copy", None, move |_token| {
         crate::pdf::anti_ocr::process_copy(
             std::path::Path::new(&input),
             std::path::Path::new(&output),
@@ -471,8 +533,12 @@ pub async fn apply_anti_copy(
 }
 
 #[tauri::command]
-pub async fn remove_anti_copy(input: String, output: String) -> Result<crate::pdf::anti_ocr::AntiCopyOutput, String> {
-    run_blocking(move || {
+pub async fn remove_anti_copy(
+    manager: tauri::State<'_, std::sync::Arc<crate::operations::OperationManager>>,
+    input: String,
+    output: String,
+) -> Result<crate::pdf::anti_ocr::AntiCopyOutput, String> {
+    run_managed(&manager, "remove_anti_copy", None, move |_token| {
         crate::pdf::anti_ocr::process_copy(
             std::path::Path::new(&input),
             std::path::Path::new(&output),

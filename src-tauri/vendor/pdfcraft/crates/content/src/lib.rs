@@ -131,6 +131,7 @@ pub struct Ops<'a> {
     operands: Vec<Object>,
     start: Option<usize>,
     skipped: usize,
+    rescanned: usize,
     ambiguous_images: usize,
     ends: &'a [usize],
     boundary: usize,
@@ -145,6 +146,7 @@ impl<'a> Ops<'a> {
             operands: Vec::new(),
             start: None,
             skipped: 0,
+            rescanned: 0,
             ambiguous_images: 0,
             ends,
             boundary: 0,
@@ -168,8 +170,9 @@ impl Iterator for Ops<'_> {
     type Item = Op;
 
     fn next(&mut self) -> Option<Op> {
-        let Ops { data, lx, operands, start, skipped, ambiguous_images, ends, boundary, comment_edges: edges } = self;
+        let Ops { data, lx, operands, start, skipped, rescanned, ambiguous_images, ends, boundary, comment_edges: edges } = self;
         let (data, ends): (&[u8], &[usize]) = (data, ends);
+        let max_rescan = data.len().saturating_mul(2).max(4096);
         loop {
             let trivia = lx.pos;
             lx.skip_ws();
@@ -202,12 +205,13 @@ impl Iterator for Ops<'_> {
                         #[cfg(test)]
                         tests::RESCANNED.with(|c| c.set(c.get() + read));
                         let number = matches!(b, b'+' | b'-' | b'.') || b.is_ascii_digit();
-                        if number && read > MAX_RETRIED_TOKEN {
-                            // A long unreadable number is skipped whole: retrying from each of its
-                            // bytes would read the rest of it again every time.
+                        if read > 1 && ((number && read > MAX_RETRIED_TOKEN) || rescanned.saturating_add(read) > max_rescan) {
+                            // Avoid quadratic rescanning on long unreadable numbers or repeated
+                            // unclosed `[`/`<<`/`<` delimiters once the linear rescan budget is spent.
                             *skipped += read;
                         } else {
                             // Skip the offending byte and carry on.
+                            *rescanned = rescanned.saturating_add(read);
                             lx.pos = at + 1;
                             *skipped += 1;
                         }
