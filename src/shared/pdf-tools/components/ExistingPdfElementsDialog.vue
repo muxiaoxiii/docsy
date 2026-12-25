@@ -118,6 +118,7 @@
                 v-if="row.element.decision === 'edit'"
                 v-model="row.element.editedText"
                 size="small"
+                @click.stop
                 @change="emitChange(row)"
               />
               <span v-else>-</span>
@@ -209,11 +210,16 @@ function onKeyDown(e) {
 function onKeyUp(e) {
   if (e.key === 'Shift') shiftHeld.value = false
 }
+function onWindowBlur() {
+  shiftHeld.value = false
+}
 window.addEventListener('keydown', onKeyDown)
 window.addEventListener('keyup', onKeyUp)
+window.addEventListener('blur', onWindowBlur)
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('blur', onWindowBlur)
 })
 const fileOptions = computed(() => {
   const unique = [...new Map(props.rows.map((row) => [elementRowFileKey(row), row])).values()]
@@ -298,16 +304,22 @@ const fileGroups = computed(() => {
 const filteredRows = computed(() => fileGroups.value.flatMap((group) => group.rows))
 
 function isGroupSelected(group) {
-  return group.rows.every((row) => selectedKeys.value.includes(row.key))
+  return group.rows.length > 0 && group.rows.every((row) => selectedKeys.value.includes(row.key))
 }
 function isGroupPartlySelected(group) {
   return !isGroupSelected(group) && group.rows.some((row) => selectedKeys.value.includes(row.key))
 }
 function toggleFileGroup(group, value) {
   const selected = new Set(selectedKeys.value)
+  const selectable = group.rows.filter((row) => !row.lowConfidence)
+  const hasAnySelected = group.rows.some((row) => selected.has(row.key))
+  const allSelectableSelected = selectable.length > 0 && selectable.every((row) => selected.has(row.key))
+  // If all non-low-confidence rows are already selected (indeterminate checkbox),
+  // clicking the header checkbox again clears the group cleanly.
+  const shouldSelect = Boolean(value) && !(hasAnySelected && allSelectableSelected)
   for (const row of group.rows) {
-    if (!value) selected.delete(row.key)
-    else if (!row.lowConfidence) selected.add(row.key)
+    if (!shouldSelect) selected.delete(row.key)
+    else if (!row.lowConfidence || selectable.length === 0) selected.add(row.key)
   }
   selectedKeys.value = [...selected]
   lastClickedIndex.value = -1
@@ -355,10 +367,12 @@ function clearSelection() {
 }
 function selectBySequence(row) {
   selectedKeys.value = sameSequenceRowKeys(filteredRows.value, row)
+  lastClickedIndex.value = -1
 }
 function invertSelection() {
   const selected = new Set(selectedKeys.value)
   selectedKeys.value = filteredRows.value.filter((row) => !selected.has(row.key)).map((row) => row.key)
+  lastClickedIndex.value = -1
 }
 function handleRowClick(row, _column, event) {
   const key = row?.key
@@ -430,6 +444,7 @@ function applyDecision(decision) {
   const selected = new Set(selectedKeys.value)
   filteredRows.value.filter((row) => selected.has(row.key)).forEach((row) => setDecision(row, decision))
   selectedKeys.value = []
+  lastClickedIndex.value = -1
 }
 function setDecision(row, decision) {
   if (props.cleanupOnly && !['keep', 'delete'].includes(decision)) return

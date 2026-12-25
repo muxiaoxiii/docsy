@@ -45,11 +45,12 @@ export function appendUniqueDocuments(existing, incoming, pathOf = (item) => ite
   ]
 }
 
-/** Keep mixed-file order; consecutive images become a reviewed PDF batch. */
+/** Keep mixed-file order; consecutive images become a reviewed PDF batch.
+ * Returns `null` when image preflight (e.g. animated GIF / HEIC ffmpeg prompt) is cancelled. */
 export async function reviewImageImports(paths, review) {
   const imagePaths = (paths || []).filter((path) => documentKind(path) === 'image')
   if (imagePaths.length && !(await ensureImageImportReady(imagePaths))) {
-    return []
+    return null
   }
   const result = []
   for (let index = 0; index < paths.length;) {

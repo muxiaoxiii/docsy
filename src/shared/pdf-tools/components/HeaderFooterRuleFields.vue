@@ -2,6 +2,10 @@
   <!-- 根元素为普通纵向容器，不再由使用方挂 grid class；
        每个区块独立一张网格，区块内 v-if 行增删只重排本区块，避免整体跳动 -->
   <div class="hf-rule-fields compact-options">
+    <!-- Overlap warnings (visible regardless of whether header is enabled) -->
+    <el-alert v-if="overlapWarnings.length" type="warning" :closable="false" show-icon class="overlap-warnings">
+      <template #title>{{ overlapWarnings.join('；') }}</template>
+    </el-alert>
     <section class="hf-section">
       <div class="rule-item section-label">
         <div class="section-title">
@@ -37,10 +41,6 @@
         </div>
       </div>
       <template v-if="headerInsertEnabled">
-        <!-- Overlap warnings -->
-        <el-alert v-if="overlapWarnings.length" type="warning" :closable="false" show-icon class="overlap-warnings">
-          <template #title>{{ overlapWarnings.join('；') }}</template>
-        </el-alert>
         <!-- Group list (only when >1 group) -->
         <div v-if="headerGroups.length > 1" class="header-group-list">
           <div
@@ -616,6 +616,10 @@ const emit = defineEmits([
 ])
 
 // --- Undo/Redo history for each section ---
+let restoringHeader = false
+let restoringFooterText = false
+let restoringPageNumber = false
+
 const headerHistory = useHistory({
   snapshot: () => ({
     align: props.headerAlign,
@@ -626,12 +630,17 @@ const headerHistory = useHistory({
     color: props.headerColor,
   }),
   restore: (s) => {
+    restoringHeader = true
+    pushHeaderHistory.cancel()
     emit('update:headerAlign', s.align)
     emit('update:headerFontSize', s.fontSize)
     emit('update:headerFontFamily', s.fontFamily)
     emit('update:headerMarginMm', s.marginMm)
     emit('update:headerOffsetXMm', s.offsetXMm)
     emit('update:headerColor', s.color)
+    nextTick(() => {
+      restoringHeader = false
+    })
   },
 })
 
@@ -645,12 +654,17 @@ const footerTextHistory = useHistory({
     color: props.footerTextColor,
   }),
   restore: (s) => {
+    restoringFooterText = true
+    pushFooterTextHistory.cancel()
     emit('update:footerTextAlign', s.align)
     emit('update:footerTextFontSize', s.fontSize)
     emit('update:footerTextFontFamily', s.fontFamily)
     emit('update:footerTextMarginMm', s.marginMm)
     emit('update:footerTextOffsetXMm', s.offsetXMm)
     emit('update:footerTextColor', s.color)
+    nextTick(() => {
+      restoringFooterText = false
+    })
   },
 })
 
@@ -664,12 +678,17 @@ const pageNumberHistory = useHistory({
     color: props.pageNumberColor,
   }),
   restore: (s) => {
+    restoringPageNumber = true
+    pushPageNumberHistory.cancel()
     emit('update:pageNumberAlign', s.align)
     emit('update:pageNumberFontSize', s.fontSize)
     emit('update:pageNumberFontFamily', s.fontFamily)
     emit('update:pageNumberMarginMm', s.marginMm)
     emit('update:pageNumberOffsetXMm', s.offsetXMm)
     emit('update:pageNumberColor', s.color)
+    nextTick(() => {
+      restoringPageNumber = false
+    })
   },
 })
 
@@ -683,34 +702,43 @@ onBeforeUnmount(() => {
   pushPageNumberHistory.cancel()
 })
 
-// Reset per-group history stacks when switching active rule groups so
-// Undo/Redo never overwrites one group's placement with another's.
+// Reset per-group history stacks on mount and when switching active rule groups
+// so initial state is undoable and Undo/Redo never leaks across groups.
 watch(
   () => props.selectedHeaderGroupId,
   async () => {
+    restoringHeader = true
     pushHeaderHistory.cancel()
     headerHistory.clear()
     await nextTick()
     headerHistory.push()
+    restoringHeader = false
   },
+  { immediate: true },
 )
 watch(
   () => props.selectedFooterTextGroupId,
   async () => {
+    restoringFooterText = true
     pushFooterTextHistory.cancel()
     footerTextHistory.clear()
     await nextTick()
     footerTextHistory.push()
+    restoringFooterText = false
   },
+  { immediate: true },
 )
 watch(
   () => props.selectedPageNumberGroupId,
   async () => {
+    restoringPageNumber = true
     pushPageNumberHistory.cancel()
     pageNumberHistory.clear()
     await nextTick()
     pageNumberHistory.push()
+    restoringPageNumber = false
   },
+  { immediate: true },
 )
 
 // Debounced watches: push history when placement params change
@@ -723,7 +751,9 @@ watch(
     props.headerOffsetXMm,
     props.headerColor,
   ],
-  pushHeaderHistory,
+  () => {
+    if (!restoringHeader) pushHeaderHistory()
+  },
   { deep: true },
 )
 watch(
@@ -735,7 +765,9 @@ watch(
     props.footerTextOffsetXMm,
     props.footerTextColor,
   ],
-  pushFooterTextHistory,
+  () => {
+    if (!restoringFooterText) pushFooterTextHistory()
+  },
   { deep: true },
 )
 watch(
@@ -747,7 +779,9 @@ watch(
     props.pageNumberOffsetXMm,
     props.pageNumberColor,
   ],
-  pushPageNumberHistory,
+  () => {
+    if (!restoringPageNumber) pushPageNumberHistory()
+  },
   { deep: true },
 )
 
@@ -803,12 +837,13 @@ const headerPerFileSeqTypeModel = model('headerPerFileSeqType')
 const headerPageStartModel = model('headerPageStart')
 const headerPageEndModel = model('headerPageEnd')
 const headerAllPages = computed({
-  get: () => props.headerPageEnd === 0,
+  get: () => props.headerPageEnd === 0 && Number(props.headerPageStart || 1) === 1,
   set: (v) => {
     if (v) {
+      emit('update:headerPageStart', 1)
       emit('update:headerPageEnd', 0)
     } else {
-      emit('update:headerPageEnd', 1)
+      emit('update:headerPageEnd', Math.max(1, Number(props.headerPageStart || 1), Number(props.filePages || 1)))
     }
   },
 })
@@ -823,12 +858,16 @@ const footerInsertEnabledModel = model('footerInsertEnabled'),
 const footerTextPageStartModel = model('footerTextPageStart')
 const footerTextPageEndModel = model('footerTextPageEnd')
 const footerTextAllPages = computed({
-  get: () => props.footerTextPageEnd === 0,
+  get: () => props.footerTextPageEnd === 0 && Number(props.footerTextPageStart || 1) === 1,
   set: (v) => {
     if (v) {
+      emit('update:footerTextPageStart', 1)
       emit('update:footerTextPageEnd', 0)
     } else {
-      emit('update:footerTextPageEnd', 1)
+      emit(
+        'update:footerTextPageEnd',
+        Math.max(1, Number(props.footerTextPageStart || 1), Number(props.filePages || 1)),
+      )
     }
   },
 })
@@ -979,16 +1018,16 @@ const overlapWarnings = computed(() => {
   }
   // Header bottom vs page number area (footer-region page numbers) and header-region page numbers
   for (const h of enabledHeader) {
-    const headerBottom = (h.marginMm || 10) + (h.fontSize || 10) * 0.4
+    const headerBottom = (h.marginMm ?? 10) + (h.fontSize || 10) * 0.4
     for (const pn of enabledPnFooter) {
-      const pnTop = pageHeight - (pn.marginMm || 10) - (pn.fontSize || 9) * 0.4
+      const pnTop = pageHeight - (pn.marginMm ?? 10) - (pn.fontSize || 9) * 0.4
       if (headerBottom > pnTop - 5) {
         warnings.push(`"${label(h, '页眉')}" 底部与页码区域可能碰撞`)
         break
       }
     }
     for (const pn of enabledPnHeader) {
-      const pnBottom = (pn.marginMm || 10) + (pn.fontSize || 9) * 0.4
+      const pnBottom = (pn.marginMm ?? 10) + (pn.fontSize || 9) * 0.4
       if (Math.abs(headerBottom - pnBottom) <= 5) {
         warnings.push(`"${label(h, '页眉')}" 与页眉区页码"${label(pn, '页码')}"可能重叠`)
       }
@@ -997,7 +1036,7 @@ const overlapWarnings = computed(() => {
   // Footer text vs page number (±3mm), all group combinations
   for (const ft of enabledFooterText) {
     for (const pn of enabledPnFooter) {
-      if (Math.abs((ft.marginMm || 10) - (pn.marginMm || 10)) <= 3) {
+      if (Math.abs((ft.marginMm ?? 10) - (pn.marginMm ?? 10)) <= 3) {
         warnings.push(`"${label(ft, '页脚文字')}" 与 "${label(pn, '页码')}" 距底距离接近，可能重叠`)
       }
     }
@@ -1092,7 +1131,7 @@ function addPageNumberGroup() {
     offsetXMm: 0,
     color: '#000000',
     fileIds: [],
-    numbering: { source: 'default', pageStart: null, sequence: null, totalMode: null },
+    numbering: { source: 'default', pageStart: 1, sequence: 'continuous', totalMode: 'combined' },
     exceptions: [],
   }
   const updated = [...props.pageNumberGroups, newGroup]

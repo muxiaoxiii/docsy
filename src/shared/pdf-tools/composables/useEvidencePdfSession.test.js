@@ -22,6 +22,7 @@ import {
   detectKeepInsertConflicts,
   expandPlaceholders,
   naturalCompare,
+  pageNumberTemplateWithShowTotal,
   pageRangeText,
   resolveTextTemplate,
   sortByNatural,
@@ -1672,5 +1673,30 @@ describe('header-region plain page number deletion (evidence33)', () => {
       pageStart: 2,
       pageEnd: 5,
     })
+  })
+
+  it('preserves region=header and marginXMm=0 when editing a header-zone page number element', () => {
+    const element = {
+      ...detectedElementFromCandidate(headerPageNumberCandidate, 'pageNumber'),
+      decision: 'edit',
+      editedText: 'P.{page}',
+    }
+    const file = { ...createEvidenceFile('/case/证据33.pdf'), pages: 5, existingElements: [element] }
+    const items = buildHeaderFooterItems([file], noInsertionRules, '/out')
+    const replacement = items[0].extraOverlays.find((o) => o.text === 'P.{page}')
+    expect(replacement).toBeTruthy()
+    expect(replacement.region).toBe('header')
+    expect(replacement.marginXMm).toBe(0)
+  })
+})
+
+describe('pageNumberTemplateWithShowTotal covers all built-in formats', () => {
+  it('strips total tokens cleanly without leaving dangling slashes or empty parentheses', () => {
+    expect(pageNumberTemplateWithShowTotal('第{page}页（共{total}页）', false)).toBe('第{page}页')
+    expect(pageNumberTemplateWithShowTotal('-{page}/{total}-', false)).toBe('-{page}-')
+    expect(pageNumberTemplateWithShowTotal('— {page} / {total} —', false)).toBe('— {page} —')
+    expect(pageNumberTemplateWithShowTotal('（{page}/{total}）', false)).toBe('（{page}）')
+    expect(pageNumberTemplateWithShowTotal('[{page}/{total}]', false)).toBe('[{page}]')
+    expect(pageNumberTemplateWithShowTotal('p.{page}/{total}', false)).toBe('p.{page}')
   })
 })

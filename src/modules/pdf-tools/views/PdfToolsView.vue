@@ -2435,6 +2435,7 @@ async function addMergeFiles(paths) {
     merging.value = true
     try {
       candidates = await reviewImageImports(raw, async (group) => {
+        if (!imageImportDialog.value?.open) return null
         const path = await imageImportDialog.value.open(group)
         if (path) sourcePaths.set(path, group)
         return path
@@ -2443,6 +2444,7 @@ async function addMergeFiles(paths) {
       merging.value = false
     }
   }
+  if (!candidates) return
   if (candidates.length) mergeOutputPath.value = ''
   const items = makeQueueItems(candidates).map((item) =>
     raw.includes(item.path)

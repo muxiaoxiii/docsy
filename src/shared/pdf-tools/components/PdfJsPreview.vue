@@ -17,10 +17,10 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { readFile } from '@tauri-apps/plugin-fs'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url'
 import { pdfPreviewCache } from '../pdfPreviewCache.js'
 import { DESKTOP_ONLY_MESSAGE, hasDesktopRuntime } from '../../../core/desktopRuntime.js'
+import { tauriCallQuiet } from '../../../core/tauriBridge.js'
 
 const props = defineProps({
   filePath: { type: String, default: '' },
@@ -41,6 +41,7 @@ const imageDataUrl = ref('')
 const pdfDoc = shallowRef(null)
 const renderTask = shallowRef(null)
 let pdfjsLibPromise = null
+let cancelRenderPromise = Promise.resolve()
 let renderSeq = 0
 let renderTimer = null
 let prefetchTimer = null
@@ -150,6 +151,8 @@ async function renderCurrentPage(force = false, { silent = false } = {}) {
       const rendered = await tryRenderWithBackend(requestId, force)
       if (rendered) return
     }
+    // Clear backend <img> before falling back or switching to PDF.js so <canvas ref="canvasRef"> mounts.
+    imageDataUrl.value = ''
     await renderWithPdfJs(requestId)
   } catch (err) {
     if (!isCurrent(requestId)) return
@@ -215,38 +218,50 @@ async function tryRenderWithBackend(requestId, force = false) {
 }
 
 async function renderWithPdfJs(requestId) {
+  await cancelRenderPromise
+  if (!isCurrent(requestId)) return
   await nextTick()
   if (!canvasRef.value) return
   const doc = await loadDocument(props.filePath, props.reloadKey)
   if (!doc || !isCurrent(requestId)) return
   const pageNumber = Math.min(Math.max(1, props.page), doc.numPages)
   const page = await doc.getPage(pageNumber)
-  if (!isCurrent(requestId)) return
-  const viewport = page.getViewport({ scale: props.scale })
-  const unitViewport = page.getViewport({ scale: 1 })
-  const canvas = canvasRef.value
-  const context = canvas.getContext('2d')
+  try {
+    if (!isCurrent(requestId)) return
+    const viewport = page.getViewport({ scale: props.scale })
+    const unitViewport = page.getViewport({ scale: 1 })
+    const canvas = canvasRef.value
+    if (!canvas) return
+    const context = canvas.getContext('2d')
 
-  canvas.width = Math.floor(viewport.width)
-  canvas.height = Math.floor(viewport.height)
+    canvas.width = Math.floor(viewport.width)
+    canvas.height = Math.floor(viewport.height)
 
-  renderTask.value = page.render({
-    canvasContext: context,
-    viewport,
-  })
-  await renderTask.value.promise
-  renderTask.value = null
-  if (!isCurrent(requestId)) return
+    const task = page.render({
+      canvasContext: context,
+      viewport,
+    })
+    renderTask.value = task
+    await task.promise
+    if (renderTask.value === task) renderTask.value = null
+    if (!isCurrent(requestId)) return
 
-  pageInfo.value = {
-    page: pageNumber,
-    pages: doc.numPages,
-    widthPt: unitViewport.width,
-    heightPt: unitViewport.height,
-    widthPx: canvas.width,
-    heightPx: canvas.height,
+    pageInfo.value = {
+      page: pageNumber,
+      pages: doc.numPages,
+      widthPt: unitViewport.width,
+      heightPt: unitViewport.height,
+      widthPx: canvas.width,
+      heightPx: canvas.height,
+    }
+    emit('loaded', { ...pageInfo.value })
+  } finally {
+    try {
+      page.cleanup()
+    } catch {
+      // Ignore cleanup errors after document destroy
+    }
   }
-  emit('loaded', { ...pageInfo.value })
 }
 
 function isCurrent(requestId) {
@@ -273,7 +288,9 @@ async function loadDocument(path, reloadKey) {
     await pdfDoc.value.loadingTask.destroy()
     pdfDoc.value = null
   }
-  const data = await readFile(path)
+  const readResult = await tauriCallQuiet('read_pdf_preview_bytes', { path })
+  if (!readResult.ok) throw new Error(readResult.error || '读取 PDF 预览字节失败')
+  const data = readResult.data instanceof Uint8Array ? readResult.data : new Uint8Array(readResult.data)
   if (isUnmounted || loadSeq !== renderSeq) return null
   if (version !== null && (await pdfPreviewCache.fingerprint(path)) !== version)
     throw new Error('文件在预览期间发生变化，请重新预览')
@@ -297,18 +314,26 @@ async function loadDocument(path, reloadKey) {
 
 async function loadPdfJs() {
   if (!pdfjsLibPromise) {
-    pdfjsLibPromise = import('pdfjs-dist/build/pdf.mjs').then((pdfjsLib) => {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
-      return pdfjsLib
-    })
+    pdfjsLibPromise = import('pdfjs-dist/build/pdf.mjs')
+      .then((pdfjsLib) => {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
+        return pdfjsLib
+      })
+      .catch((err) => {
+        // Never permanently cache a failed dynamic import promise.
+        pdfjsLibPromise = null
+        throw err
+      })
   }
   return pdfjsLibPromise
 }
 
 function cancelRender() {
   if (renderTask.value) {
-    renderTask.value.cancel()
+    const task = renderTask.value
     renderTask.value = null
+    task.cancel()
+    cancelRenderPromise = task.promise.catch(() => {})
   }
 }
 </script>

@@ -47,7 +47,7 @@
         <template #default="{ row }">
           <div class="filename-result">
             <el-input
-              :model-value="row.text"
+              :model-value="hasOverride(row.key) ? draft.overrides[row.key] : row.text"
               :aria-label="`${row.source} 的页眉`"
               @update:model-value="setOverride(row.key, $event)"
             /><el-button v-if="hasOverride(row.key)" size="small" text @click="removeOverride(row.key)"
@@ -113,7 +113,13 @@ function useComparisonNames() {
 }
 function apply() {
   if (!rows.value.length || invalidCount.value) return
-  emit('apply', JSON.parse(JSON.stringify(currentRule.value)))
+  const payload = JSON.parse(JSON.stringify(currentRule.value))
+  if (payload.overrides && typeof payload.overrides === 'object') {
+    for (const [key, value] of Object.entries(payload.overrides)) {
+      payload.overrides[key] = String(value ?? '').trim()
+    }
+  }
+  emit('apply', payload)
   visible.value = false
 }
 defineExpose({ open })

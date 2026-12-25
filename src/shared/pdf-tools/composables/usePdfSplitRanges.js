@@ -8,7 +8,7 @@ export function splitRangeWarnings(ranges, totalPages) {
     const name = rawName || '未命名'
     const pageStart = Number(item.pageStart || 0)
     const pageEnd = Number(item.pageEnd || 0)
-    if (!rawName || !pageStart || !pageEnd) {
+    if (!rawName || !Number.isFinite(pageStart) || !Number.isFinite(pageEnd) || pageStart < 1 || pageEnd < 1) {
       warnings.push(`页段「${name}」缺少名称或起止页`)
       continue
     }

@@ -93,4 +93,9 @@ describe('split file name helpers', () => {
       }),
     ).toBe('Exhibit 1 - Translation-20260917')
   })
+
+  it('preserves non-token literal bracket tags like [D1], [PDF], and [Draft]', () => {
+    expect(expandSplitNameTokens('[D1]-合同[PDF]-[Draft]', 0, '20260420')).toBe('[D1]-合同[PDF]-[Draft]')
+    expect(expandSplitNameTokens('[D1]-[YYYYMMDD]-[##]', 2, '20260420')).toBe('[D1]-20260420-03')
+  })
 })

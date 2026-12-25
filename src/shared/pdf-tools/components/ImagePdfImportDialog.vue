@@ -360,7 +360,8 @@ let resolver,
   timer,
   revision = 0,
   drawing = 0,
-  outputDir = null
+  outputDir = null,
+  suppressPlanWatch = false
 const name = (path) => path.split(/[/\\]/).at(-1)
 function args() {
   return {
@@ -406,23 +407,30 @@ function open(paths, options = {}) {
   if (resolver) return Promise.resolve(null)
   pendingResult = null
   outputDir = options.outputDir || null
-  images.value = paths.map((path) => ({
-    path,
-    pageId: `image-page-${++pageSequence}`,
-    rotation: 0,
-    percent: 100,
-    referenceWidth: null,
-    trim: [0, 0, 0, 0],
-  }))
-  Object.keys(layouts).forEach((key) => delete layouts[key])
-  Object.assign(settings, { landscape: false, margin: 10, gap: 4 })
-  syncLayouts()
-  selected.value = 0
-  page.value = 0
-  plan.value = null
-  error.value = ''
-  loading.value = true
-  visible.value = true
+  suppressPlanWatch = true
+  try {
+    images.value = paths.map((path) => ({
+      path,
+      pageId: `image-page-${++pageSequence}`,
+      rotation: 0,
+      percent: 100,
+      referenceWidth: null,
+      trim: [0, 0, 0, 0],
+    }))
+    Object.keys(layouts).forEach((key) => delete layouts[key])
+    Object.assign(settings, { landscape: false, margin: 10, gap: 4 })
+    syncLayouts()
+    selected.value = 0
+    page.value = 0
+    plan.value = null
+    error.value = ''
+    loading.value = true
+    visible.value = true
+  } finally {
+    nextTick(() => {
+      suppressPlanWatch = false
+    })
+  }
   const result = new Promise((resolve) => {
     resolver = resolve
   })
@@ -509,7 +517,9 @@ function fittingPercent(placement) {
 }
 function fitPage() {
   for (const placement of plan.value?.pages[page.value] || []) {
-    images.value[placement.index].percent = fittingPercent(placement)
+    if (images.value[placement.index]) {
+      images.value[placement.index].percent = fittingPercent(placement)
+    }
   }
 }
 function resetActive() {
@@ -534,16 +544,21 @@ async function updatePlan() {
     loading.value = false
     return
   }
-  // Keep the 100% print-size reference stable across rotation and cropping.
-  let anchored = false
-  for (const placement of result.data.pages.flat()) {
-    const image = images.value[placement.index]
-    if (image.referenceWidth == null) {
-      image.referenceWidth = placement.reference_width
-      anchored = true
+  // Keep the 100% print-size reference stable across rotation and cropping
+  // without triggering a redundant second plan_image_pdf round-trip.
+  suppressPlanWatch = true
+  try {
+    for (const placement of result.data.pages.flat()) {
+      const image = images.value[placement.index]
+      if (image && image.referenceWidth == null) {
+        image.referenceWidth = placement.reference_width
+      }
     }
+  } finally {
+    nextTick(() => {
+      suppressPlanWatch = false
+    })
   }
-  if (anchored) return
   plan.value = result.data
   page.value = Math.min(page.value, pageCount.value - 1)
   error.value = ''
@@ -587,7 +602,9 @@ async function draw() {
   ctx.restore()
   try {
     for (const item of sheet.pages[page.value] || []) {
-      const source = await thumbnail(images.value[item.index].path)
+      const itemImage = images.value[item.index]
+      if (!itemImage) return
+      const source = await thumbnail(itemImage.path)
       if (current !== drawing || !visible.value) return
       const [x, y, w, h] = item.crop_px,
         sx = source.naturalWidth / item.source_width,
@@ -615,7 +632,7 @@ function selectFromCanvas(event) {
   const bounds = canvas.value.getBoundingClientRect(),
     x = ((event.clientX - bounds.left) / bounds.width) * plan.value.width,
     y = ((event.clientY - bounds.top) / bounds.height) * plan.value.height
-  const found = plan.value.pages[page.value].find(
+  const found = (plan.value.pages[page.value] || []).find(
     (item) => x >= item.x && x <= item.x + item.width && y >= item.y && y <= item.y + item.height,
   )
   if (found) selected.value = found.index
@@ -634,6 +651,7 @@ async function confirm() {
 watch(
   images,
   () => {
+    if (suppressPlanWatch) return
     syncLayouts()
     schedule()
   },
@@ -642,6 +660,7 @@ watch(
 watch(
   settings,
   () => {
+    if (suppressPlanWatch) return
     schedule()
   },
   { deep: true },

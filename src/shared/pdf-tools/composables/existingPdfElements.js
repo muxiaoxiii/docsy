@@ -78,8 +78,10 @@ export function detectedElementFromCandidate(candidate, kind, index = 0, pages =
   const isPageNumber = (candidate?.labels || []).includes('page-number')
   const isSinglePageContentText = source === 'content-text' && pageStart === pageEnd && !isPageNumber
   const lowConfidence = confidence < 0.3 || isSinglePageContentText
+  const identity = candidateIdentity(candidate)
   return {
-    id: `${kind}|${candidateIdentity(candidate)}|${index}`,
+    id: `${kind}|${identity}|${index}`,
+    candidateKey: identity,
     kind,
     // 页眉/页脚区域必须随元素一起留存：页码候选在页眉与页脚都会出现，
     // 仅靠 kind（header/footerText/pageNumber）无法区分，删除目标分流、

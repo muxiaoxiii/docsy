@@ -132,3 +132,56 @@ describe('isFirstPageEvidenceCandidate', () => {
     expect(isFirstPageEvidenceCandidate(null)).toBe(false)
   })
 })
+
+describe('useEvidencePdfDetection status and ignored candidate keys', () => {
+  it('stores candidateKey in ignoredFooterCandidateKeys and reports delete/edit element statuses', async () => {
+    const { ref } = await import('vue')
+    const { useEvidencePdfDetection } = await import('./useEvidencePdfDetection.js')
+    const detection = useEvidencePdfDetection({
+      overlayRows: ref([]),
+      detectingAllHeaderFooter: ref(false),
+      detectionProgressText: ref(''),
+      cleanupHeaderHeightMm: ref(25),
+      cleanupFooterHeightMm: ref(25),
+    })
+    const candidate = {
+      text: '页脚A',
+      normalizedText: '页脚A',
+      region: 'footer',
+      pageRange: { start: 1, end: 3 },
+      count: 3,
+      repeating: true,
+      positionStable: true,
+      confidence: 0.9,
+      bbox: { x0: 50, y0: 800, x1: 120, y1: 815, page: 1, width: 595, height: 842 },
+      source: 'content-text',
+    }
+    const key = detection.candidateKey(candidate)
+    const file = {
+      name: 'a.pdf',
+      path: '/a.pdf',
+      pages: 3,
+      existingElements: [
+        {
+          id: `footerText|${key}|0`,
+          candidateKey: key,
+          kind: 'footerText',
+          normalizedText: '页脚A',
+          detectedText: '页脚A',
+          pageStart: 1,
+          pageEnd: 3,
+          bbox: candidate.bbox,
+          decision: 'ignore',
+        },
+      ],
+    }
+    detection.applyDetectionResultToFile(file, { headerCandidates: [], footerCandidates: [candidate], pages: [] })
+    expect(file.ignoredFooterCandidateKeys).toContain(key)
+    expect(detection.footerCandidateRoleForFile(file, candidate)).toBe('ignore')
+
+    file.existingElements[0].decision = 'delete'
+    expect(detection.fileExistingStatus(file)).toEqual({ text: '待删除', type: 'warning' })
+    file.existingElements[0].decision = 'edit'
+    expect(detection.fileExistingStatus(file)).toEqual({ text: '待编辑', type: 'warning' })
+  })
+})

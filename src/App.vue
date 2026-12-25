@@ -308,8 +308,10 @@ async function cancelCurrentOperation() {
 let unlistenConversionTimeout = null
 let unlistenDownloadProgress = null
 let unlistenOperationProgress = null
+let unlistenPdfBackendNotice = null
 let unlistenCloseRequested = null
 let unlistenWebCapture = null
+let appUnmounted = false
 let closeConfirmationOpen = false
 
 async function handleCloseRequested(event) {
@@ -414,7 +416,24 @@ onMounted(() => {
     const label = event.payload?.label
     if (label) operationMessage.value = label
   }).then((unlisten) => {
-    unlistenOperationProgress = unlisten
+    if (appUnmounted) unlisten()
+    else unlistenOperationProgress = unlisten
+  })
+
+  // Surface PDF engine fallback or signature flattening notices from Rust
+  listen('pdf-backend-notice', (event) => {
+    const payload = event?.payload
+    const message = typeof payload === 'string' ? payload : payload?.message || payload?.detail || ''
+    if (!message) return
+    ElNotification({
+      title: 'PDF 处理提示',
+      message,
+      type: 'warning',
+      duration: 6000,
+    })
+  }).then((unlisten) => {
+    if (appUnmounted) unlisten()
+    else unlistenPdfBackendNotice = unlisten
   })
 
   listen('docsy-close-requested', handleCloseRequested).then((unlisten) => {
@@ -443,6 +462,7 @@ function handleOpenOnboardingModal() {
 }
 
 onBeforeUnmount(() => {
+  appUnmounted = true
   updaterStore.dispose()
   clearTimeout(operationTimer)
   window.clearInterval(elapsedTimer)
@@ -455,6 +475,7 @@ onBeforeUnmount(() => {
   if (unlistenConversionTimeout) unlistenConversionTimeout()
   if (unlistenDownloadProgress) unlistenDownloadProgress()
   if (unlistenOperationProgress) unlistenOperationProgress()
+  if (unlistenPdfBackendNotice) unlistenPdfBackendNotice()
   if (unlistenCloseRequested) unlistenCloseRequested()
   if (unlistenWebCapture) unlistenWebCapture()
 })

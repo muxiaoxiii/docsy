@@ -55,4 +55,76 @@ describe('header/footer settings', () => {
     props.footerInsertEnabled = false
     expect(state.overlapWarnings.value).toEqual([])
   })
+
+  it('captures initial history snapshot and preserves redo stack across undo restore', async () => {
+    vi.useFakeTimers()
+    try {
+      const { nextTick } = await import('vue')
+      const props = reactive({
+        headerGroups: [createDefaultHeaderGroup()],
+        selectedHeaderGroupId: 'h1',
+        headerInsertEnabled: true,
+        headerMode: 'filename',
+        headerText: '',
+        headerPrefix: '',
+        headerSuffix: '',
+        headerAlign: 'right',
+        headerFontSize: 10,
+        headerFontFamily: 'auto',
+        headerMarginMm: 10,
+        headerOffsetXMm: 0,
+        headerColor: '#000000',
+        footerTextGroups: [createDefaultFooterTextGroup()],
+        selectedFooterTextGroupId: 'ft1',
+        footerInsertEnabled: false,
+        footerTextContent: '',
+        footerTextAlign: 'left',
+        footerTextFontSize: 9,
+        footerTextFontFamily: 'auto',
+        footerTextMarginMm: 10,
+        footerTextOffsetXMm: 0,
+        footerTextColor: '#000000',
+        pageNumberGroups: [createDefaultPageNumberGroup()],
+        selectedPageNumberGroupId: 'pn1',
+        pageNumberEnabled: false,
+        pageNumberSequence: 'continuous',
+        pageNumberStyle: 'arabic',
+        pageNumberTemplate: '{page}',
+        pageNumberRegion: 'footer',
+        pageNumberAlign: 'center',
+        pageNumberFontSize: 9,
+        pageNumberFontFamily: 'auto',
+        pageNumberMarginMm: 10,
+        pageNumberOffsetXMm: 0,
+        pageNumberColor: '#000000',
+        numberingDefaults: { evidenceStart: 1, pageStart: 5 },
+        files: [],
+      })
+      const emit = vi.fn((event, val) => {
+        if (event.startsWith('update:')) {
+          const key = event.slice('update:'.length)
+          props[key] = val
+        }
+      })
+      const state = Fields.setup(props, { emit, expose: vi.fn() })
+      await nextTick()
+      // First edit should be undoable
+      props.headerFontSize = 14
+      await nextTick()
+      vi.advanceTimersByTime(600)
+      expect(state.headerHistory.canUndo.value).toBe(true)
+      state.headerHistory.undo()
+      await nextTick()
+      expect(props.headerFontSize).toBe(10)
+      // Redo stack must survive past the 500ms debounce window
+      vi.advanceTimersByTime(600)
+      expect(state.headerHistory.canRedo.value).toBe(true)
+
+      // addPageNumberGroup initializes explicit pageStart=1 rather than inheriting stale legacy pageStart=5
+      state.addPageNumberGroup()
+      expect(props.pageNumberGroups[1].numbering.pageStart).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

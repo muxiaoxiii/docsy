@@ -6,7 +6,7 @@ vi.mock('vue', async (original) => ({
 }))
 vi.mock('../../../core/tauriBridge.js', () => ({ tauriCallQuiet: vi.fn(), tauriCallSafe: vi.fn() }))
 import ImagePdfImportDialog from './ImagePdfImportDialog.vue'
-import { tauriCallSafe } from '../../../core/tauriBridge.js'
+import { tauriCallQuiet, tauriCallSafe } from '../../../core/tauriBridge.js'
 describe('reviewed image import dialog page organization', () => {
   it('clears the image batch and closes as cancelled without exporting or deleting images', async () => {
     vi.useFakeTimers()
@@ -115,6 +115,27 @@ describe('reviewed image import dialog page organization', () => {
     })
     expect(state.cropVisible.value).toBe(false)
     state.endCrop()
+    state.finish(null)
+  })
+
+  it('invokes plan_image_pdf only once on open and guards missing images during draw', async () => {
+    vi.useFakeTimers()
+    tauriCallQuiet.mockReset()
+    tauriCallQuiet.mockResolvedValue({
+      ok: true,
+      data: {
+        width: 210,
+        height: 297,
+        pages: [[{ index: 0, reference_width: 190, max_scale: 1, fits: true, x: 10, y: 10, width: 100, height: 100, crop_px: [0, 0, 100, 100], source_width: 100, source_height: 100, rotation: 0 }]],
+      },
+    })
+    const state = ImagePdfImportDialog.setup({}, { expose: vi.fn() })
+    state.open(['/a.png'])
+    await vi.advanceTimersByTimeAsync(300)
+    const planCalls = tauriCallQuiet.mock.calls.filter(([cmd]) => cmd === 'plan_image_pdf')
+    expect(planCalls).toHaveLength(1)
+    expect(state.images.value[0].referenceWidth).toBe(190)
+    expect(state.loading.value).toBe(false)
     state.finish(null)
   })
 })

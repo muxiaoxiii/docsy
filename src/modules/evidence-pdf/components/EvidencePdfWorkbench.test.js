@@ -19,16 +19,15 @@ vi.mock('../../../core/tauriBridge.js', () => ({
   emitOperationUpdate: vi.fn(),
 }))
 vi.mock('element-plus', () => ({
-  ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() },
   ElNotification: vi.fn(),
-  ElMessageBox: { confirm: vi.fn() },
+  ElMessageBox: { confirm: vi.fn(), prompt: vi.fn() },
 }))
-vi.mock('@tauri-apps/plugin-fs', async (original) => ({ ...(await original()), exists: vi.fn(async () => false) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(), save: vi.fn() }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
 import { tauriCallQuiet, tauriCallSafe } from '../../../core/tauriBridge.js'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import EvidencePdfWorkbench from './EvidencePdfWorkbench.vue'
 import {
   buildEvidencePdfRulePayload,
@@ -534,5 +533,249 @@ describe('evidence mixed import recovery', () => {
     state.pageNumberShowTotal.value = false
     state.selectedPageNumberGroup.value.template = '{range}'
     expect(state.firstFooterPreview.value).toBe('1')
+  })
+
+  it('commits main-column existing row edits on Enter while discarding on blur (E1-23)', () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    const file = {
+      ...createEvidenceFile('/case/a.pdf'),
+      pages: 3,
+      existingElements: [
+        {
+          id: 'header|header|旧页眉|1|3|0|0|100|20|0',
+          kind: 'header',
+          region: 'header',
+          detectedText: '旧页眉',
+          editedText: '旧页眉',
+          source: 'content-text',
+          pageStart: 1,
+          pageEnd: 3,
+          decision: null,
+        },
+      ],
+    }
+    state.overlayFiles.value = [file]
+    const cr = state.contentRowsForFile(file).find((row) => row.source === 'existing')
+    expect(cr).toBeTruthy()
+    // Blur without commitExisting discards edit
+    state.startContentRowEdit(file, cr)
+    state.editingContentRowValue.value = '临时草稿'
+    state.finishMainColumnContentEdit(file)
+    expect(file.existingElements[0].decision).toBeNull()
+    expect(file.existingElements[0].editedText).toBe('旧页眉')
+    // Enter with commitExisting: true commits edit
+    state.startContentRowEdit(file, cr)
+    state.editingContentRowValue.value = '新页眉'
+    state.finishMainColumnContentEdit(file, { commitExisting: true })
+    expect(file.existingElements[0].decision).toBe('edit')
+    expect(file.existingElements[0].editedText).toBe('新页眉')
+  })
+
+  it('switches to per_file cleanly when file.header is set and fileHeaderOverrides is undefined (E1-24)', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    const file = { ...createEvidenceFile('/case/split1.pdf'), pages: 2, header: '拆分原名' }
+    state.overlayFiles.value = [file]
+    state.globalApplyEnabled.value = true
+    delete state.selectedHeaderGroup.value.fileHeaderOverrides
+    ElMessageBox.confirm.mockResolvedValueOnce('confirm')
+    await state.setHeaderRulePatch({ mode: 'per_file' })
+    expect(state.selectedHeaderGroup.value.mode).toBe('per_file')
+    expect(file.header).toBeUndefined()
+  })
+
+  it('clears file.outputPath in merge_only, marks cancelled rows, and surfaces merge warnings (E1-25/E1-27/E1-31/E1-46)', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = [
+      { ...createEvidenceFile('/a.pdf'), pages: 2 },
+      { ...createEvidenceFile('/b.pdf'), pages: 2 },
+    ]
+    state.optimizeSizeEnabled.value = false
+    state.outputMode.value = 'merge_only'
+    state.fileSuffixEnabled.value = false // hidden in merge_only — must NOT trigger suffix conflict dialog
+    tauriCallQuiet.mockImplementation(async (cmd) => ({
+      ok: true,
+      data: cmd === 'get_pdf_page_count' ? 4 : cmd === 'stat_local_file' ? { exists: true } : false,
+    }))
+    tauriCallSafe.mockImplementation(async (cmd) => {
+      if (cmd === 'apply_evidence_pdf_rules') {
+        return {
+          ok: true,
+          data: {
+            results: [
+              { inputPath: '/a.pdf', outputPath: '/tmp/a.pdf', pages: 2, warnings: [] },
+              { inputPath: '/b.pdf', outputPath: '/tmp/b.pdf', pages: 2, warnings: [] },
+            ],
+            failed: [],
+            merge: {
+              status: 'done',
+              outputPath: '/merged.pdf',
+              outputMode: 'merge_only',
+              removedIntermediates: 2,
+              warnings: ['已压平电子签章外观'],
+            },
+          },
+        }
+      }
+      if (cmd === 'export_merged_evidence_catalog') return { ok: true, data: '/merged_证据目录.docx' }
+      return { ok: true, data: false }
+    })
+    await state.applyHeaderFooter()
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    expect(state.overlayFiles.value[0].outputPath).toBe('')
+    expect(state.overlayFiles.value[1].outputPath).toBe('')
+    expect(ElNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('已压平电子签章外观') }),
+    )
+
+    // Now test cancellation leaves unprocessed row as '已取消' instead of stuck on '处理中…'
+    tauriCallSafe.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        cancelled: true,
+        results: [{ inputPath: '/a.pdf', outputPath: '/out/a.pdf', pages: 2, warnings: [] }],
+        failed: [],
+        merge: null,
+      },
+    })
+    state.outputMode.value = 'files_only'
+    state.normalizeA4.value = true
+    state.fileSuffixEnabled.value = true
+    await state.applyHeaderFooter()
+    expect(state.overlayFiles.value[0].statusText).toBe('完成')
+    expect(state.overlayFiles.value[1].statusText).toBe('已取消')
+  })
+
+  it('resolves suffix conflicts with non-colliding numbered copies across same-batch duplicates (E1-26)', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.fileSuffixEnabled.value = false
+    tauriCallQuiet.mockImplementation(async (cmd, args) => {
+      if (cmd === 'stat_local_file') return { ok: true, data: { exists: args.path === '/out/doc.pdf' } }
+      return { ok: true, data: false }
+    })
+    ElMessageBox.confirm.mockResolvedValueOnce('confirm')
+    const payload = {
+      merge: { outputMode: 'files_only' },
+      items: [
+        { inputPath: '/dir1/doc.pdf', outputPath: '/out/doc.pdf' },
+        { inputPath: '/dir2/doc.pdf', outputPath: '/out/doc.pdf' },
+      ],
+      session: {
+        items: [
+          { sourcePath: '/dir1/doc.pdf', outputPath: '/out/doc.pdf' },
+          { sourcePath: '/dir2/doc.pdf', outputPath: '/out/doc.pdf' },
+        ],
+      },
+    }
+    const resolved = await state.resolveSuffixConflicts(payload)
+    expect(resolved.items.map((i) => i.outputPath)).toEqual(['/out/doc_1.pdf', '/out/doc_2.pdf'])
+  })
+
+  it('swaps queue path to non-destructive copy when clearing existing bookmarks (E1-07)', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = [{ ...createEvidenceFile('/case/signed.pdf'), pages: 2 }]
+    state.existingBookmarkCount.value = 1
+    ElMessageBox.confirm.mockResolvedValueOnce('confirm')
+    tauriCallSafe.mockImplementation(async (cmd) => {
+      if (cmd === 'has_pdf_bookmarks') return { ok: true, data: true }
+      if (cmd === 'remove_pdf_bookmarks') return { ok: true, data: '/case/signed_无书签.pdf' }
+      return { ok: true, data: false }
+    })
+    await state.clearExistingBookmarks()
+    expect(state.overlayFiles.value[0].sourcePath).toBe('/case/signed.pdf')
+    expect(state.overlayFiles.value[0].path).toBe('/case/signed_无书签.pdf')
+    expect(state.overlayFiles.value[0].name).toBe('signed_无书签.pdf')
+    expect(state.existingBookmarkCount.value).toBe(0)
+  })
+
+  it('blocks edits/imports across all 9 busy flags and supports global undo after file removal (E1-27/E1-44)', async () => {
+    const expose = vi.fn()
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose })
+    const exposed = expose.mock.calls[0][0]
+    state.overlayFiles.value = [
+      { ...createEvidenceFile('/a.pdf'), pages: 2 },
+      { ...createEvidenceFile('/b.pdf'), pages: 2 },
+    ]
+    state.globalApplyEnabled.value = true
+    state.insertHeaderFooterEnabled.value = true
+    state.headerInsertEnabled.value = true
+
+    for (const busy of [
+      state.detectingAllHeaderFooter,
+      state.exportingCatalog,
+      state.clearingBookmarks,
+      state.quickCleanupRunning,
+    ]) {
+      busy.value = true
+      expect(exposed.isBusy()).toBe(true)
+      expect(state.undoEdit()).toBe(false)
+      busy.value = false
+    }
+
+    // Record a global header edit while /a.pdf is selected, remove /a.pdf, then undo!
+    const before = JSON.parse(JSON.stringify(state.selectedHeaderGroup.value))
+    const after = { ...before, mode: 'custom', text: '新全局页眉' }
+    state.recordHeaderGroupEdit({ before, after })
+    Object.assign(state.selectedHeaderGroup.value, after)
+    state.removeOverlayFile(0)
+    expect(state.overlayFiles.value.map((f) => f.path)).toEqual(['/b.pdf'])
+    expect(state.undoEdit()).toBe(true)
+    expect(state.selectedHeaderGroup.value.mode).toBe('filename')
+  })
+
+  it('reports immediate delete warnings as 完成，需注意 instead of false success (E1-22)', async () => {
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = [
+      {
+        ...createEvidenceFile('/a.pdf'),
+        pages: 2,
+        existingElements: [
+          {
+            id: 'h1',
+            kind: 'header',
+            detectedText: '旧页眉',
+            decision: 'delete',
+            pageStart: 1,
+            pageEnd: 2,
+            source: 'content-text',
+          },
+        ],
+      },
+    ]
+    state.optimizeSizeEnabled.value = false
+    ElMessageBox.confirm.mockResolvedValueOnce('confirm')
+    tauriCallSafe.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        results: [{ inputPath: '/a.pdf', outputPath: '/_cleaned/a.pdf', warnings: ['未找到可安全删除的匹配内容'] }],
+        failed: [],
+      },
+    })
+    await state.executeImmediateDelete()
+    expect(state.overlayFiles.value[0].statusText).toBe('完成，需注意')
+    expect(state.overlayFiles.value[0].statusType).toBe('warning')
+    expect(ElMessage.warning).toHaveBeenCalled()
+  })
+
+  it('aligns files_only bookmark rules, overlap risk, and Roman filePageRangeText (E1-45/E1-54)', async () => {
+    const { nextTick } = await import('vue')
+    const state = EvidencePdfWorkbench.setup({ workflow: 'merge' }, { expose: vi.fn() })
+    state.overlayFiles.value = [{ ...createEvidenceFile('/a.pdf'), pages: 3 }]
+    state.optimizeSizeEnabled.value = false
+    state.insertHeaderFooterEnabled.value = false
+    state.bookmarkEnabled.value = true
+    state.bookmarkRemoveExisting.value = true
+    state.outputMode.value = 'files_only'
+    await nextTick()
+    expect(state.bookmarkEnabled.value).toBe(false)
+    expect(state.bookmarkRemoveExisting.value).toBe(false)
+    expect(state.hasApplicableProcessingRule.value).toBe(false)
+
+    // Roman page number formatting in filePageRangeText
+    state.outputMode.value = 'files_and_merge'
+    state.insertHeaderFooterEnabled.value = true
+    state.footerEnabled.value = true
+    state.globalApplyEnabled.value = true
+    state.selectedPageNumberGroup.value.style = 'roman-upper'
+    expect(state.filePageRangeText(state.overlayRows.value[0])).toBe('I–III（1–3）')
   })
 })

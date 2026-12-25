@@ -113,23 +113,41 @@ export function useEvidencePdfPreview({
     )
   })
 
+  const previewEffectivePage = computed(() => {
+    const job = activePreviewJob.value
+    const start = Number(job?.pageStart || 1)
+    return start + Math.max(1, Number(previewPage.value || 1)) - 1
+  })
+
   const previewHeaderStyle = computed(() =>
-    textOverlayStyle('header', previewPageInfo.value, {
-      ...(activePreviewJob.value?.header || {}),
-      fontSize: activePreviewJob.value?.header?.fontSize ?? headerFontSize.value,
-    }),
+    textOverlayStyle(
+      'header',
+      previewPageInfo.value,
+      {
+        ...(activePreviewJob.value?.header || {}),
+        fontSize: activePreviewJob.value?.header?.fontSize ?? headerFontSize.value,
+      },
+      previewEffectivePage.value,
+    ),
   )
 
   const previewFooterStyle = computed(() => {
     const g = activePreviewJob.value?.footer || {}
-    return textOverlayStyle('footer', previewPageInfo.value, {
-      align: g.align || 'left',
-      marginMm: g.marginMm || 10,
-      fontSize: g.fontSize || 9,
-      fontFamily: g.fontFamily || 'auto',
-      offsetXMm: g.offsetXMm || 0,
-      color: g.color || '#000000',
-    })
+    return textOverlayStyle(
+      'footer',
+      previewPageInfo.value,
+      {
+        align: g.align || 'left',
+        marginMm: g.marginMm ?? 10,
+        marginXMm: g.marginXMm,
+        fontSize: g.fontSize || 9,
+        fontFamily: g.fontFamily || 'auto',
+        offsetXMm: g.offsetXMm || 0,
+        color: g.color || '#000000',
+        duplexMode: g.duplexMode || 'none',
+      },
+      previewEffectivePage.value,
+    )
   })
 
   const truePreviewFrameStyle = computed(() => ({
@@ -147,11 +165,8 @@ export function useEvidencePdfPreview({
 
   const selectedFooterCandidate = computed(() => {
     const candidates = selectedFooterCandidates.value
-    return (
-      candidates.find((candidate) => candidateKey(candidate) === selectedFooterCandidateKey.value) ||
-      candidates[0] ||
-      null
-    )
+    const activeKey = selectedFooterCandidateKey?.value
+    return candidates.find((candidate) => candidateKey(candidate) === activeKey) || candidates[0] || null
   })
 
   const footerCandidatePreviewMarker = computed(() => {
@@ -256,14 +271,21 @@ export function useEvidencePdfPreview({
                 selectedOverlayIndex.value,
                 currentRules.value,
               ),
-          style: textOverlayStyle(region, previewPageInfo.value, {
-            align: overlay.align,
-            marginMm: overlay.marginMm,
-            fontSize: overlay.fontSize,
-            fontFamily: overlay.fontFamily,
-            offsetXMm: overlay.offsetXMm,
-            color: overlay.color,
-          }),
+          style: textOverlayStyle(
+            region,
+            previewPageInfo.value,
+            {
+              align: overlay.align,
+              marginMm: overlay.marginMm ?? 10,
+              marginXMm: overlay.marginXMm,
+              fontSize: overlay.fontSize,
+              fontFamily: overlay.fontFamily,
+              offsetXMm: overlay.offsetXMm,
+              color: overlay.color,
+              duplexMode: overlay.duplexMode || 'none',
+            },
+            previewEffectivePage.value,
+          ),
         }
       })
   })
@@ -319,54 +341,48 @@ export function useEvidencePdfPreview({
   }
 
   async function renderTruePreview() {
-    if (!selectedOverlayFile.value || truePreviewLoading.value) return
+    if (!selectedOverlayFile.value) return
     const requestSeq = ++truePreviewRequestSeq
     const requestPath = selectedOverlayFile.value.path
     const requestPage = previewPage.value
+    // Reuse activePreviewJob so duplex blank-separator page numbering matches final export.
+    const item = activePreviewJob.value
+    if (!item || item.inputPath !== requestPath) {
+      truePreviewLoading.value = false
+      return
+    }
     truePreviewLoading.value = true
-    const items = buildHeaderFooterItems(overlayRows.value, currentRules.value, overlayOutputDir.value)
-    const item = items.find((candidate) => candidate.inputPath === requestPath)
-    if (!item) {
-      truePreviewLoading.value = false
-      return
-    }
-
-    const snapshot = JSON.stringify([item, removeAnnotations.value, annotationKinds.value])
-    const result = await tauriCallSafe('preview_pdf_header_footer', {
-      args: {
-        job: item,
-        page: requestPage,
-        dpi: TRUE_PREVIEW_DPI,
-        annotationRule: {
-          removeAnnotations: removeAnnotations.value,
-          kinds: annotationKinds.value,
+    try {
+      const snapshot = JSON.stringify([item, removeAnnotations.value, annotationKinds.value])
+      const result = await tauriCallSafe('preview_pdf_header_footer', {
+        args: {
+          job: item,
+          page: requestPage,
+          dpi: TRUE_PREVIEW_DPI,
+          annotationRule: {
+            removeAnnotations: removeAnnotations.value,
+            kinds: annotationKinds.value,
+          },
         },
-      },
-    })
-    if (
-      requestSeq !== truePreviewRequestSeq ||
-      selectedOverlayFile.value?.path !== requestPath ||
-      previewPage.value !== requestPage ||
-      snapshot !==
-        JSON.stringify([
-          buildHeaderFooterItems(overlayRows.value, currentRules.value, overlayOutputDir.value).find(
-            (candidate) => candidate.inputPath === requestPath,
-          ),
-          removeAnnotations.value,
-          annotationKinds.value,
-        ])
-    ) {
-      truePreviewLoading.value = false
-      return
-    }
-    if (result.ok) {
-      truePreview.value = result.data
-      previewData.value = result.data
-    } else {
-      ElMessage.error(userFacingError(result.error, '真实预览生成失败'))
-    }
-    if (requestSeq === truePreviewRequestSeq) {
-      truePreviewLoading.value = false
+      })
+      if (
+        requestSeq !== truePreviewRequestSeq ||
+        selectedOverlayFile.value?.path !== requestPath ||
+        previewPage.value !== requestPage ||
+        snapshot !== JSON.stringify([activePreviewJob.value, removeAnnotations.value, annotationKinds.value])
+      ) {
+        return
+      }
+      if (result.ok) {
+        truePreview.value = result.data
+        previewData.value = result.data
+      } else {
+        ElMessage.error(userFacingError(result.error, '真实预览生成失败'))
+      }
+    } finally {
+      if (requestSeq === truePreviewRequestSeq) {
+        truePreviewLoading.value = false
+      }
     }
   }
 

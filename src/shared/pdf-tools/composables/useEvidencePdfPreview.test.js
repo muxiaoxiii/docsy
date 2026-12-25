@@ -343,4 +343,35 @@ describe('header overrides and page exceptions in the live preview', () => {
       first.convertedExistingPreviewOverlays.value.filter((item) => item.region === 'header').map((item) => item.text),
     ).toEqual(['逐文件页眉'])
   })
+
+  it('respects duplexMode long-edge mirroring on odd vs even pages and preserves marginMm=0', () => {
+    const file = makeFile('双面')
+    file.pages = 4
+    const pn = {
+      ...createDefaultPageNumberGroup(),
+      region: 'footer',
+      align: 'right',
+      duplexMode: 'long-edge',
+      marginMm: 0,
+      template: '{page}',
+      numbering: { pageStart: 1, sequence: 'per-file', totalMode: 'file' },
+    }
+    const rules = {
+      _globalApply: true,
+      headerInsertEnabled: false,
+      footerInsertEnabled: false,
+      pageNumberEnabled: true,
+      pageNumberGroups: [pn],
+      _globalPageNumberGroup: pn,
+    }
+    const oddPreview = makePreview({ file, rules, footer: { page: 1 } })
+    const evenPreview = makePreview({ file, rules, footer: { page: 2 } })
+    const oddOverlay = oddPreview.convertedExistingPreviewOverlays.value[0]
+    const evenOverlay = evenPreview.convertedExistingPreviewOverlays.value[0]
+    expect(oddOverlay.style.right).toBeTruthy()
+    expect(oddOverlay.style.left).toBeUndefined()
+    expect(evenOverlay.style.left).toBeTruthy()
+    expect(evenOverlay.style.right).toBeUndefined()
+    expect(oddOverlay.style.top).toBe('100%')
+  })
 })

@@ -549,7 +549,7 @@ export function useEvidencePdfMergedImport({
       plan.outputs.sort(
         (left, right) => itemOrder.get(sourcePageRangeKey(left)) - itemOrder.get(sourcePageRangeKey(right)),
       )
-      plan.splitWarnings = [...(split.data.warnings || [])]
+      plan.splitWarnings = [...new Set([...(plan.splitWarnings || []), ...(split.data.warnings || [])])]
       const completed = new Set(plan.outputs.map(sourcePageRangeKey))
       const complete = plan.splitRequest.items.every((item) => completed.has(sourcePageRangeKey(item)))
       plan.splitStatus = complete ? 'complete' : 'partial'
@@ -581,10 +581,24 @@ export function useEvidencePdfMergedImport({
           statusType: needsReview ? 'warning' : 'success',
         }
       })
-      const previous = overlayFiles.value.filter((file) => file.sourceInputPath)
-      overlayFiles.value = [...previous, ...newFiles]
+      const existingForPlan = overlayFiles.value.filter((file) => file.sourceInputPath === plan.inputPath)
+      const mergedForPlan = [...existingForPlan, ...newFiles].sort((left, right) => {
+        const lKey = sourcePageRangeKey({ pageStart: left.sourcePageStart, pageEnd: left.sourcePageEnd })
+        const rKey = sourcePageRangeKey({ pageStart: right.sourcePageStart, pageEnd: right.sourcePageEnd })
+        return (itemOrder.get(lKey) ?? 0) - (itemOrder.get(rKey) ?? 0)
+      })
+      const firstPlanIndex = overlayFiles.value.findIndex((file) => file.sourceInputPath === plan.inputPath)
+      const others = overlayFiles.value.filter((file) => file.sourceInputPath && file.sourceInputPath !== plan.inputPath)
+      if (firstPlanIndex >= 0) {
+        const insertAt = overlayFiles.value
+          .slice(0, firstPlanIndex)
+          .filter((file) => file.sourceInputPath && file.sourceInputPath !== plan.inputPath).length
+        overlayFiles.value = [...others.slice(0, insertAt), ...mergedForPlan, ...others.slice(insertAt)]
+      } else {
+        overlayFiles.value = [...others, ...mergedForPlan]
+      }
       overlayOutputDir.value = plan.outputDir
-      splitReplacementOutputDir.value = ''
+      if (splitReplacementOutputDir) splitReplacementOutputDir.value = ''
       selectedOverlayIndex.value = Math.max(0, overlayFiles.value.length - newFiles.length)
       if (complete) {
         plan.reviewed = false
@@ -799,15 +813,21 @@ export function useEvidencePdfMergedImport({
 
   function mergeCurrentMergedImportRangeIntoPrevious() {
     const plan = mergedImportPlan.value
-    if (!plan?.items?.length) return
+    if (!plan?.items?.length) return false
     const current = selectedMergedImportRange.value
-    if (!current) return false
+    if (!current || !Number.isFinite(Number(current.pageStart)) || Number(current.pageStart) < 1) return false
     const previous = [...plan.items]
-      .filter((row) => row !== current && row.pageStart < current.pageStart)
+      .filter(
+        (row) =>
+          row !== current &&
+          Number(row.pageStart) > 0 &&
+          Number(row.pageEnd) >= Number(row.pageStart) &&
+          Number(row.pageStart) < Number(current.pageStart),
+      )
       .sort((a, b) => b.pageStart - a.pageStart)[0]
     if (!previous) return false
     runMergedImportMutation(() => {
-      previous.pageEnd = Math.max(previous.pageEnd, current.pageEnd)
+      previous.pageEnd = Math.max(previous.pageEnd, Number(current.pageEnd || current.pageStart))
       previous.source = 'manual'
       plan.items.splice(plan.items.indexOf(current), 1)
     })
@@ -878,6 +898,9 @@ export function useEvidencePdfMergedImport({
     if (!plan || batchRunning.value || plan.splitRequest || detectingMergedImport.value || splittingMergedImport.value)
       return false
     if (typeof index === 'object') index = plan.items.indexOf(index)
+    if (!Number.isInteger(index) || index < 0 || index >= plan.items.length) {
+      index = Math.max(0, plan.items.length - 1)
+    }
     const defaults = splitRangeAfterDefaults(plan.items, index, plan.totalPages)
     if (!defaults) return false
     const item = { name: nextManualRangeName(), ...defaults, source: 'manual' }
@@ -945,7 +968,9 @@ export function useEvidencePdfMergedImport({
         items.splice(index, 1)
         return
       }
-      const sorted = [...items].sort((a, b) => a.pageStart - b.pageStart)
+      const sorted = [...items]
+        .filter((row) => Number(row.pageStart) > 0 && Number(row.pageEnd) >= Number(row.pageStart))
+        .sort((a, b) => a.pageStart - b.pageStart)
       const physicalIndex = sorted.indexOf(removed)
       const previous = sorted[physicalIndex - 1],
         next = sorted[physicalIndex + 1]

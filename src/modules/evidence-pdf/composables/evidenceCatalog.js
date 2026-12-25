@@ -1,12 +1,13 @@
 import { formatPageNumber } from '../../../shared/pdf-tools/composables/pdfPageNumberRules.js'
 
-// Physical positions in the merged PDF. Duplex padding is between evidence items.
-export function catalogRows(files, duplex = false) {
+// Physical positions in the merged PDF. When includeBlankPages is true, each odd-page
+// evidence item includes its trailing duplex blank page in its own page range.
+export function catalogRows(files, includeBlankPages = false) {
   let start = 1
   return files.map((file, index) => {
     const pages = Number(file.pages)
     if (!Number.isInteger(pages) || pages <= 0) throw new Error('请先确认所有文件的页数')
-    const end = start + pages - 1 + (duplex && pages % 2 ? 1 : 0)
+    const end = start + pages - 1 + (includeBlankPages && pages % 2 ? 1 : 0)
     const row = {
       number: String(index + 1),
       name: String(file.name || '').replace(/\.[^.]+$/, ''),
@@ -52,7 +53,6 @@ export function separatorPageJobs(files, resolved) {
             ...config,
             pageStart: 1,
             pageEnd: 1,
-            ...(config.artifactKind === 'PageNumber' ? { duplexMode: 'none' } : {}),
           }
         : null
     const extraOverlays = (entry?.job.extraOverlays || []).filter(applies).map(single)

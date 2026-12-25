@@ -56,4 +56,10 @@ describe('PDF split range helpers', () => {
       ),
     ).toEqual([])
   })
+
+  it('flags negative page numbers as missing/invalid bounds', () => {
+    expect(splitRangeWarnings([{ name: '异常', pageStart: -2, pageEnd: 3 }], 5)).toContain(
+      '页段「异常」缺少名称或起止页',
+    )
+  })
 })

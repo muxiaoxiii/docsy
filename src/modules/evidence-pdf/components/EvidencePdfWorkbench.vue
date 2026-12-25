@@ -22,7 +22,7 @@
         <div class="section-actions">
           <ClearFileListButton
             v-if="overlayFiles.length || mergedImportPlans.length || mergedImportPlan || failedDocumentImports.length"
-            :disabled="evidenceListBusy || truePreviewLoading || quickCleanupRunning"
+            :disabled="evidenceListBusy || truePreviewLoading"
             @clear="clearEvidenceFiles"
           />
           <el-button
@@ -71,14 +71,14 @@
             ><strong>{{ fileName(failure.path) }}</strong
             >：{{ failure.error }}</span
           >
-          <el-button size="small" :disabled="importingEvidence || overlaying" @click="addManualEvidencePdf(failure)"
+          <el-button size="small" :disabled="evidenceListBusy" @click="addManualEvidencePdf(failure)"
             >添加转换后的 PDF</el-button
           >
           <el-button
             size="small"
             text
             type="danger"
-            :disabled="importingEvidence || overlaying"
+            :disabled="evidenceListBusy"
             @click="failedDocumentImports = failedDocumentImports.filter((item) => item.path !== failure.path)"
             >移除此文件</el-button
           >
@@ -136,137 +136,42 @@
           </template>
         </WorkspaceEmptyState>
       </div>
-      <div v-if="showSplitResultActions" class="split-result-actions">
+      <div v-if="showSplitResultBanner" class="split-result-actions">
         <div>
           <div class="block-title">拆分结果：{{ overlayFiles.length }} 个证据文件</div>
-          <p class="hint">已按确认页段输出。下表可核对每份证据的来源页段；如需重新合并，请使用“分项证据合并”。</p>
-          <p class="path-text">输出文件夹：{{ overlayOutputDir }}</p>
+          <p class="hint">已按确认页段输出。点击下表任意文件可预览输出内容；如需重新合并，请使用“分项证据合并”。</p>
+          <p v-if="overlayOutputDir" class="path-text">输出文件夹：{{ overlayOutputDir }}</p>
         </div>
-        <div v-if="workflowMode !== 'split'" class="plan-actions">
-          <el-button size="small" @click="selectSplitReplacementOutputDir">输出文件夹</el-button>
-          <el-button size="small" @click="openHeaderFooterSettings">设置页眉页脚</el-button>
-          <el-button
-            size="small"
-            type="primary"
-            :loading="overlaying"
-            :disabled="!canApplySplitReplacement"
-            @click="applySplitHeaderFooterReplacement"
+        <div v-if="overlayOutputDir" class="plan-actions">
+          <el-button size="small" @click="openWorkbenchPath(overlayOutputDir, '无法打开输出文件夹')"
+            >打开输出文件夹</el-button
           >
-            生成处理后文件
-          </el-button>
         </div>
       </div>
 
-      <div v-show="stage === 1" v-if="showExistingHeaderFooterControls" class="rule-block existing-hf-block">
-        <div class="block-title-row">
-          <div class="block-title">原页眉页脚</div>
-          <div class="block-actions">
-            <el-button
-              size="small"
-              plain
-              :disabled="evidenceListBusy || quickCleanupRunning"
-              @click="keepAllExistingElements"
-              >一键保留</el-button
-            >
-            <el-button
-              size="small"
-              plain
-              :disabled="evidenceListBusy || quickCleanupRunning"
-              @click="ignoreAllExistingElements"
-              >一键忽略</el-button
-            >
-            <el-button
-              size="small"
-              plain
-              :disabled="evidenceListBusy || quickCleanupRunning || !hasDetectedExistingHeaderFooter"
-              @click="markRemoveExistingHeaderFooter"
-              >标记删除</el-button
-            >
-            <el-button
-              size="small"
-              class="stable-action-button"
-              type="danger"
-              plain
-              :disabled="evidenceListBusy || quickCleanupRunning"
-              :aria-busy="quickCleanupRunning"
-              @click="immediateDeleteExistingHeaderFooter"
-            >
-              <span class="stable-button-content" :class="{ 'is-loading': quickCleanupRunning }">
-                <span>立即删除</span>
-                <span v-if="quickCleanupRunning" class="internal-progress-spinner" aria-hidden="true"></span>
-              </span>
-            </el-button>
-            <el-button
-              size="small"
-              type="primary"
-              plain
-              class="stable-action-button"
-              :disabled="evidenceListBusy || quickCleanupRunning"
-              :aria-busy="deepDetecting"
-              @click="deepDetectAllHeaderFooter"
-            >
-              <span class="stable-button-content" :class="{ 'is-loading': deepDetecting }">
-                <span>检测现有页眉页脚</span>
-                <span v-if="deepDetecting" class="internal-progress-spinner" aria-hidden="true"></span>
-              </span>
-            </el-button>
-          </div>
-        </div>
-        <p class="hint">
-          需要识别原页眉页脚时，请手动点击“检测现有页眉页脚”。检测会扫描文件，大文件耗时较长，当前无法准确预估剩余时间。
-        </p>
-        <div class="existing-summary-grid">
-          <button
-            type="button"
-            class="summary-pill"
-            :disabled="evidenceListBusy || quickCleanupRunning || !existingHeaderCount"
-            @click="openExistingElements('header')"
-          >
-            <span>原页眉</span>
-            <strong>{{ existingHeaderCount }}</strong>
-          </button>
-          <button
-            type="button"
-            class="summary-pill"
-            :disabled="evidenceListBusy || quickCleanupRunning || !existingFooterCount"
-            @click="openExistingElements('footerText')"
-          >
-            <span>原页脚</span>
-            <strong>{{ existingFooterCount }}</strong>
-          </button>
-          <button
-            type="button"
-            class="summary-pill"
-            :disabled="evidenceListBusy || quickCleanupRunning || !existingPageNumberCount"
-            @click="openExistingElements('pageNumber')"
-          >
-            <span>原页码</span>
-            <strong>{{ existingPageNumberCount }}</strong>
-          </button>
-          <button
-            v-if="existingRemovalCount"
-            type="button"
-            class="summary-pill warning active"
-            :disabled="evidenceListBusy || quickCleanupRunning"
-            @click="openExistingElements('delete')"
-          >
-            <span>待删除</span>
-            <strong>{{ existingRemovalCount }}</strong>
-          </button>
-          <button
-            v-if="existingEditCount"
-            type="button"
-            class="summary-pill active"
-            :disabled="evidenceListBusy || quickCleanupRunning"
-            @click="openExistingElements('edit')"
-          >
-            <span>待编辑</span>
-            <strong>{{ existingEditCount }}</strong>
-          </button>
-        </div>
-      </div>
+      <EvidenceExistingHfBar
+        v-show="stage === 1"
+        v-if="showExistingHeaderFooterControls"
+        :busy="evidenceListBusy"
+        :quick-cleanup-running="quickCleanupRunning"
+        :deep-detecting="deepDetecting"
+        :has-detected="hasDetectedExistingHeaderFooter"
+        :header-count="existingHeaderCount"
+        :footer-count="existingFooterCount"
+        :page-number-count="existingPageNumberCount"
+        :removal-count="existingRemovalCount"
+        :edit-count="existingEditCount"
+        :compact="showPreviewPanel"
+        @keep-all="keepAllExistingElements"
+        @ignore-all="ignoreAllExistingElements"
+        @mark-remove="markRemoveExistingHeaderFooter"
+        @immediate-delete="immediateDeleteExistingHeaderFooter"
+        @deep-detect="deepDetectAllHeaderFooter"
+        @open-elements="openExistingElements"
+      />
 
-      <div v-if="showProcessingControls" v-show="stage === 1" class="rule-block">
+      <fieldset v-if="showProcessingControls" v-show="stage === 1" class="workbench-fieldset" :disabled="evidenceListBusy">
+      <div class="rule-block">
         <div class="block-title">页面处理</div>
         <div class="rule-grid compact-options">
           <div class="rule-item">
@@ -321,10 +226,10 @@
         </div>
       </div>
 
-      <div v-if="showProcessingControls" v-show="stage === 1" ref="insertRulesRef" class="rule-block">
+      <div ref="insertRulesRef" class="rule-block">
         <div class="block-title-row">
           <div class="block-title">插入新页眉、页脚、页码</div>
-          <el-switch v-model="insertHeaderFooterEnabled" active-text="启用" inactive-text="关闭" />
+          <el-switch v-model="insertHeaderFooterEnabled" :disabled="evidenceListBusy" active-text="启用" inactive-text="关闭" />
         </div>
         <div v-if="insertHeaderFooterEnabled" class="hf-control-bar">
           <div class="hf-control-left">
@@ -332,6 +237,7 @@
             <el-input-number
               :key="`evidence-start-${evidenceStartKey}`"
               v-model="evidenceStartModel"
+              :disabled="evidenceListBusy"
               :min="0"
               :max="9999"
               size="small"
@@ -346,14 +252,14 @@
             </el-tooltip>
           </div>
           <div class="hf-control-center">
-            <el-button size="small" :disabled="!insertHeaderFooterEnabled" @click="pageNumberRulesVisible = true">
+            <el-button size="small" :disabled="evidenceListBusy || !insertHeaderFooterEnabled" @click="pageNumberRulesVisible = true">
               分段与例外{{ totalPageNumberExceptionCount ? `（${totalPageNumberExceptionCount}）` : '' }}
             </el-button>
-            <el-button size="small" :disabled="!editUndoStack.length" @click="undoEdit">撤销内容修改</el-button>
-            <el-button size="small" :disabled="!editRedoStack.length" @click="redoEdit">重做</el-button>
+            <el-button size="small" :disabled="evidenceListBusy || !editUndoStack.length" @click="undoEdit">撤销内容修改</el-button>
+            <el-button size="small" :disabled="evidenceListBusy || !editRedoStack.length" @click="redoEdit">重做</el-button>
           </div>
           <div class="hf-control-right">
-            <el-checkbox :key="`apply-${globalToggleKey}`" v-model="globalApplyModel" size="small"
+            <el-checkbox :key="`apply-${globalToggleKey}`" v-model="globalApplyModel" :disabled="evidenceListBusy" size="small"
               >应用到全部证据</el-checkbox
             >
           </div>
@@ -434,14 +340,16 @@
           <template #title>{{ headerFooterOverflowWarnings.join('；') }}</template>
         </el-alert>
       </div>
+      </fieldset>
 
-      <div v-show="stage === 2" v-if="showProcessingControls" class="rule-block">
+      <fieldset v-show="stage === 2" v-if="showProcessingControls" class="workbench-fieldset" :disabled="evidenceListBusy">
+      <div class="rule-block">
         <div class="block-title">输出</div>
         <p v-if="outputMode !== 'files_only'" class="hint">合并时会压平签章外观，合并件不保留原签名的验证功能。请保留原件。</p>
         <div class="rule-grid compact-options">
           <div class="rule-item">
             <label>输出模式</label>
-            <el-select v-model="outputMode">
+            <el-select v-model="outputMode" :disabled="evidenceListBusy">
               <el-option label="单文件并合并" value="files_and_merge" />
               <el-option label="仅输出单独证据文件" value="files_only" />
               <el-option label="只生成合并 PDF" value="merge_only" />
@@ -452,23 +360,30 @@
             <MergeFileNameField
               v-model="mergeFileName"
               :files="overlayFiles"
-              :disabled="outputMode === 'files_only' || overlaying"
+              :disabled="outputMode === 'files_only' || evidenceListBusy"
               fallback="合并证据.pdf"
             />
           </div>
           <div v-if="outputMode !== 'files_only'" class="rule-item duplex-item">
-            <el-checkbox v-model="duplexSeparate">双面打印分隔模式</el-checkbox>
-            <el-checkbox v-if="duplexSeparate" v-model="duplexCountBlankPages">空白分隔页计入页码和目录</el-checkbox>
+            <el-checkbox v-model="duplexSeparate" :disabled="evidenceListBusy">双面打印分隔模式</el-checkbox>
+            <el-checkbox
+              v-if="duplexSeparate"
+              v-model="duplexCountBlankPages"
+              :disabled="evidenceListBusy || !insertHeaderFooterEnabled || !footerEnabled"
+              >空白分隔页计入页码和目录{{
+                !insertHeaderFooterEnabled || !footerEnabled ? '（需先开启页码）' : ''
+              }}</el-checkbox
+            >
             <HelpTooltip
               label="双面打印分隔"
               content="奇数页证据末尾补一页用于双面打印。不计入时补页不写页眉页脚；计入时补页也应用页面规则，并写入目录。"
             />
           </div>
           <div v-if="outputMode === 'files_only'" class="rule-item suffix-item">
-            <el-checkbox v-model="fileSuffixEnabled">添加后缀</el-checkbox>
+            <el-checkbox v-model="fileSuffixEnabled" :disabled="evidenceListBusy">添加后缀</el-checkbox>
             <el-input
               v-model="fileSuffixText"
-              :disabled="!fileSuffixEnabled"
+              :disabled="evidenceListBusy || !fileSuffixEnabled"
               placeholder="后缀文字"
               style="width: 140px"
             />
@@ -476,18 +391,18 @@
         </div>
       </div>
 
-      <div v-show="stage === 2" v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
+      <div v-if="outputMode !== 'files_only'" class="rule-block">
         <div class="block-title">PDF 书签</div>
         <div class="rule-grid bookmark-rule-grid">
           <div class="rule-item rule-item--control-only">
-            <el-checkbox v-model="bookmarkEnabled">添加书签</el-checkbox>
+            <el-checkbox v-model="bookmarkEnabled" :disabled="evidenceListBusy">添加书签</el-checkbox>
           </div>
           <div class="rule-item rule-item--control-only">
-            <el-checkbox v-model="bookmarkRemoveExisting">删除已有书签</el-checkbox>
+            <el-checkbox v-model="bookmarkRemoveExisting" :disabled="evidenceListBusy">删除已有书签</el-checkbox>
           </div>
           <div v-if="bookmarkEnabled" class="rule-item">
             <label>书签文字</label>
-            <el-radio-group v-model="bookmarkLabelSource">
+            <el-radio-group v-model="bookmarkLabelSource" :disabled="evidenceListBusy">
               <el-radio value="header">用页眉文字</el-radio>
               <el-radio value="filename">用文件名</el-radio>
             </el-radio-group>
@@ -495,13 +410,13 @@
         </div>
       </div>
 
-      <div v-show="stage === 2" v-if="showProcessingControls && outputMode !== 'files_only'" class="rule-block">
+      <div v-if="outputMode !== 'files_only'" class="rule-block">
         <div class="preset-bar">
           <div class="preset-label">
             <strong>处理预设</strong>
             <span>应用后立即用于本次处理</span>
           </div>
-          <el-select v-model="selectedProcessingPresetId" placeholder="选择预设" class="preset-select">
+          <el-select v-model="selectedProcessingPresetId" :disabled="evidenceListBusy" placeholder="选择预设" class="preset-select">
             <el-option-group label="内置预设">
               <el-option
                 v-for="preset in builtInProcessingPresets"
@@ -519,10 +434,10 @@
               />
             </el-option-group>
           </el-select>
-          <el-button :disabled="!selectedProcessingPresetId" @click="applySelectedProcessingPreset">应用</el-button>
-          <el-button type="primary" plain @click="saveCurrentProcessingPreset">保存当前设置</el-button>
-          <el-dropdown v-if="selectedUserPreset" trigger="click" @command="handlePresetCommand">
-            <el-button>管理</el-button>
+          <el-button :disabled="evidenceListBusy || !selectedProcessingPresetId" @click="applySelectedProcessingPreset">应用</el-button>
+          <el-button type="primary" plain :disabled="evidenceListBusy" @click="saveCurrentProcessingPreset">保存当前设置</el-button>
+          <el-dropdown v-if="selectedUserPreset" :disabled="evidenceListBusy" trigger="click" @command="handlePresetCommand">
+            <el-button :disabled="evidenceListBusy">管理</el-button>
             <template #dropdown>
               <el-dropdown-menu
                 ><el-dropdown-item command="rename">重命名</el-dropdown-item
@@ -532,6 +447,7 @@
           </el-dropdown>
         </div>
       </div>
+      </fieldset>
 
       <div v-show="stage === 2" v-if="showProcessingControls" class="toolbar">
         <el-button :disabled="evidenceListBusy || !overlayFiles.length" @click="selectOverlayOutputDir"
@@ -987,60 +903,13 @@
         @preview="previewSplitCleanupElement"
       />
 
-      <el-dialog
-        v-model="keepConflictDialogVisible"
-        title="原件保留与新内容重叠确认"
-        width="820px"
-        append-to-body
-        :close-on-click-modal="false"
-        :before-close="cancelKeepConflictConfirm"
-      >
-        <div class="keep-conflict-dialog-body">
-          <el-alert type="warning" :closable="false" show-icon style="margin-bottom: 12px">
-            <template #title>
-              检测到以下
-              {{ keepConflictList.length }}
-              处在保留原件内容的同时配置了新插入。为避免同一区域文字叠放破损版面，请确认各文件的处理方式：
-            </template>
-          </el-alert>
-          <div class="keep-conflict-toolbar">
-            <el-button size="small" type="primary" plain @click="batchSetKeepConflictAction('suppress')">
-              全部跳过新插入（推荐防叠字）
-            </el-button>
-            <el-button size="small" type="warning" plain @click="batchSetKeepConflictAction('overlap')">
-              全部继续重叠插入
-            </el-button>
-            <el-button size="small" type="danger" plain @click="batchSetKeepConflictAction('delete')">
-              全部改为删除原件留新内容
-            </el-button>
-          </div>
-          <el-table :data="keepConflictList" border size="small" max-height="360px">
-            <el-table-column prop="fileName" label="文件" min-width="170" show-overflow-tooltip />
-            <el-table-column prop="regionLabel" label="区域" width="76" align="center">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.region === 'header' ? 'primary' : 'warning'">{{
-                  row.regionLabel
-                }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="existingText" label="原件保留文字" min-width="160" show-overflow-tooltip />
-            <el-table-column prop="newText" label="计划新插入" min-width="160" show-overflow-tooltip />
-            <el-table-column label="处理方式" width="210" align="center">
-              <template #default="{ row }">
-                <el-select v-model="row.action" size="small" style="width: 100%">
-                  <el-option label="跳过新插入（防叠字）" value="suppress" />
-                  <el-option label="继续重叠插入" value="overlap" />
-                  <el-option label="删除原件留新内容" value="delete" />
-                </el-select>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-        <template #footer>
-          <el-button @click="cancelKeepConflictConfirm">取消处理</el-button>
-          <el-button type="primary" @click="confirmKeepConflictDecisions">确认并开始处理</el-button>
-        </template>
-      </el-dialog>
+      <EvidenceKeepConflictDialog
+        :visible="keepConflictDialogVisible"
+        :conflicts="keepConflictList"
+        @batch-action="batchSetKeepConflictAction"
+        @cancel="cancelKeepConflictConfirm"
+        @confirm="confirmKeepConflictDecisions"
+      />
 
       <el-alert
         v-if="existingBookmarkCount > 0 && existingBookmarkAlertVisible"
@@ -1074,7 +943,7 @@
       </div>
       <el-table
         v-show="!showProcessingControls || stage === 0"
-        v-if="overlayFiles.length && !(workflowMode === 'split' && mergedImportPlans.length)"
+        v-if="overlayFiles.length && !(workflowMode === 'split' && mergedImportPlan)"
         :data="overlayRows"
         :row-key="(row) => row.path"
         size="small"
@@ -1230,7 +1099,7 @@
               size="small"
               @click.stop
               @blur="finishMainColumnContentEdit(row)"
-              @keyup.enter="finishMainColumnContentEdit(row)"
+              @keyup.enter="finishMainColumnContentEdit(row, { commitExisting: true })"
             />
             <div v-else class="file-content-summary">
               <div v-for="line in fileContentSummary(row, $index)" :key="line.region" class="file-content-line">
@@ -1289,7 +1158,12 @@
         </el-table-column>
         <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row, $index }">
-            <el-button link size="small" title="打开原文件" aria-label="打开原文件" @click.stop="openEvidenceFile(row)"
+            <el-button
+              link
+              size="small"
+              :title="row.outputPath ? '打开输出文件' : '打开原文件'"
+              :aria-label="row.outputPath ? '打开输出文件' : '打开原文件'"
+              @click.stop="openEvidenceFile(row)"
               >↗</el-button
             >
             <el-button
@@ -1342,7 +1216,7 @@
               type="primary"
               plain
               :loading="importingEvidence"
-              :disabled="overlaying || batchRunning || importingEvidence"
+              :disabled="evidenceListBusy"
               @click="selectOverlayFiles"
             >
               {{ splitImportButtonText }}
@@ -1352,85 +1226,6 @@
       </div>
     </section>
 
-    <el-dialog v-model="headerFooterSettingsVisible" width="760px" destroy-on-close>
-      <template #header>
-        <div class="dialog-title-row">
-          <span>页眉页脚格式</span>
-          <el-checkbox :key="`dialog-apply-${globalToggleKey}`" v-model="globalApplyModel" size="small"
-            >全局应用</el-checkbox
-          >
-          <el-switch v-model="insertHeaderFooterEnabled" active-text="插入" inactive-text="不插入" />
-        </div>
-      </template>
-      <HeaderFooterRuleFields
-        :key="`dialog-${headerRuleRenderKey}`"
-        :files="globalApplyEnabled ? overlayRows : selectedOverlayFile ? [selectedOverlayFile] : []"
-        :file-index-offset="globalApplyEnabled ? 0 : selectedOverlayIndex"
-        :header-date-value="splitNameDateValue"
-        :has-header-exceptions="insertExceptions.some((entry) => (entry.kinds || []).includes('header'))"
-        v-if="insertHeaderFooterEnabled"
-        @header-group-edit="recordHeaderGroupEdit"
-        @request-header-numbering="setHeaderNumbering"
-        @request-header-rule-change="setHeaderRulePatch"
-        v-model:header-groups="headerGroupsModel"
-        v-model:selected-header-group-id="selectedHeaderGroupId"
-        v-model:header-mode="headerMode"
-        v-model:header-insert-enabled="headerInsertEnabled"
-        v-model:header-text="headerText"
-        v-model:header-prefix="headerPrefix"
-        v-model:header-suffix="headerSuffix"
-        v-model:header-align="headerAlign"
-        v-model:header-font-size="headerFontSize"
-        v-model:header-font-family="headerFontFamily"
-        v-model:header-margin-mm="headerMarginMm"
-        v-model:header-offset-x-mm="headerOffsetXMm"
-        v-model:header-color="headerColor"
-        v-model:header-per-file-prefix="headerPerFilePrefix"
-        v-model:header-per-file-seq-type="headerPerFileSeqType"
-        v-model:header-per-file-seq-start="headerPerFileSeqStart"
-        v-model:header-page-start="headerPageStart"
-        v-model:header-page-end="headerPageEnd"
-        :file-pages="selectedOverlayFile?.pages || 0"
-        v-model:footer-text-groups="footerTextGroupsModel"
-        v-model:selected-footer-text-group-id="selectedFooterTextGroupId"
-        v-model:footer-insert-enabled="footerInsertEnabled"
-        v-model:footer-text-content="footerTextContent"
-        v-model:footer-text-align="footerTextAlign"
-        v-model:footer-text-font-size="footerTextFontSize"
-        v-model:footer-text-font-family="footerTextFontFamily"
-        v-model:footer-text-margin-mm="footerTextMarginMm"
-        v-model:footer-text-offset-x-mm="footerTextOffsetXMm"
-        v-model:footer-text-color="footerTextColor"
-        v-model:footer-text-page-start="footerTextPageStart"
-        v-model:footer-text-page-end="footerTextPageEnd"
-        v-model:page-number-groups="pageNumberGroupsModel"
-        v-model:numbering-defaults="numberingDefaults"
-        v-model:selected-page-number-group-id="selectedPageNumberGroupId"
-        v-model:page-number-enabled="footerEnabled"
-        v-model:page-number-sequence="pageNumberSequence"
-        v-model:page-number-style="pageNumberStyle"
-        v-model:page-number-template="pageNumberTemplate"
-        v-model:page-number-region="pageNumberRegion"
-        v-model:page-number-align="footerAlign"
-        v-model:page-number-font-size="footerFontSize"
-        v-model:page-number-font-family="footerFontFamily"
-        v-model:page-number-margin-mm="footerMarginMm"
-        v-model:page-number-offset-x-mm="footerOffsetXMm"
-        v-model:page-number-color="footerColor"
-        v-model:page-number-duplex-mode="pageNumberDuplexMode"
-        :page-number-override-count="pageNumberKindExceptionCount"
-        v-model:page-number-show-total="pageNumberShowTotal"
-        :page-number-sample-page="previewSamplePage"
-        :page-number-sample-total="previewSampleTotal"
-        :page-height-mm="previewHeightMm"
-        @edit-page-number-rules="pageNumberRulesVisible = true"
-        :offset-limit-mm="HORIZONTAL_OFFSET_LIMIT_MM"
-      />
-      <template #footer>
-        <el-button @click="headerFooterSettingsVisible = false">关闭</el-button>
-        <el-button type="primary" @click="applyHeaderFooterSettings">应用到预览</el-button>
-      </template>
-    </el-dialog>
     <PageNumberRuleDialog
       v-model:visible="pageNumberRulesVisible"
       v-model:exceptions="insertExceptions"
@@ -1474,7 +1269,7 @@
       <div class="preview-head">
         <div>
           <div class="preview-heading">
-            <h3>{{ truePreview ? '真实预览' : mergedImportPlan ? '原件预览' : '位置预览' }}</h3>
+            <h3>{{ truePreview ? '真实预览' : mergedImportPlan || workflowMode === 'split' ? '原件预览' : '位置预览' }}</h3>
             <div class="zoom-actions">
               <button type="button" :aria-pressed="fitPage" @click="fitPage = !fitPage">
                 {{ fitPage ? '适宽' : '整页' }}
@@ -1644,10 +1439,11 @@
               {{ showNextPagePreview ? '隐藏下一页预览' : '显示下一页预览' }}
             </el-button>
             <el-button
+              v-if="workflowMode !== 'split'"
               size="small"
               type="primary"
               :loading="truePreviewLoading"
-              :disabled="!selectedOverlayFile"
+              :disabled="!selectedOverlayFile || evidenceListBusy"
               @click="renderTruePreview"
             >
               生成真实预览
@@ -1725,6 +1521,7 @@
             :page="previewPage"
             :max-page="previewMaxPage"
             :scale="fitPage ? 1.6 : Math.max(1.6, zoom / 80)"
+            :reload-key="previewReloadKey"
             :show-split-action="Boolean(mergedImportPlan && !mergedImportPlan.splitRequest && !mergedBatchBusy)"
             :split-disabled="isNextPageAtRangeStart"
             @select="(page) => (previewPage = page)"
@@ -1739,50 +1536,40 @@
 </template>
 
 <script setup>
+import { computed, h, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowRight, Delete, Bottom, Rank, RefreshLeft, Top, InfoFilled } from '@element-plus/icons-vue'
 import SplitRangeBoundaryInput from '../../../shared/pdf-tools/components/SplitRangeBoundaryInput.vue'
 import BatchSplitDialog from '../../../shared/pdf-tools/components/BatchSplitDialog.vue'
 import MergeFileNameField from '../../../shared/pdf-tools/components/MergeFileNameField.vue'
-import { pdfOutputFileName } from '../../../core/outputFiles.js'
 import ImagePdfImportDialog from '../../../shared/pdf-tools/components/ImagePdfImportDialog.vue'
-const imageImportDialog = ref(null)
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
-import {
-  DOCUMENT_FILTERS,
-  appendUniqueDocuments,
-  convertImportDocument,
-  documentKind,
-  reviewImageImports,
-} from '../../../shared/pdf-tools/documentImport.js'
-import { computed, h, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import FileContinueMenu from '../../../shared/components/FileContinueMenu.vue'
 import ClearFileListButton from '../../../shared/components/ClearFileListButton.vue'
-import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
-import { ArrowRight, Delete, Bottom, Rank, RefreshLeft, Top, InfoFilled } from '@element-plus/icons-vue'
-import { open, save } from '@tauri-apps/plugin-dialog'
-
-async function localFileExists(path) {
-  const res = await tauriCallQuiet('stat_local_file', { path })
-  return Boolean(res.ok && res.data?.exists)
-}
-import { catalogFromMerge, catalogRows, catalogNumberRange, separatorPageJobs } from '../composables/evidenceCatalog.js'
-import { listenDesktop as listen } from '../../../core/desktopRuntime.js'
-import { log as diagLog } from '../../../shared/diagnostics.js'
 import PdfJsPreview from '../../../shared/pdf-tools/components/PdfJsPreview.vue'
 import NextPageThumbnail from '../../../shared/pdf-tools/components/NextPageThumbnail.vue'
 import HeaderFooterRuleFields from '../../../shared/pdf-tools/components/HeaderFooterRuleFields.vue'
-import { filenameHeaderKey } from '../../../shared/pdf-tools/composables/filenameHeader.js'
 import PageNumberRuleDialog from '../../../shared/pdf-tools/components/PageNumberRuleDialog.vue'
 import ExistingPdfElementsDialog from '../../../shared/pdf-tools/components/ExistingPdfElementsDialog.vue'
 import DocletSprite from '../../../shared/components/DocletSprite.vue'
 import WorkspaceEmptyState from '../../../shared/components/WorkspaceEmptyState.vue'
+import EvidenceKeepConflictDialog from './EvidenceKeepConflictDialog.vue'
+import EvidenceExistingHfBar from './EvidenceExistingHfBar.vue'
+import { pdfOutputFileName } from '../../../core/outputFiles.js'
 import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
+import { usePointerReorder } from '../../../core/composables/usePointerReorder.js'
+import { useWindowFileDrop } from '../../../core/composables/useWindowFileDrop.js'
+import { catalogRows, catalogNumberRange } from '../composables/evidenceCatalog.js'
+import { useEvidenceBusyState } from '../composables/useEvidenceBusyState.js'
+import { useEvidenceEditHistory } from '../composables/useEvidenceEditHistory.js'
+import { useEvidenceInlineEditing } from '../composables/useEvidenceInlineEditing.js'
+import { useEvidenceExecution } from '../composables/useEvidenceExecution.js'
+import { filenameHeaderKey } from '../../../shared/pdf-tools/composables/filenameHeader.js'
 import {
-  buildEvidencePdfRulePayload,
   buildHeaderFooterItems,
   buildFileContentRows,
   resolveHeaderFooterItems,
   contentRowDisplayText,
-  contentRowNumberRange,
   buildMergeOutputPath,
   buildOutputDir,
   clearStaleKeepInsertFlags,
@@ -1790,14 +1577,12 @@ import {
   createDefaultHeaderGroup,
   createDefaultNumberingDefaults,
   createDefaultPageNumberGroup,
-  createEvidenceFile,
   detectKeepInsertConflicts,
   effectivePageNumbering,
   existingContentRange,
   filenameHeaderErrors,
   fileName,
   groupsFor,
-  parentDir,
   selectedGroupFor,
   setSelectedGroup,
   sortByNatural,
@@ -1808,30 +1593,10 @@ import { todayCompact } from '../../../shared/pdf-tools/composables/splitFileNam
 import { useEvidencePdfDetection } from '../../../shared/pdf-tools/composables/useEvidencePdfDetection.js'
 import { useEvidencePdfPreview } from '../../../shared/pdf-tools/composables/useEvidencePdfPreview.js'
 import { useEvidencePdfMergedImport } from '../../../shared/pdf-tools/composables/useEvidencePdfMergedImport.js'
-import { useEvidencePdfExistingEditing } from '../../../shared/pdf-tools/composables/useEvidencePdfExistingEditing.js'
 import { renderPageNumberTemplate } from '../../../shared/pdf-tools/composables/pdfPageNumberRules.js'
-import {
-  formatFileSize,
-  sizeSavingText,
-  optimizeImportsLossless,
-  summarizeOptimizedImports,
-} from '../../../shared/pdf-tools/composables/pdfLosslessOptimize.js'
-import {
-  annotationRemovalSummary,
-  formatProcessingWarningSummary,
-} from '../../../shared/pdf-tools/processingWarnings.js'
 import { elementIdentity } from '../../../shared/pdf-tools/composables/existingPdfElements.js'
-import { usePointerReorder } from '../../../core/composables/usePointerReorder.js'
-import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
-import {
-  tauriCallSafe,
-  tauriCallQuiet,
-  userFacingError,
-  showLoading,
-  hideLoading,
-  emitOperationUpdate,
-} from '../../../core/tauriBridge.js'
-import { useWindowFileDrop } from '../../../core/composables/useWindowFileDrop.js'
+
+const imageImportDialog = ref(null)
 
 /** Parse a page number value from detected text (e.g. "1/10 页" → 1, "第3页" → 3). */
 function parsePageNumberValue(text) {
@@ -1922,44 +1687,33 @@ const mergedImportButtonText = computed(() => '导入合并证据 PDF')
 const overlayFiles = ref([])
 const failedDocumentImports = ref([])
 const overlayOutputDir = ref('')
-const importingEvidence = ref(false)
-const checkingOverlayPages = ref(false)
-const overlaying = ref(false)
 const completedMergePath = ref(''),
   completedEvidencePaths = ref([])
-const overlayProgressText = ref('')
-// 后端逐文件上报的真实进度文案（docsy-operation-progress 事件），替换旧的假进度
-const overlayProgressLabel = ref('')
-let overlayProgressTimer = null
-let unlistenEvidenceProgress = null
-listen('docsy-operation-progress', (event) => {
-  // 仅在本组件的证据处理进行中接收 apply_evidence_pdf_rules 的进度
-  if (!overlaying.value) return
-  if (event.payload?.operationId !== 'apply_evidence_pdf_rules:auto') return
-  const label = event.payload?.label
-  if (!label) return
-  overlayProgressLabel.value = label
-  // 没有计时器的入口（快捷清理等）直接展示后端文案；主入口由计时器拼接耗时
-  if (!overlayProgressTimer) overlayProgressText.value = label
-}).then((unlisten) => {
-  unlistenEvidenceProgress = unlisten
+const busyState = useEvidenceBusyState({
+  getMergedBatchBusy: () => mergedBatchBusy.value,
 })
-// 处理结束后清空进度显示，避免残留上一次的文案
-watch(overlaying, (active) => {
-  if (active) return
-  overlayProgressLabel.value = ''
-  overlayProgressText.value = ''
-  if (overlayProgressTimer) {
-    window.clearInterval(overlayProgressTimer)
-    overlayProgressTimer = null
-  }
-})
-const quickCleanupRunning = ref(false)
+const {
+  importingEvidence,
+  checkingOverlayPages,
+  overlaying,
+  deepDetecting,
+  detectingAllHeaderFooter,
+  clearingBookmarks,
+  exportingCatalog,
+  quickCleanupRunning,
+  overlayProgressText,
+  isWorkbenchBusy,
+  evidenceListBusy,
+  initProgressListener,
+  observePanelResize: observeBusyPanelResize,
+  disposeBusyState,
+} = busyState
+initProgressListener()
+
 const evidenceDragging = ref(false)
 const listReordering = ref(false)
 const OPTIMIZE_SIZE_KEY = 'docsy.evidencePdf.optimizeSize'
 const optimizeSizeEnabled = ref(window.localStorage.getItem(OPTIMIZE_SIZE_KEY) !== '0')
-let quickCleanupPipeline = false
 const importingMergedPdf = ref(false)
 const detectingMergedImport = ref(false)
 const splittingMergedImport = ref(false)
@@ -2029,8 +1783,6 @@ const splitNameSuffix = ref('[YYYYMMDD]')
 const splitNameDateValue = ref(todayCompact())
 const splitNameSeparator = ref('-')
 const splitNameCustomSeparator = ref('')
-const headerFooterSettingsVisible = ref(false)
-const splitReplacementOutputDir = ref('')
 const removeBlankPages = ref(false)
 const previewPanelRatio = ref(0.42)
 const showNextPagePreview = ref(false)
@@ -2055,10 +1807,16 @@ let stopWorkbenchResize = null
 const existingBookmarkCount = ref(0)
 const existingBookmarkAlertVisible = ref(true)
 
-// Per-file overlay rows (must be declared before group computeds that reference selectedOverlayFile)
-const overlayRows = computed(() => {
-  return updatePageRanges(overlayFiles.value)
-})
+// Keep pageStart/pageEnd synchronized via an explicit sync watcher instead of
+// mutating reactive objects inside a computed getter.
+watch(
+  () => overlayFiles.value.map((file) => `${file.path}|${Number(file.pages || 0)}`),
+  () => {
+    updatePageRanges(overlayFiles.value)
+  },
+  { flush: 'sync', immediate: true },
+)
+const overlayRows = computed(() => overlayFiles.value)
 const selectedOverlayFile = computed(() => overlayRows.value[selectedOverlayIndex.value] || null)
 
 const headerGroups = computed(() =>
@@ -2341,7 +2099,7 @@ async function setHeaderRulePatch(patch) {
               h(
                 'div',
                 { style: 'padding: 6px 0; overflow-wrap: anywhere;' },
-                `${file.name}：${group.fileHeaderOverrides[filenameHeaderKey(file)] ?? file.header}`,
+                `${file.name}：${group.fileHeaderOverrides?.[filenameHeaderKey(file)] ?? file.header}`,
               ),
             ),
           ),
@@ -2349,7 +2107,8 @@ async function setHeaderRulePatch(patch) {
         '应用全局页眉设置',
         { confirmButtonText: '应用全局设置', cancelButtonText: '保留原设置', type: 'warning' },
       )
-    } catch {
+    } catch (err) {
+      if (err !== 'cancel' && err !== 'close') throw err
       headerRuleRenderKey.value++
       return
     } finally {
@@ -2426,7 +2185,7 @@ async function setOtherTextRulePatch(kind, patch) {
               h(
                 'div',
                 { style: 'padding: 6px 0; overflow-wrap: anywhere;' },
-                `${file.name}：${group[mapKey][filenameHeaderKey(file)]}`,
+                `${file.name}：${group[mapKey]?.[filenameHeaderKey(file)] ?? ''}`,
               ),
             ),
           ),
@@ -2434,7 +2193,8 @@ async function setOtherTextRulePatch(kind, patch) {
         `应用全局${label}设置`,
         { confirmButtonText: '应用全局设置', cancelButtonText: '保留原设置', type: 'warning' },
       )
-    } catch {
+    } catch (err) {
+      if (err !== 'cancel' && err !== 'close') throw err
       headerRuleRenderKey.value++
       return
     } finally {
@@ -2796,6 +2556,7 @@ const workbenchPreference = useWorkspacePreferences(`evidence-pdf.workbench.${wo
   annotationKinds,
   bookmarkEnabled,
   bookmarkRemoveExisting,
+  bookmarkLabelSource,
   outputMode,
   mergeFileName,
   duplexSeparate,
@@ -2881,8 +2642,13 @@ function loadProcessingPresets() {
   }
 }
 
-function persistProcessingPresets() {
-  void commonPreference.save()
+async function persistProcessingPresets() {
+  const saved = await commonPreference.save()
+  if (saved === false) {
+    ElMessage.error('预设保存失败，请稍后重试')
+    return false
+  }
+  return true
 }
 
 function processingPresetSnapshot() {
@@ -3027,8 +2793,8 @@ async function saveCurrentProcessingPreset() {
       userProcessingPresets.value.push(preset)
       selectedProcessingPresetId.value = preset.id
     }
-    persistProcessingPresets()
-    ElMessage.success('预设已保存')
+    const saved = await persistProcessingPresets()
+    if (saved) ElMessage.success('预设已保存')
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') throw error
   }
@@ -3050,179 +2816,35 @@ async function handlePresetCommand(command) {
       userProcessingPresets.value = userProcessingPresets.value.filter((item) => item.id !== preset.id)
       selectedProcessingPresetId.value = 'builtin-new-evidence'
     }
-    persistProcessingPresets()
+    await persistProcessingPresets()
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') throw error
   }
 }
-const detectingAllHeaderFooter = ref(false)
-const deepDetecting = ref(false)
 const detectionProgressText = ref('')
-const editingHeaderPath = ref('')
-const editingFooterPath = ref('')
-const editingExistingHeaderPath = ref('')
-const editingExistingFooterPath = ref('')
-const editingExistingPageNumberPath = ref('')
-const editingContentRowId = ref('')
-const editingContentRowKind = ref('')
-const editingContentRowValue = ref('')
-const selectedFooterCandidateKey = ref('')
 const existingElementsVisible = ref(false)
 const existingElementsFilter = ref('all')
 
 // --- Text edit undo/redo ---
-const editUndoStack = ref([])
-const editRedoStack = ref([])
 const inlineHfFieldsRef = ref(null)
-
-function pushEditUndo(snap) {
-  editUndoStack.value.push(snap)
-  if (editUndoStack.value.length > 30) editUndoStack.value.shift()
-  editRedoStack.value = []
-}
-
-function recordHeaderGroupEdit({ before, after, headerChanges = [] }) {
-  const file = selectedOverlayFile.value || overlayFiles.value[0]
-  if (!file) return
-  pushEditUndo({
-    type: 'group',
-    filePath: file.path,
-    kind: 'header',
-    groupId: before.id,
-    global: globalApplyEnabled.value,
-    oldGroup: cloneData(before),
-    newGroup: cloneData(after),
-    headerChanges,
-  })
-}
-
-function undoEdit() {
-  const snap = editUndoStack.value.pop()
-  if (!snap) return false
-  editRedoStack.value.push(snap)
-  if (snap.type === 'evidence-start') {
-    restoreEvidenceStartEdit(snap, false)
-    return true
-  }
-  if (snap.type === 'global-apply') {
-    if (globalApplyEnabled.value === snap.newValue) globalApplyEnabled.value = snap.oldValue
-    return true
-  }
-  const file = overlayFiles.value.find((f) => f.path === snap.filePath)
-  if (!file) return true
-  if (snap.type === 'group') {
-    restoreContentGroupEdit(file, snap, false)
-  } else if (snap.type === 'element') {
-    const el = (file.existingElements || []).find((e) => e.id === snap.elementId)
-    if (el) {
-      el.editedText = snap.oldValue
-      el.decision = snap.oldDecision
-      syncLegacyField(file, snap.kind, el)
-    }
-  }
-  overlayFiles.value = [...overlayFiles.value]
-  return true
-}
-
-function redoEdit() {
-  const snap = editRedoStack.value.pop()
-  if (!snap) return false
-  editUndoStack.value.push(snap)
-  if (snap.type === 'evidence-start') {
-    restoreEvidenceStartEdit(snap, true)
-    return true
-  }
-  if (snap.type === 'global-apply') {
-    if (globalApplyEnabled.value === snap.oldValue) globalApplyEnabled.value = snap.newValue
-    return true
-  }
-  const file = overlayFiles.value.find((f) => f.path === snap.filePath)
-  if (!file) return true
-  if (snap.type === 'group') {
-    restoreContentGroupEdit(file, snap, true)
-  } else if (snap.type === 'element') {
-    const el = (file.existingElements || []).find((e) => e.id === snap.elementId)
-    if (el) {
-      el.editedText = snap.newValue
-      el.decision = snap.newDecision
-      syncLegacyField(file, snap.kind, el)
-    }
-  }
-  overlayFiles.value = [...overlayFiles.value]
-  return true
-}
-
-function restoreEvidenceStartEdit(snapshot, redo) {
-  const expected = redo ? snapshot.oldValue : snapshot.newValue
-  if (Number(numberingDefaults.value.evidenceStart) === expected)
-    numberingDefaults.value.evidenceStart = redo ? snapshot.newValue : snapshot.oldValue
-  for (const change of snapshot.changes) {
-    const file = overlayFiles.value.find((item) => item.path === change.filePath)
-    if (file) restoreContentGroupEdit(file, change, redo)
-  }
-  restoreHeaderValues(snapshot.headerChanges, redo)
-}
-
-function restoreHeaderValues(changes = [], redo) {
-  for (const change of changes) {
-    const file = overlayFiles.value.find((item) => item.path === change.path)
-    const expected = redo ? change.before : change.after
-    if (file && file.header === expected) file.header = redo ? change.after : change.before
-  }
-}
-
-function restoreContentGroupEdit(file, snapshot, redo) {
-  const groups = snapshot.global
-    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[
-        snapshot.kind
-      ].value
-    : groupsFor(file, snapshot.kind)
-  const group = groups.find((item) => item.id === snapshot.groupId)
-  if (!group) return
-  const state = redo ? snapshot.newGroup : snapshot.oldGroup
-  const expected = redo ? snapshot.oldGroup : snapshot.newGroup
-  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-  if (state && expected) {
-    for (const key of new Set([...Object.keys(state), ...Object.keys(expected)])) {
-      if (['fileHeaderOverrides', 'fileFooterOverrides', 'filePageNumberOverrides'].includes(key)) {
-        const oldMap = expected[key] || {},
-          newMap = state[key] || {},
-          current = { ...(group[key] || {}) }
-        for (const id of new Set([...Object.keys(oldMap), ...Object.keys(newMap)])) {
-          if (equal(oldMap[id], newMap[id]) || !equal(current[id], oldMap[id])) continue
-          if (Object.hasOwn(newMap, id)) current[id] = newMap[id]
-          else delete current[id]
-        }
-        if (Object.keys(current).length || Object.hasOwn(state, key)) group[key] = current
-        else delete group[key]
-      } else if (!equal(state[key], expected[key]) && equal(group[key], expected[key])) {
-        if (Object.hasOwn(state, key)) group[key] = cloneData(state[key])
-        else delete group[key]
-      }
-    }
-  } else group[snapshot.kind === 'pageNumber' ? 'template' : 'text'] = redo ? snapshot.newValue : snapshot.oldValue
-  if (snapshot.kind === 'header' && Object.hasOwn(snapshot, 'oldHeader')) {
-    const expectedHeader = redo ? snapshot.oldHeader : snapshot.newHeader
-    if (equal(file.header, expectedHeader)) file.header = redo ? snapshot.newHeader : snapshot.oldHeader
-  }
-  restoreHeaderValues(snapshot.headerChanges, redo)
-}
-
-function syncLegacyField(file, kind, el) {
-  if (kind === 'header') {
-    file.existingHeaderText = el.editedText
-    file.existingHeaderEdited = el.decision === 'edit'
-    if (el.source !== 'artifact') file.convertPlainHeader = el.decision === 'edit'
-  } else if (kind === 'footerText') {
-    file.existingFooterText = el.editedText
-    file.existingFooterEdited = el.decision === 'edit'
-    if (el.source !== 'artifact') file.convertPlainFooter = el.decision === 'edit'
-  } else {
-    file.existingPageNumberText = el.editedText
-    file.existingPageNumberEdited = el.decision === 'edit'
-    if (el.source !== 'artifact') file.convertPlainPageNumber = el.decision === 'edit'
-  }
-}
+const {
+  editUndoStack,
+  editRedoStack,
+  pushEditUndo,
+  recordHeaderGroupEdit,
+  undoEdit,
+  redoEdit,
+} = useEvidenceEditHistory({
+  overlayFiles,
+  selectedOverlayFile,
+  globalApplyEnabled,
+  globalHeaderGroups,
+  globalFooterTextGroups,
+  globalPageNumberGroups,
+  numberingDefaults,
+  isWorkbenchBusy,
+  cloneData,
+})
 
 watch(
   () => selectedHeaderGroup.value.mode,
@@ -3249,14 +2871,9 @@ watch(pageNumberSequence, (value) => {
 })
 
 watch(outputMode, (mode) => {
-  if (mode === 'files_only') bookmarkEnabled.value = false
-})
-
-// Pipeline: when dialog closes during quick cleanup, proceed with processing
-watch(existingElementsVisible, (visible) => {
-  if (!visible && quickCleanupPipeline) {
-    quickCleanupPipeline = false
-    finishQuickCleanupPipeline()
+  if (mode === 'files_only') {
+    bookmarkEnabled.value = false
+    bookmarkRemoveExisting.value = false
   }
 })
 
@@ -3421,10 +3038,9 @@ const showProcessingControls = computed(
 const showSessionSummary = computed(
   () => overlayFiles.value.length > 0 && !mergedImportPlan.value && workflowMode.value !== 'split',
 )
-const showSplitResultActions = computed(
+const showSplitResultBanner = computed(
   () =>
     workflowMode.value === 'split' &&
-    !mergedImportPlans.value.length &&
     overlayFiles.value.length > 0 &&
     !mergedImportPlan.value &&
     hasSourceSplitRanges.value,
@@ -3432,12 +3048,7 @@ const showSplitResultActions = computed(
 const showExistingHeaderFooterControls = computed(
   () => workflowMode.value !== 'split' && overlayFiles.value.length > 0 && !mergedImportPlan.value,
 )
-const showRuleActionNotes = computed(
-  () => (showProcessingControls.value || showSplitResultActions.value) && processingNotes.value.length > 0,
-)
-const splitReplacementOutputDirValue = computed(
-  () => splitReplacementOutputDir.value || defaultSplitReplacementOutputDir(),
-)
+const showRuleActionNotes = computed(() => showProcessingControls.value && processingNotes.value.length > 0)
 const processButtonText = computed(() => (workflowMode.value === 'merge' ? '执行分项证据处理' : '执行合并证据处理'))
 const autoCleanupHeaderEnabled = computed(() => overlayFiles.value.some((file) => file.removeExistingHeader))
 const autoCleanupFooterEnabled = computed(() =>
@@ -3446,22 +3057,23 @@ const autoCleanupFooterEnabled = computed(() =>
 const hasDetectedExistingHeaderFooter = computed(() => overlayFiles.value.some((file) => hasExistingHeaderFooter(file)))
 const existingElementRows = computed(() => {
   // Cross-file page number sequence validation for single-page files:
-  // collect all page number values across files, then for each single-page
-  // file's page-number candidate, check if it forms a continuous sequence
-  // (±1) with another file's page number.  If not, mark as low confidence.
+  // collect page number values from BOTH single-page and multi-page files so a single-page
+  // file following a multi-page file forms a valid sequence; never downgrade PDF Artifacts.
   const allPnValues = new Set()
   for (const file of overlayFiles.value) {
     for (const el of file.existingElements || []) {
-      if (el.kind === 'pageNumber' && el.pageStart === el.pageEnd) {
-        const value = parsePageNumberValue(el.detectedText)
-        if (value != null) allPnValues.add(value)
-      }
+      if (el.kind !== 'pageNumber') continue
+      const startVal = parsePageNumberValue(el.detectedText)
+      if (startVal == null) continue
+      const span = Math.max(1, Math.min(500, Number(el.pageEnd || el.pageStart || 1) - Number(el.pageStart || 1) + 1))
+      allPnValues.add(startVal)
+      if (span > 1) allPnValues.add(startVal + span - 1)
     }
   }
   return overlayFiles.value.flatMap((file) =>
     (file.existingElements || []).map((element) => {
       let lowConfidence = element.lowConfidence
-      if (element.kind === 'pageNumber' && element.pageStart === element.pageEnd) {
+      if (element.kind === 'pageNumber' && element.pageStart === element.pageEnd && element.source !== 'artifact') {
         const value = parsePageNumberValue(element.detectedText)
         if (value != null) {
           const hasAdjacent = allPnValues.has(value - 1) || allPnValues.has(value + 1)
@@ -3493,12 +3105,18 @@ const hasExistingRemovalRule = computed(() =>
 const existingRemovalCount = computed(
   () => existingElementRows.value.filter((row) => row.element.decision === 'delete').length,
 )
-const hasExistingEditRule = computed(() =>
-  overlayFiles.value.some(
-    (file) =>
-      (file.existingHeaderArtifact && file.existingHeaderEdited && !file.removeExistingHeader) ||
-      (file.existingFooterArtifact && file.existingFooterEdited && !file.removeExistingFooter),
-  ),
+const existingEditCount = computed(
+  () => existingElementRows.value.filter((row) => row.element.decision === 'edit').length,
+)
+const hasExistingEditRule = computed(
+  () =>
+    existingEditCount.value > 0 ||
+    overlayFiles.value.some(
+      (file) =>
+        (file.existingHeaderArtifact && file.existingHeaderEdited && !file.removeExistingHeader) ||
+        (file.existingFooterArtifact && file.existingFooterEdited && !file.removeExistingFooter) ||
+        (file.existingPageNumberEdited && !file.removeExistingPageNumber),
+    ),
 )
 const hasExistingConvertRule = computed(() =>
   overlayFiles.value.some(
@@ -3508,31 +3126,38 @@ const hasExistingConvertRule = computed(() =>
       (file.convertPlainPageNumber && !file.removeExistingPageNumber),
   ),
 )
-const existingEditCount = computed(
-  () => existingElementRows.value.filter((row) => row.element.decision === 'edit').length,
-)
 const hasUnresolvedExistingOverlapRisk = computed(() => {
-  const insertsHeader = insertHeaderFooterEnabled.value && headerMode.value !== 'none'
-  const insertsFooter = insertHeaderFooterEnabled.value && footerEnabled.value
-  return overlayFiles.value.some(
-    (file) =>
-      (insertsHeader && hasExistingHeader(file) && !file.removeExistingHeader && !file.convertPlainHeader) ||
-      (insertsFooter && hasExistingFooter(file) && !file.removeExistingFooter && !file.convertPlainFooter) ||
-      (insertsFooter && hasExistingPageNumber(file) && !file.removeExistingPageNumber && !file.convertPlainPageNumber),
-  )
+  const insertsHeader = insertHeaderFooterEnabled.value && headerInsertEnabled.value && headerMode.value !== 'none'
+  const insertsFooter = insertHeaderFooterEnabled.value && (footerInsertEnabled.value || footerEnabled.value)
+  if (!insertsHeader && !insertsFooter) return false
+  return overlayFiles.value.some((file) => {
+    const elements = file.existingElements || []
+    if (elements.length) {
+      return elements.some((el) => {
+        if (['ignore', 'delete', 'edit'].includes(el.decision)) return false
+        if (el.kind === 'header') return insertsHeader
+        return insertsFooter
+      })
+    }
+    return (
+      (insertsHeader &&
+        hasExistingHeader(file) &&
+        !file.removeExistingHeader &&
+        !file.convertPlainHeader &&
+        !file.existingHeaderEdited) ||
+      (insertsFooter &&
+        hasExistingFooter(file) &&
+        !file.removeExistingFooter &&
+        !file.convertPlainFooter &&
+        !file.existingFooterEdited) ||
+      (insertsFooter &&
+        hasExistingPageNumber(file) &&
+        !file.removeExistingPageNumber &&
+        !file.convertPlainPageNumber &&
+        !file.existingPageNumberEdited)
+    )
+  })
 })
-const clearingBookmarks = ref(false)
-const exportingCatalog = ref(false)
-const evidenceListBusy = computed(
-  () =>
-    importingEvidence.value ||
-    checkingOverlayPages.value ||
-    overlaying.value ||
-    deepDetecting.value ||
-    clearingBookmarks.value ||
-    exportingCatalog.value ||
-    mergedBatchBusy.value,
-)
 const filenameExtractionErrors = computed(() => filenameHeaderErrors(overlayRows.value, currentRules.value))
 const canApplyOverlay = computed(
   () =>
@@ -3541,18 +3166,7 @@ const canApplyOverlay = computed(
     !failedDocumentImports.value.length &&
     overlayFiles.value.length > 0 &&
     overlayFiles.value.every((file) => Number(file.pages) > 0) &&
-    !importingEvidence.value &&
-    !checkingOverlayPages.value &&
-    !overlaying.value &&
-    !deepDetecting.value &&
-    hasApplicableProcessingRule.value,
-)
-const canApplySplitReplacement = computed(
-  () =>
-    showSplitResultActions.value &&
-    !filenameExtractionErrors.value.length &&
-    totalOverlayPages.value > 0 &&
-    !overlaying.value &&
+    !isWorkbenchBusy.value &&
     hasApplicableProcessingRule.value,
 )
 const hasApplicableProcessingRule = computed(
@@ -3561,8 +3175,6 @@ const hasApplicableProcessingRule = computed(
     optimizeSizeEnabled.value ||
     normalizeA4.value ||
     removeAnnotations.value ||
-    bookmarkEnabled.value ||
-    bookmarkRemoveExisting.value ||
     hasExistingEditRule.value ||
     hasExistingConvertRule.value ||
     hasExistingRemovalRule.value ||
@@ -3672,7 +3284,6 @@ const resolvedHeaderFooter = computed(() =>
 
 const {
   detectAllHeaderFooter,
-  candidateKey,
   fileExistingStatus,
   hasExistingHeader,
   hasExistingFooter,
@@ -3716,33 +3327,12 @@ const {
   currentRules,
   resolvedHeaderFooter,
   overlayOutputDir,
-  insertHeaderFooterEnabled,
-  headerInsertEnabled,
-  headerMode,
-  footerInsertEnabled,
-  footerEnabled,
-  footerContinuous,
-  totalOverlayPages,
-  headerAlign,
-  headerMarginMm,
   headerFontSize,
-  headerFontFamily,
-  headerOffsetXMm,
-  headerColor,
-  footerAlign,
-  footerMarginMm,
-  footerFontSize,
-  footerFontFamily,
-  footerOffsetXMm,
-  footerColor,
-  footerText,
-  selectedFooterTextGroup,
   pageNumberStyle,
   removeAnnotations,
   annotationKinds,
   cleanupHeaderHeightMm,
   cleanupFooterHeightMm,
-  selectedFooterCandidateKey,
 })
 
 const {
@@ -3809,16 +3399,13 @@ const {
   splitNameDateValue,
   splitNameSeparator,
   splitNameCustomSeparator,
-  splitReplacementOutputDir,
   removeBlankPages,
   previewMaxPage,
   cleanupHeaderHeightMm,
   cleanupFooterHeightMm,
-  detectAllHeaderFooter,
   refreshPreview,
   safeRefreshPreview,
   applyWorkflowDefaults,
-  refreshOverlayPageCounts,
 })
 
 const mergedRangeBatchVisible = ref(false)
@@ -3881,17 +3468,6 @@ watch(
 watch(selectedOverlayFile, (newFile, oldFile) => {
   if (newFile?.path !== oldFile?.path) previewPage.value = 1
   truePreview.value = null
-  selectedFooterCandidateKey.value = newFile?.footerCandidateChoices?.[0]
-    ? candidateKey(newFile.footerCandidateChoices[0])
-    : ''
-  // Parameter following: when switching to a new file, sync its group params
-  // from the first file (overlayFiles[0]) if the new file still has defaults.
-  if (newFile && oldFile && newFile !== oldFile) {
-    const source = overlayFiles.value[0]
-    if (source && source !== newFile) {
-      syncGroupParamsFromSource(source, newFile)
-    }
-  }
 })
 
 watch(
@@ -3903,33 +3479,6 @@ watch(
     deep: true,
   },
 )
-
-// Parameter following: copy style params from source file's group to target,
-// only if target still has default values (never been explicitly set).
-const STYLE_KEYS = ['align', 'fontSize', 'fontFamily', 'marginMm', 'offsetXMm', 'color']
-const DEFAULTS = {
-  header: { align: 'center', fontSize: 12, fontFamily: 'auto', marginMm: 15, offsetXMm: 0, color: '#000000' },
-  footerText: { align: 'left', fontSize: 9, fontFamily: 'auto', marginMm: 10, offsetXMm: 0, color: '#000000' },
-  pageNumber: { align: 'center', fontSize: 9, fontFamily: 'auto', marginMm: 10, offsetXMm: 0, color: '#000000' },
-}
-
-function syncGroupParamsFromSource(source, target) {
-  for (const kind of ['header', 'footerText', 'pageNumber']) {
-    const srcGroup = selectedGroupFor(source, kind)
-    const tgtGroup = selectedGroupFor(target, kind)
-    if (!srcGroup || !tgtGroup) continue
-    const defaults = DEFAULTS[kind]
-    // Only sync if target group still has all default values
-    const isDefault = STYLE_KEYS.every((k) => tgtGroup[k] === defaults[k] || tgtGroup[k] == null)
-    if (!isDefault) continue
-    // Copy style params from source
-    for (const k of STYLE_KEYS) {
-      if (srcGroup[k] != null) tgtGroup[k] = srcGroup[k]
-    }
-  }
-  // Trigger reactivity
-  overlayFiles.value = [...overlayFiles.value]
-}
 
 function applyWorkflowDefaults() {
   if (workflowMode.value === 'split') {
@@ -3949,727 +3498,6 @@ function applyWorkflowDefaults() {
   mergeFileName.value = '合并证据.pdf'
 }
 
-async function selectOverlayFiles() {
-  const selected = await open({ multiple: true, filters: DOCUMENT_FILTERS })
-  if (selected) await loadEvidenceFiles(Array.isArray(selected) ? selected : [selected])
-}
-
-async function handleEvidenceDrop(paths) {
-  if (workflowMode.value === 'split') {
-    const pdfPaths = paths.filter((path) => documentKind(path) === 'pdf')
-    if (pdfPaths.length) await importMergedPdfAsEvidence(pdfPaths)
-    return
-  }
-  const supported = paths.filter((path) => documentKind(path))
-  if (supported.length < paths.length) ElMessage.warning('已忽略不支持的格式；可添加 PDF、Word、JPG、PNG、WebP 或 BMP')
-  if (supported.length) await loadEvidenceFiles(supported)
-}
-
-async function addManualEvidencePdf(failure) {
-  const selected = await open({ multiple: false, filters: [{ name: '手动转换后的 PDF', extensions: ['pdf'] }] })
-  const path = Array.isArray(selected) ? selected[0] : selected
-  if (!path) return
-  await loadEvidenceFiles([path])
-  if (overlayFiles.value.some((file) => file.path === path)) {
-    failedDocumentImports.value = failedDocumentImports.value.filter((item) => item.path !== failure.path)
-    ElMessage.success('手动 PDF 已添加，可在文件列表中拖动调整顺序')
-  }
-}
-
-async function loadEvidenceFiles(paths) {
-  if (
-    importingEvidence.value ||
-    mergedBatchBusy.value ||
-    checkingOverlayPages.value ||
-    overlaying.value ||
-    deepDetecting.value
-  ) {
-    ElMessage.warning('当前正在读取或处理证据，请完成后再导入')
-    return
-  }
-  importingEvidence.value = true
-  let loadingId = null
-  try {
-    const existing = new Set(overlayFiles.value.flatMap((file) => [file.path, file.sourcePath].filter(Boolean)))
-    const imageSources = new Map()
-    const candidates = await reviewImageImports(
-      [...new Set(paths)].filter((path) => documentKind(path) && !existing.has(path)),
-      async (group) => {
-        const path = await imageImportDialog.value.open(group)
-        if (path) imageSources.set(path, group)
-        return path
-      },
-    )
-    const converted = []
-    for (const [index, path] of candidates.entries()) {
-      try {
-        if (documentKind(path) !== 'pdf') {
-          loadingId ??= showLoading('正在将文档或图片转为 PDF…')
-          emitOperationUpdate(loadingId, `准备 PDF (${index + 1}/${candidates.length})：${fileName(path)}`)
-        }
-        const resolved = await convertImportDocument(path, tauriCallQuiet)
-        converted.push({ ...createEvidenceFile(resolved), sourcePath: path, sourcePaths: imageSources.get(path) })
-        failedDocumentImports.value = failedDocumentImports.value.filter((item) => item.path !== path)
-      } catch (error) {
-        const failure = { path, error: userFacingError(error, '自动转换失败') }
-        failedDocumentImports.value = [...failedDocumentImports.value.filter((item) => item.path !== path), failure]
-      }
-    }
-    if (!converted.length) return
-    stage.value = 0
-    mergedImportPlan.value = null
-    mergedImportPlans.value = []
-    overlayFiles.value = appendUniqueDocuments(overlayFiles.value, converted)
-    if (selectedOverlayIndex.value >= overlayFiles.value.length) selectedOverlayIndex.value = 0
-    await refreshOverlayPageCounts()
-    await checkExistingBookmarks()
-  } finally {
-    if (loadingId) hideLoading(loadingId)
-    importingEvidence.value = false
-  }
-}
-
-// 点击处理后才做导入侧无损优化：payload 的 inputPath 换成本次生成的优化副本，
-// 返回一个还原函数，把结果里的副本路径换回原件路径（列表匹配、输出命名都基于原件）。
-async function optimizePayloadInputsLossless(payload) {
-  const noop = (data) => data
-  if (!optimizeSizeEnabled.value || !payload?.items?.length) return noop
-  const originals = [...new Set(payload.items.map((item) => item.inputPath).filter(Boolean))]
-  if (!originals.length) return noop
-  const outputDir = payload.session?.outputRule?.outputDir || parentDir(payload.items[0]?.outputPath || '')
-  // 整个优化阶段只显示一个统一的 Doclet 操作项，逐文件进度通过 update 上报；
-  // 同时把真实进度写进上方进度栏（优化阶段后端不发 docsy-operation-progress 事件）
-  const loadingId = showLoading('Doclet 正在无损优化 PDF…')
-  const reportOptimizeProgress = (index, total, path) => {
-    const label = `正在优化体积 ${index}/${total}: ${fileName(path)}`
-    emitOperationUpdate(loadingId, label)
-    overlayProgressLabel.value = label
-    if (!overlayProgressTimer) overlayProgressText.value = label
-  }
-  let decisions
-  try {
-    decisions = await optimizeImportsLossless(originals, outputDir, reportOptimizeProgress)
-  } finally {
-    hideLoading(loadingId)
-  }
-  const originalToCopy = new Map()
-  const copyToOriginal = new Map()
-  decisions.forEach((decision, index) => {
-    if (!decision.optimized) return
-    originalToCopy.set(originals[index], decision.path)
-    copyToOriginal.set(decision.path, originals[index])
-  })
-  const summary = summarizeOptimizedImports(decisions)
-  if (summary.count > 0) {
-    ElMessage.success(
-      `处理前已优化 ${summary.count} 个文件(共 ${formatFileSize(summary.inputSize)} → ${formatFileSize(summary.outputSize)});原件未修改,优化副本保存在输出文件夹`,
-    )
-  }
-  if (originalToCopy.size) {
-    payload.items.forEach((item) => {
-      const copy = originalToCopy.get(item.inputPath)
-      if (copy) item.inputPath = copy
-    })
-  }
-  return (data) => {
-    if (!copyToOriginal.size || !data) return data
-    ;(data.results || []).forEach((item) => {
-      const original = copyToOriginal.get(item.inputPath)
-      if (original) item.inputPath = original
-    })
-    ;(data.failed || []).forEach((item) => {
-      const original = copyToOriginal.get(item.path)
-      if (original) item.path = original
-    })
-    return data
-  }
-}
-
-// 导出结果就地优化的体积收益汇报（后端返回的 optimize 汇总）
-function notifyExportOptimizeSummary(data) {
-  const opt = data?.optimize
-  if (!opt || !opt.count) return
-  ElMessage.success(`导出结果已就地优化 ${opt.count} 个文件：共 ${sizeSavingText(opt.inputSize, opt.outputSize)}`)
-}
-
-async function checkExistingBookmarks() {
-  existingBookmarkCount.value = 0
-  existingBookmarkAlertVisible.value = true
-  const files = overlayFiles.value
-  if (!files.length) return
-  let count = 0
-  for (const file of files) {
-    try {
-      const result = await tauriCallQuiet('has_pdf_bookmarks', { input: file.path })
-      if (result.ok && result.data) count++
-    } catch {
-      // 忽略单个文件检查失败
-    }
-  }
-  existingBookmarkCount.value = count
-}
-
-async function clearExistingBookmarks() {
-  if (clearingBookmarks.value || evidenceListBusy.value) return
-  try {
-    await ElMessageBox.confirm(
-      `确认清除这 ${existingBookmarkCount.value} 个 PDF 文件中的已有书签吗？此操作将直接更新原文件书签。`,
-      '清除书签确认',
-      {
-        confirmButtonText: '清除书签',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-  clearingBookmarks.value = true
-  let cleared = 0
-  let failed = 0
-  let firstError = ''
-  try {
-    const files = overlayFiles.value
-    for (const file of files) {
-      try {
-        const result = await tauriCallSafe('has_pdf_bookmarks', { input: file.path })
-        if (result.ok && result.data) {
-          const rm = await tauriCallSafe('remove_pdf_bookmarks', { input: file.path })
-          if (rm.ok) {
-            cleared++
-          } else {
-            failed++
-            if (!firstError) firstError = rm.error || '清除书签失败'
-          }
-        }
-      } catch (err) {
-        failed++
-        if (!firstError) firstError = err?.message || '清除书签失败'
-      }
-    }
-    if (failed === 0 && cleared > 0) {
-      existingBookmarkCount.value = 0
-      existingBookmarkAlertVisible.value = false
-      ElMessage.success(`已清除 ${cleared} 个文件的书签`)
-    } else if (failed > 0 && cleared > 0) {
-      await checkExistingBookmarks()
-      ElMessage.warning(`已清除 ${cleared} 个文件的书签，${failed} 个失败：${firstError}`)
-    } else if (failed > 0) {
-      ElMessage.error(`清除书签失败：${firstError}`)
-    } else {
-      existingBookmarkCount.value = 0
-      existingBookmarkAlertVisible.value = false
-      ElMessage.info('未发现需要清除的书签')
-    }
-  } finally {
-    clearingBookmarks.value = false
-  }
-}
-
-useWindowFileDrop({
-  onEnter: () => {
-    evidenceDragging.value = true
-  },
-  onLeave: () => {
-    evidenceDragging.value = false
-  },
-  onDrop: handleEvidenceDrop,
-})
-
-async function selectOverlayOutputDir() {
-  const selected = await open({
-    title: '选择证据输出文件夹（仅选择文件夹）',
-    directory: true,
-  })
-  if (selected) overlayOutputDir.value = selected
-}
-
-async function openWorkbenchPath(path, fallback = '无法打开目标路径') {
-  if (path) await openPathWithFeedback(path, fallback)
-}
-
-async function openPlannedOutputDir() {
-  if (!overlayFiles.value.length) return
-  await openPathWithFeedback(plannedOutputDir.value, '无法打开文件夹')
-}
-
-async function openEvidenceFile(row) {
-  const path = row?.outputPath || row?.path
-  if (!path) return
-  await openPathWithFeedback(path, '无法打开 PDF 文件')
-}
-
-async function selectSplitReplacementOutputDir() {
-  const selected = await open({
-    title: '选择拆分输出文件夹（仅选择文件夹）',
-    directory: true,
-  })
-  if (selected) splitReplacementOutputDir.value = selected
-}
-
-function defaultSplitReplacementOutputDir() {
-  const base = overlayOutputDir.value || parentDir(overlayFiles.value[0]?.path || '.')
-  return `${base}/页眉页码替换`
-}
-
-async function refreshOverlayPageCounts() {
-  if (checkingOverlayPages.value) return
-  checkingOverlayPages.value = true
-  try {
-    for (const file of overlayFiles.value) {
-      file.statusText = '读取页数'
-      file.statusType = 'warning'
-      const result = await tauriCallQuiet('get_pdf_page_count', { input: file.path })
-      if (result.ok) {
-        file.pages = result.data
-        file.statusText = '就绪'
-        file.statusType = 'success'
-      } else {
-        file.pages = 0
-        file.statusText = '页数失败'
-        file.statusType = 'danger'
-      }
-    }
-  } finally {
-    checkingOverlayPages.value = false
-  }
-}
-
-function openHeaderFooterSettings() {
-  ensureReplacementPreset()
-  headerFooterSettingsVisible.value = true
-}
-
-function applyHeaderFooterSettings() {
-  headerFooterSettingsVisible.value = false
-  refreshPreview()
-}
-
-function applyReplacementPreset() {
-  insertHeaderFooterEnabled.value = true
-  headerInsertEnabled.value = true
-  footerInsertEnabled.value = true
-  pageNumberShowTotal.value = true
-  normalizeA4.value = false
-  a4Orientation.value = 'preserve'
-  a4ContentRotation.value = 'none'
-  a4ContentMarginMm.value = 10
-  removeAnnotations.value = false
-  cleanupHeaderHeightMm.value = 18
-  cleanupFooterHeightMm.value = 18
-  // Reset the selected file's groups to a single default each
-  const file = selectedOverlayFile.value
-  if (file) {
-    const headerGroup = createDefaultHeaderGroup()
-    headerGroup.mode = workflowMode.value === 'split' ? 'per_file' : 'filename'
-    file.headerGroups = [headerGroup]
-    file.footerTextGroups = [createDefaultFooterTextGroup()]
-    file.pageNumberGroups = [createDefaultPageNumberGroup()]
-    file.selectedHeaderGroupId = headerGroup.id
-    file.selectedFooterTextGroupId = 'ft1'
-    file.selectedPageNumberGroupId = 'pn1'
-  }
-  footerEnabled.value = true
-  footerContinuous.value = true
-  footerText.value = '{page}/{total}'
-  outputMode.value = 'files_and_merge'
-  refreshPreview()
-}
-
-function hasReplacementRule() {
-  return (
-    (insertHeaderFooterEnabled.value &&
-      (headerMode.value !== 'none' || footerInsertEnabled.value || footerEnabled.value)) ||
-    hasExistingEditRule.value ||
-    hasExistingConvertRule.value ||
-    hasExistingRemovalRule.value
-  )
-}
-
-function ensureReplacementPreset() {
-  if (!hasReplacementRule()) {
-    applyReplacementPreset()
-  }
-}
-
-/** When suffix is disabled, check if output files already exist and prompt user. */
-async function resolveSuffixConflicts(payload) {
-  if (fileSuffixEnabled.value) return payload
-  const items = payload.items || []
-  const conflicts = []
-  for (const item of items) {
-    try {
-      if (await localFileExists(item.outputPath)) conflicts.push(item)
-    } catch {
-      /* ignore check errors */
-    }
-  }
-  if (!conflicts.length) return payload
-
-  let action
-  try {
-    await ElMessageBox.confirm(`${conflicts.length} 个输出文件已存在同名文件。`, '文件名冲突', {
-      confirmButtonText: '覆盖已有文件',
-      cancelButtonText: '共存（自动加序号）',
-      distinguishCancelAndClose: true,
-      type: 'warning',
-    })
-    action = 'overwrite'
-  } catch (e) {
-    action = e === 'cancel' ? 'coexist' : null
-  }
-  if (!action) return null // user closed dialog → abort
-
-  if (action === 'coexist') {
-    for (const item of items) {
-      if (!conflicts.includes(item)) continue
-      const dot = item.outputPath.lastIndexOf('.')
-      const base = dot > 0 ? item.outputPath.slice(0, dot) : item.outputPath
-      const ext = dot > 0 ? item.outputPath.slice(dot) : '.pdf'
-      let seq = 1
-      let candidate
-      do {
-        candidate = `${base}_${seq}${ext}`
-        seq++
-      } while (await localFileExists(candidate).catch(() => false))
-      item.outputPath = candidate
-    }
-    // Also update session items
-    for (const sessionItem of payload.session?.items || []) {
-      const matched = items.find((it) => it.inputPath === sessionItem.sourcePath)
-      if (matched) sessionItem.outputPath = matched.outputPath
-    }
-  }
-  return payload
-}
-
-async function applySplitHeaderFooterReplacement() {
-  if (!canApplySplitReplacement.value) return
-  ensureReplacementPreset()
-  headerFooterSettingsVisible.value = false
-  overlaying.value = true
-  try {
-    const outputDir = splitReplacementOutputDirValue.value
-    const rules = {
-      ...currentRules.value,
-      outputMode: 'files_only',
-      mergeAfterProcessing: false,
-    }
-    overlayRows.value.forEach((file) => syncLegacyExistingElementState(file))
-    const conflictConfirmed = await checkAndConfirmKeepInsertConflicts(overlayRows.value, rules)
-    if (!conflictConfirmed) {
-      overlaying.value = false
-      return
-    }
-    let payload = buildEvidencePdfRulePayload(overlayRows.value, rules, outputDir)
-    payload = await resolveSuffixConflicts(payload)
-    if (!payload) {
-      overlaying.value = false
-      return
-    }
-    payload.optimizeOutput = optimizeSizeEnabled.value
-    const restoreInputs = await optimizePayloadInputsLossless(payload)
-    overlayRows.value.forEach((file) => {
-      file.statusText = '替换中'
-      file.statusType = 'warning'
-      file.statusDetail = ''
-    })
-
-    const result = await tauriCallSafe('apply_evidence_pdf_rules', { args: payload })
-    restoreInputs(result.ok ? result.data : null)
-    if (!result.ok) {
-      ElMessage.error(userFacingError(result.error, '证据 PDF 处理失败'))
-      overlayFiles.value.forEach((file) => {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-      })
-      return
-    }
-    notifyExportOptimizeSummary(result.data)
-
-    const successByInput = new Map((result.data.results || []).map((item) => [item.inputPath, item]))
-    const failedByInput = new Map((result.data.failed || []).map((item) => [item.path, item]))
-    overlayFiles.value.forEach((file) => {
-      const success = successByInput.get(file.path)
-      const failed = failedByInput.get(file.path)
-      if (success) {
-        file.path = success.outputPath
-        file.outputPath = success.outputPath
-        file.name = fileName(success.outputPath)
-        const warnings = success.warnings || []
-        file.statusDetail = [
-          annotationRemovalSummary([success]),
-          ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }]),
-        ]
-          .filter(Boolean)
-          .join('；')
-        file.statusText = warnings.length ? '已替换，需注意' : '已替换'
-        file.statusType = warnings.length ? 'warning' : 'success'
-      } else if (failed) {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-        file.statusDetail = userFacingError(failed.message, '处理失败', 300)
-      }
-    })
-    overlayOutputDir.value = outputDir
-    splitReplacementOutputDir.value = outputDir
-    selectedOverlayIndex.value = 0
-    previewPage.value = 1
-    refreshPreview()
-
-    const failedCount = result.data.failed?.length || 0
-    const successCount = result.data.results?.length || 0
-    const warningCount = (result.data.results || []).filter((item) => item.warnings?.length).length
-    if (result.data.cancelled) {
-      ElMessage.warning(`处理已取消，已完成 ${successCount} 个 PDF；未处理文件保持原样`)
-    } else if (failedCount) {
-      ElMessage.warning(`已替换 ${successCount} 个，失败 ${failedCount} 个`)
-    } else if (warningCount) {
-      ElMessage.warning(`已替换 ${successCount} 个 PDF，其中 ${warningCount} 个有处理提示`)
-    } else {
-      ElMessage.success(`已替换 ${successCount} 个 PDF`)
-    }
-  } catch (err) {
-    ElMessage.error(userFacingError(err?.message || err, '页眉页码替换失败'))
-  } finally {
-    overlaying.value = false
-  }
-}
-
-async function applyHeaderFooter() {
-  if (!canApplyOverlay.value) return
-  completedMergePath.value = ''
-  completedEvidencePaths.value = []
-  overlaying.value = true
-  try {
-    // Sync existingElement decisions back to legacy file properties before building payload
-    overlayRows.value.forEach((file) => syncLegacyExistingElementState(file))
-    const conflictConfirmed = await checkAndConfirmKeepInsertConflicts(overlayRows.value, currentRules.value)
-    if (!conflictConfirmed) {
-      overlaying.value = false
-      return
-    }
-    let payload = buildEvidencePdfRulePayload(
-      numberedSeparatorFiles.value,
-      numberedSeparatorRules.value,
-      overlayOutputDir.value,
-    )
-    if (numberedSeparatorMode.value) payload.session.outputRule.duplexCountBlankPages = true
-    const catalogFileSnapshot = catalogFilesForCurrentRules()
-    if (payload.merge.enabled && payload.merge.duplexSeparate && currentRules.value.duplexCountBlankPages) {
-      payload.merge.blankPageJobs = separatorPageJobs(overlayRows.value, resolvedHeaderFooter.value)
-    }
-    payload = await resolveSuffixConflicts(payload)
-    if (!payload) {
-      overlaying.value = false
-      return
-    }
-    payload.optimizeOutput = optimizeSizeEnabled.value
-    const restoreInputs = await optimizePayloadInputsLossless(payload)
-
-    overlayFiles.value.forEach((file) => {
-      file.statusText = '处理中…'
-      file.statusType = 'info'
-      file.statusDetail = ''
-    })
-
-    const overlayStartTime = Date.now()
-    overlayProgressLabel.value = ''
-    overlayProgressText.value = '正在准备…  0:00'
-    // 计时器只负责拼接耗时，文件进度文案来自后端 docsy-operation-progress 事件
-    overlayProgressTimer = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - overlayStartTime) / 1000)
-      const m = Math.floor(elapsed / 60)
-      const s = String(elapsed % 60).padStart(2, '0')
-      overlayProgressText.value = `${overlayProgressLabel.value || '正在处理…'}  ${m}:${s}`
-    }, 1000)
-
-    const startTime = Date.now()
-    const result = await tauriCallSafe('apply_evidence_pdf_rules', { args: payload })
-    restoreInputs(result.ok ? result.data : null)
-    const elapsedMs = Date.now() - startTime
-    window.clearInterval(overlayProgressTimer)
-    overlayProgressTimer = null
-    overlayProgressText.value = ''
-    if (!result.ok) {
-      ElMessage.error(userFacingError(result.error, 'PDF 处理失败'))
-      overlayFiles.value.forEach((file) => {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-      })
-      return
-    }
-    notifyExportOptimizeSummary(result.data)
-
-    const successByInput = new Map((result.data.results || []).map((item) => [item.inputPath, item]))
-    const failedByInput = new Map((result.data.failed || []).map((item) => [item.path, item]))
-    overlayFiles.value.forEach((file) => {
-      const success = successByInput.get(file.path)
-      const failed = failedByInput.get(file.path)
-      if (success) {
-        file.outputPath = success.outputPath
-        const warnings = success.warnings || []
-        file.statusDetail = [
-          annotationRemovalSummary([success]),
-          ...formatProcessingWarningSummary([{ inputPath: file.path, warnings }]),
-        ]
-          .filter(Boolean)
-          .join('；')
-        file.statusText = warnings.length ? '完成，需注意' : '完成'
-        file.statusType = warnings.length ? 'warning' : 'success'
-      } else if (failed) {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-        file.statusDetail = userFacingError(failed.message, '处理失败', 300)
-      }
-    })
-
-    const failedCount = result.data.failed?.length || 0
-    const successCount = result.data.results?.length || 0
-    const warningCount = (result.data.results || []).filter((item) => item.warnings?.length).length
-    const merge = result.data.merge
-    completedMergePath.value = merge?.status === 'done' ? merge.outputPath || '' : ''
-    if (workflowMode.value === 'merge' && completedMergePath.value) {
-      try {
-        const duplex = Boolean(payload.merge?.duplexSeparate)
-        const count = await tauriCallQuiet('get_pdf_page_count', { input: completedMergePath.value })
-        if (!count.ok) throw new Error('无法读取合并 PDF 的总页数')
-        const rows = catalogFromMerge(
-          result.data.results || [],
-          catalogFileSnapshot,
-          duplex,
-          count.data,
-          Boolean(payload.session?.outputRule?.duplexCountBlankPages),
-        )
-        const catalog = await tauriCallSafe('export_merged_evidence_catalog', {
-          mergedPath: completedMergePath.value,
-          rows,
-        })
-        if (!catalog.ok) throw new Error(userFacingError(catalog.error, '目录保存失败'))
-        ElNotification({
-          title: '证据目录已生成',
-          message: `目录与合并 PDF 保存在同一文件夹：${catalog.data}`,
-          type: 'success',
-          duration: 0,
-        })
-      } catch (error) {
-        ElNotification({
-          title: '合并完成，但目录未生成',
-          message: error.message || '无法核对页码',
-          type: 'warning',
-          duration: 0,
-        })
-      }
-    }
-    completedEvidencePaths.value =
-      merge?.status === 'done' && merge.outputMode === 'merge_only'
-        ? []
-        : (result.data.results || []).map((item) => item.outputPath).filter(Boolean)
-
-    // 诊断日志：记录处理结果
-    diagLog.info(
-      'processing.result',
-      `处理完成 ${successCount}/${successCount + failedCount} (${(elapsedMs / 1000).toFixed(1)}s)`,
-      {
-        elapsedMs,
-        successCount,
-        failedCount,
-        warningCount,
-        results: (result.data.results || []).map((r) => ({
-          file: r.inputPath?.split(/[/\\]/).pop(),
-          warnings: r.warnings,
-        })),
-        failed: (result.data.failed || []).map((f) => ({
-          file: f.path?.split(/[/\\]/).pop(),
-          error: f.message?.slice(0, 100),
-        })),
-        rules: {
-          cleanupHeaderEnabled: currentRules.value.cleanupHeaderEnabled,
-          cleanupFooterEnabled: currentRules.value.cleanupFooterEnabled,
-          headerMode: currentRules.value.headerMode,
-          headerInsertEnabled: currentRules.value.headerInsertEnabled,
-        },
-      },
-    )
-    // 收集所有有 warning 的文件的具体提示
-    const warningDetails = formatProcessingWarningSummary(result.data.results || [])
-    const annotationSummary = annotationRemovalSummary(result.data.results || [])
-    if (annotationSummary)
-      ElNotification({ title: '批注清理结果', message: annotationSummary, type: 'info', duration: 0 })
-
-    if (result.data.cancelled) {
-      ElNotification({
-        title: '处理已取消',
-        message: `已完成 ${successCount} 个 PDF；未处理文件保持原样`,
-        type: 'warning',
-        duration: 0,
-      })
-      return
-    }
-
-    if (merge?.status === 'done') {
-      const cleanupText =
-        merge.outputMode === 'merge_only' ? `，已清理 ${merge.removedIntermediates || 0} 个中间副本` : ''
-      const msg = `已完成 ${successCount} 个 PDF，并已合并${cleanupText}`
-      ElNotification({ title: '处理完成', message: msg, type: 'success', duration: 0 })
-      if (warningDetails.length) {
-        ElNotification({
-          title: '处理提示（已汇总）',
-          message: warningDetails.join('\n'),
-          type: 'warning',
-          duration: 0,
-        })
-      }
-    } else if (failedCount) {
-      ElMessage.warning(`已完成 ${successCount} 个，失败 ${failedCount} 个`)
-    } else if (warningDetails.length) {
-      ElNotification({
-        title: `已完成 ${successCount} 个 PDF（提示已汇总）`,
-        message: warningDetails.join('\n'),
-        type: 'warning',
-        duration: 0,
-      })
-    } else if (merge?.status === 'skipped') {
-      ElMessage.warning(`已完成 ${successCount} 个 PDF，${merge.message || '未合并'}`)
-    } else {
-      ElMessage.success(`已完成 ${successCount} 个 PDF`)
-    }
-  } catch (err) {
-    window.clearInterval(overlayProgressTimer)
-    overlayProgressTimer = null
-    overlayProgressText.value = ''
-    ElMessage.error(userFacingError(err?.message || err, 'PDF 处理失败'))
-    overlayFiles.value.forEach((file) => {
-      file.statusText = '失败'
-      file.statusType = 'danger'
-    })
-  } finally {
-    overlaying.value = false
-  }
-}
-
-const { displayRowFooter } = useEvidencePdfExistingEditing({
-  editingHeaderPath,
-  editingFooterPath,
-  editingExistingHeaderPath,
-  editingExistingFooterPath,
-  editingExistingPageNumberPath,
-  insertHeaderFooterEnabled,
-  headerInsertEnabled,
-  headerMode,
-  footerInsertEnabled,
-  footerEnabled,
-  footerContinuous,
-  totalOverlayPages,
-  currentRules,
-  workflowMode,
-  footerText,
-  hasExistingHeader,
-  hasExistingFooter,
-  hasExistingPageNumber,
-  fileExistingStatus,
-  refreshPreview,
-})
 function hasExistingHeaderFooter(row) {
   return hasExistingHeader(row) || hasExistingFooter(row) || hasExistingPageNumber(row)
 }
@@ -4679,123 +3507,8 @@ function openExistingElements(filter = 'all') {
   existingElementsVisible.value = true
 }
 
-async function finishQuickCleanupPipeline() {
-  // Check if anything was marked for deletion
-  const deleteCount = overlayFiles.value.reduce(
-    (sum, file) => sum + (file.existingElements || []).filter((e) => e.decision === 'delete').length,
-    0,
-  )
-  if (!deleteCount) {
-    ElMessage.info('未选择删除任何内容')
-    return
-  }
-
-  // Step 3: Confirm
-  try {
-    await ElMessageBox.confirm(
-      `将删除 ${deleteCount} 项已确认的页眉、页脚或页码。不会遮盖正文；无法可靠删除的内容会保留并提示。处理后的文件将放在源文件旁边的 _cleaned 文件夹中。`,
-      '确认删除页眉页脚',
-      { confirmButtonText: '执行删除', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-
-  // Step 4: Auto-set output to _cleaned subfolder next to source files
-  const firstFile = overlayFiles.value[0]
-  if (!firstFile?.path) return
-  const sourceDir = parentDir(firstFile.path)
-  const outputDir = `${sourceDir}/_cleaned`
-
-  // Step 5: Sync element decisions to legacy flags the payload builder needs
-  overlayFiles.value.forEach((file) => syncLegacyExistingElementState(file))
-
-  // Step 6: Process with minimal settings (only delete, no new headers/footers)
-  quickCleanupRunning.value = true
-  overlaying.value = true
-  try {
-    const hasHeaderDelete = overlayFiles.value.some((f) =>
-      (f.existingElements || []).some((e) => e.kind === 'header' && e.decision === 'delete'),
-    )
-    const hasFooterDelete = overlayFiles.value.some((f) =>
-      (f.existingElements || []).some(
-        (e) => (e.kind === 'footerText' || e.kind === 'pageNumber') && e.decision === 'delete',
-      ),
-    )
-    const cleanupRules = {
-      headerMode: 'none',
-      headerInsertEnabled: false,
-      footerInsertEnabled: false,
-      pageNumberEnabled: false,
-      footerEnabled: false,
-      normalizeA4: false,
-      removeAnnotations: false,
-      outputMode: 'files_only',
-      cleanupHeaderEnabled: hasHeaderDelete,
-      cleanupFooterEnabled: hasFooterDelete,
-      cleanupHeaderHeightMm: cleanupHeaderHeightMm.value,
-      cleanupFooterHeightMm: cleanupFooterHeightMm.value,
-    }
-    const payload = buildEvidencePdfRulePayload(overlayRows.value, cleanupRules, outputDir)
-    payload.optimizeOutput = optimizeSizeEnabled.value
-    const restoreInputs = await optimizePayloadInputsLossless(payload)
-    overlayRows.value.forEach((file) => {
-      file.statusText = '处理中'
-      file.statusType = 'warning'
-      file.statusDetail = ''
-    })
-
-    const result = await tauriCallSafe('apply_evidence_pdf_rules', { args: payload })
-    restoreInputs(result.ok ? result.data : null)
-    if (!result.ok) {
-      ElMessage.error(userFacingError(result.error, '页眉页脚删除失败'))
-      overlayFiles.value.forEach((file) => {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-      })
-      return
-    }
-    notifyExportOptimizeSummary(result.data)
-
-    const successByInput = new Map((result.data.results || []).map((item) => [item.inputPath, item]))
-    const failedByInput = new Map((result.data.failed || []).map((item) => [item.path, item]))
-    overlayFiles.value.forEach((file) => {
-      const success = successByInput.get(file.path)
-      const failed = failedByInput.get(file.path)
-      if (success) {
-        file.outputPath = success.outputPath
-        file.statusText = '已完成'
-        file.statusType = 'success'
-        file.statusDetail = formatProcessingWarningSummary([
-          { inputPath: file.path, warnings: success.warnings || [] },
-        ]).join('；')
-      } else if (failed) {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-        file.statusDetail = userFacingError(failed.message, '处理失败', 300)
-      }
-    })
-
-    const successCount = result.data.results?.length || 0
-    const failedCount = result.data.failed?.length || 0
-    if (result.data.cancelled) {
-      ElMessage.warning(`删除已取消，已完成 ${successCount} 个 PDF；未处理文件保持原样`)
-    } else if (failedCount) {
-      ElMessage.warning(`已完成 ${successCount} 个，失败 ${failedCount} 个。输出文件夹：${outputDir}`)
-    } else {
-      ElMessage.success(`已完成 ${successCount} 个 PDF，输出文件夹：${outputDir}`)
-    }
-  } catch (err) {
-    ElMessage.error(userFacingError(err?.message || err, '页眉页脚删除失败'))
-  } finally {
-    quickCleanupRunning.value = false
-    overlaying.value = false
-  }
-}
-
 function handleJumpToSettings(kind) {
   existingElementsVisible.value = false
-  // Ensure the target section toggle is on
   if (kind === 'header') headerInsertEnabled.value = true
   else if (kind === 'footerText') footerInsertEnabled.value = true
   else if (kind === 'pageNumber') footerEnabled.value = true
@@ -4908,20 +3621,18 @@ async function checkAndConfirmKeepInsertConflicts(files, rules) {
 }
 
 async function previewExistingElement(row) {
-  // Previewing closes the dialog; do not let that trigger the quick-cleanup pipeline
-  quickCleanupPipeline = false
   const index = overlayFiles.value.findIndex((file) => file.path === row.file.path)
   if (index < 0) return
   selectedOverlayIndex.value = index
   await nextTick()
   if (selectedOverlayFile.value?.path !== row.file.path) return
   previewPage.value = Math.min(previewMaxPage.value, Math.max(1, Number(row.element.pageStart || 1)))
-  selectedFooterCandidateKey.value = row.element.id
   truePreview.value = null
   refreshPreview()
 }
 
 function keepAllExistingElements() {
+  if (isWorkbenchBusy.value) return
   let count = 0
   for (const file of overlayFiles.value) {
     for (const el of file.existingElements || []) {
@@ -4943,6 +3654,7 @@ function keepAllExistingElements() {
 }
 
 function ignoreAllExistingElements() {
+  if (isWorkbenchBusy.value) return
   let count = 0
   for (const file of overlayFiles.value) {
     for (const el of file.existingElements || []) {
@@ -4963,223 +3675,83 @@ function ignoreAllExistingElements() {
   }
 }
 
-async function immediateDeleteExistingHeaderFooter() {
-  if (!overlayFiles.value.length) {
-    ElMessage.info('请先导入 PDF 文件')
-    return
-  }
-  // Ensure detection is done
-  if (!hasDetectedExistingHeaderFooter.value) {
-    await detectAllHeaderFooter({ silent: true })
-  }
-  if (!hasDetectedExistingHeaderFooter.value) {
-    ElMessage.info('未检测到现有页眉页脚或页码')
-    return
-  }
-  // Check if any elements have been decided
-  const hasDecision = overlayFiles.value.some((file) => (file.existingElements || []).some((el) => el.decision))
-  if (!hasDecision) {
-    // No decisions yet — prompt user to decide first
-    try {
-      await ElMessageBox.confirm(
-        '尚未确认任何页眉页脚内容。请先使用"一键保留"或"一键忽略"确认检测结果，然后再执行删除。',
-        '需要先确认',
-        { confirmButtonText: '打开确认面板', cancelButtonText: '取消', type: 'info' },
-      )
-      existingElementsFilter.value = 'all'
-      existingElementsVisible.value = true
-    } catch {
-      // user cancelled
-    }
-    return
-  }
-  // Has decisions — ask user what to do
-  let action
-  try {
-    action = await ElMessageBox.confirm('请选择操作方式：', '删除已确认的页眉页脚', {
-      confirmButtonText: '立即删除',
-      cancelButtonText: '标记删除',
-      distinguishCancelAndClose: true,
-      type: 'warning',
-    })
-    action = 'immediate'
-  } catch (e) {
-    action = e === 'cancel' ? 'mark' : null
-  }
-  if (!action) return
-  if (action === 'mark') {
-    await markRemoveExistingHeaderFooter()
-    return
-  }
-  // Immediate delete — reuse quickCleanup logic
-  await executeImmediateDelete()
-}
+const {
+  selectOverlayFiles,
+  handleEvidenceDrop,
+  addManualEvidencePdf,
+  loadEvidenceFiles,
+  checkExistingBookmarks,
+  clearExistingBookmarks,
+  selectOverlayOutputDir,
+  openWorkbenchPath,
+  openPlannedOutputDir,
+  openEvidenceFile,
+  refreshOverlayPageCounts,
+  // eslint-disable-next-line no-unused-vars
+  resolveSuffixConflicts,
+  applyHeaderFooter,
+  exportEvidenceCatalog,
+  deepDetectAllHeaderFooter,
+  markRemoveExistingHeaderFooter,
+  immediateDeleteExistingHeaderFooter,
+  // eslint-disable-next-line no-unused-vars
+  executeImmediateDelete,
+} = useEvidenceExecution({
+  workflowMode,
+  stage,
+  overlayFiles,
+  overlayRows,
+  failedDocumentImports,
+  overlayOutputDir,
+  plannedOutputDir,
+  selectedOverlayIndex,
+  mergedImportPlan,
+  mergedImportPlans,
+  completedMergePath,
+  completedEvidencePaths,
+  existingBookmarkCount,
+  existingBookmarkAlertVisible,
+  optimizeSizeEnabled,
+  outputMode,
+  duplexSeparate,
+  duplexCountBlankPages,
+  fileSuffixEnabled,
+  cleanupHeaderHeightMm,
+  cleanupFooterHeightMm,
+  existingElementsFilter,
+  existingElementsVisible,
+  truePreview,
+  imageImportDialog,
+  currentRules,
+  numberedSeparatorMode,
+  numberedSeparatorFiles,
+  numberedSeparatorRules,
+  resolvedHeaderFooter,
+  canApplyOverlay,
+  hasDetectedExistingHeaderFooter,
+  busyState,
+  detectAllHeaderFooter,
+  fileExistingStatus,
+  hasExistingHeader,
+  hasExistingFooter,
+  hasExistingPageNumber,
+  hasExistingHeaderFooter,
+  syncLegacyExistingElementState,
+  checkAndConfirmKeepInsertConflicts,
+  catalogFilesForCurrentRules,
+  importMergedPdfAsEvidence,
+  refreshPreview,
+})
 
-async function executeImmediateDelete() {
-  const deleteCount = overlayFiles.value.reduce(
-    (sum, file) => sum + (file.existingElements || []).filter((e) => e.decision === 'delete').length,
-    0,
-  )
-  if (!deleteCount) {
-    ElMessage.info('没有标记为删除的内容')
-    return
-  }
-
-  try {
-    await ElMessageBox.confirm(
-      `将立即删除 ${deleteCount} 项已确认的页眉页脚内容。处理后的文件将放在源文件旁边的 _cleaned 文件夹中。`,
-      '确认立即删除',
-      { confirmButtonText: '执行删除', cancelButtonText: '取消', type: 'warning' },
-    )
-  } catch {
-    return
-  }
-
-  const firstFile = overlayFiles.value[0]
-  if (!firstFile?.path) return
-  const sourceDir = parentDir(firstFile.path)
-  const outputDir = `${sourceDir}/_cleaned`
-
-  overlayFiles.value.forEach((file) => syncLegacyExistingElementState(file))
-
-  quickCleanupRunning.value = true
-  overlaying.value = true
-  try {
-    const hasHeaderDelete = overlayFiles.value.some((f) =>
-      (f.existingElements || []).some((e) => e.kind === 'header' && e.decision === 'delete'),
-    )
-    const hasFooterDelete = overlayFiles.value.some((f) =>
-      (f.existingElements || []).some(
-        (e) => (e.kind === 'footerText' || e.kind === 'pageNumber') && e.decision === 'delete',
-      ),
-    )
-    const cleanupRules = {
-      headerMode: 'none',
-      headerInsertEnabled: false,
-      footerInsertEnabled: false,
-      pageNumberEnabled: false,
-      footerEnabled: false,
-      normalizeA4: false,
-      removeAnnotations: false,
-      outputMode: 'files_only',
-      cleanupHeaderEnabled: hasHeaderDelete,
-      cleanupFooterEnabled: hasFooterDelete,
-      cleanupHeaderHeightMm: cleanupHeaderHeightMm.value,
-      cleanupFooterHeightMm: cleanupFooterHeightMm.value,
-    }
-    const payload = buildEvidencePdfRulePayload(overlayRows.value, cleanupRules, outputDir)
-    payload.optimizeOutput = optimizeSizeEnabled.value
-    const restoreInputs = await optimizePayloadInputsLossless(payload)
-    overlayRows.value.forEach((file) => {
-      file.statusText = '处理中'
-      file.statusType = 'warning'
-      file.statusDetail = ''
-    })
-
-    const result = await tauriCallSafe('apply_evidence_pdf_rules', { args: payload })
-    restoreInputs(result.ok ? result.data : null)
-    if (!result.ok) {
-      ElMessage.error(userFacingError(result.error, '页眉页脚删除失败'))
-      overlayFiles.value.forEach((file) => {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-      })
-      return
-    }
-    notifyExportOptimizeSummary(result.data)
-
-    const successByInput = new Map((result.data.results || []).map((item) => [item.inputPath, item]))
-    const failedByInput = new Map((result.data.failed || []).map((item) => [item.path, item]))
-    overlayFiles.value.forEach((file) => {
-      const success = successByInput.get(file.path)
-      const failed = failedByInput.get(file.path)
-      if (success) {
-        file.outputPath = success.outputPath
-        file.statusText = '已完成'
-        file.statusType = 'success'
-        file.statusDetail = formatProcessingWarningSummary([
-          { inputPath: file.path, warnings: success.warnings || [] },
-        ]).join('；')
-      } else if (failed) {
-        file.statusText = '失败'
-        file.statusType = 'danger'
-        file.statusDetail = userFacingError(failed.message, '处理失败', 300)
-      }
-    })
-
-    const successCount = result.data.results?.length || 0
-    const failedCount = result.data.failed?.length || 0
-    if (result.data.cancelled) {
-      ElMessage.warning(`删除已取消，已完成 ${successCount} 个 PDF；未处理文件保持原样`)
-    } else if (failedCount) {
-      ElMessage.warning(`已完成 ${successCount} 个，失败 ${failedCount} 个。输出文件夹：${outputDir}`)
-    } else {
-      ElMessage.success(`已完成 ${successCount} 个 PDF，输出文件夹：${outputDir}`)
-    }
-  } catch (err) {
-    ElMessage.error(userFacingError(err?.message || err, '页眉页脚删除失败'))
-  } finally {
-    quickCleanupRunning.value = false
-    overlaying.value = false
-  }
-}
-
-async function deepDetectAllHeaderFooter() {
-  if (!overlayFiles.value.length) {
-    ElMessage.info('请先导入 PDF 文件')
-    return
-  }
-  deepDetecting.value = true
-  try {
-    await detectAllHeaderFooter({ silent: false })
-  } finally {
-    deepDetecting.value = false
-  }
-}
-
-async function markRemoveExistingHeaderFooter() {
-  const targets = overlayFiles.value.filter(hasExistingHeaderFooter)
-  if (!targets.length) {
-    ElMessage.info('当前列表没有检测到现有页眉页脚')
-    return
-  }
-  try {
-    await ElMessageBox.confirm(
-      '将标记删除已确认的现有页眉、页脚和页码。不会遮盖正文；无法可靠删除的内容会保留并提示。是否插入新内容由当前设置决定。',
-      '删除现有页眉页脚',
-      {
-        confirmButtonText: '标记删除',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-  targets.forEach((file) => {
-    ;(file.existingElements || []).forEach((element) => {
-      element.decision = 'delete'
-    })
-    syncLegacyExistingElementState(file)
-    if (hasExistingHeader(file)) {
-      file.removeExistingHeader = true
-      file.existingHeaderEdited = false
-    }
-    if (hasExistingFooter(file)) {
-      file.removeExistingFooter = true
-      file.existingFooterEdited = false
-    }
-    if (hasExistingPageNumber(file)) {
-      file.removeExistingPageNumber = true
-      file.existingPageNumberEdited = false
-    }
-    const status = fileExistingStatus(file)
-    file.statusText = status.text
-    file.statusType = status.type
-  })
-  truePreview.value = null
-  refreshPreview()
-}
+useWindowFileDrop({
+  onEnter: () => {
+    evidenceDragging.value = true
+  },
+  onLeave: () => {
+    evidenceDragging.value = false
+  },
+  onDrop: handleEvidenceDrop,
+})
 
 function sourceRangeText(row) {
   if (!row.sourcePageStart || !row.sourcePageEnd) return '-'
@@ -5202,13 +3774,12 @@ function sortOverlayFiles({ prop, order }) {
   refreshPreview()
 }
 
-function overlaySortValue(row, prop, index) {
+function overlaySortValue(row, prop) {
   if (prop === 'header')
     return contentRowsForFile(row)
       .filter((item) => item.kind === 'header' && item.source === 'new')
       .map((item) => contentRowDisplayText(item, row))
       .join(' ')
-  if (prop === 'footer') return displayRowFooter(row, index)
   if (prop === 'pages') return Number(row?.pages || 0)
   if (prop === 'pageRange') return Number(row?.pageStart || 0)
   if (prop === 'sourceRange') return Number(row?.sourcePageStart || 0)
@@ -5292,7 +3863,7 @@ function mergedReorderRowClass({ rowIndex }) {
 }
 
 function clearEvidenceFiles() {
-  if (evidenceListBusy.value || truePreviewLoading.value || quickCleanupRunning.value) return
+  if (evidenceListBusy.value || truePreviewLoading.value) return
   overlayFiles.value = []
   failedDocumentImports.value = []
   mergedImportPlan.value = null
@@ -5304,12 +3875,10 @@ function clearEvidenceFiles() {
   previewPage.value = 1
   previewData.value = {}
   overlayOutputDir.value = ''
-  splitReplacementOutputDir.value = ''
   existingBookmarkCount.value = 0
   existingBookmarkAlertVisible.value = true
   editUndoStack.value = []
   editRedoStack.value = []
-  headerFooterSettingsVisible.value = false
   existingElementsVisible.value = false
   splitCleanupVisible.value = false
   splitOptionsVisible.value = false
@@ -5328,6 +3897,11 @@ function removeOverlayFile(index) {
     index < selected ? selected - 1 : selected,
     Math.max(0, overlayFiles.value.length - 1),
   )
+  if (!overlayFiles.value.length) {
+    existingBookmarkCount.value = 0
+  } else if (existingBookmarkCount.value > 0) {
+    void checkExistingBookmarks()
+  }
   refreshPreview()
 }
 
@@ -5449,295 +4023,81 @@ function catalogFilesForCurrentRules() {
   })
 }
 
-async function exportEvidenceCatalog() {
-  if (exportingCatalog.value || evidenceListBusy.value) return
-  exportingCatalog.value = true
-  try {
-    if (failedDocumentImports.value.length) throw new Error('有文件导入失败，请先处理或移除失败项')
-    checkingOverlayPages.value = true
+const filePageRangeMap = computed(() => {
+  const result = new Map()
+  const files = overlayRows.value
+  if (!files.length) return result
+  const includeBlankPages =
+    workflowMode.value === 'merge' &&
+    outputMode.value !== 'files_only' &&
+    duplexSeparate.value &&
+    duplexCountBlankPages.value
+  let catalogList = null
+  if (workflowMode.value === 'merge' && outputMode.value !== 'files_only') {
     try {
-      for (const file of overlayFiles.value) {
-        const result = await tauriCallQuiet('get_pdf_page_count', { input: file.path })
-        if (!result.ok || !Number.isInteger(Number(result.data)) || Number(result.data) <= 0) {
-          file.pages = 0
-          throw new Error(`无法读取 ${file.name} 的页数，请检查文件后重试`)
-        }
-        file.pages = Number(result.data)
-      }
-    } finally {
-      checkingOverlayPages.value = false
+      catalogList = catalogRows(files, includeBlankPages)
+    } catch {
+      catalogList = null
     }
-    const rows = catalogRows(
-      catalogFilesForCurrentRules(),
-      outputMode.value !== 'files_only' && duplexSeparate.value && duplexCountBlankPages.value,
-    )
-    const sourcePaths = overlayFiles.value.flatMap((file) =>
-      [file.path, file.sourcePath, ...(file.sourcePaths || [])].filter(Boolean),
-    )
-    const path = await save({ defaultPath: '证据目录.docx', filters: [{ name: 'Word 文档', extensions: ['docx'] }] })
-    if (!path) return
-    const result = await tauriCallSafe('export_evidence_catalog', { outputPath: path, rows, sourcePaths })
-    if (!result.ok) throw new Error(userFacingError(result.error, '导出失败'))
-    ElMessage.success('已按当前列表导出目录；合并设置或列表改变后请重新导出')
-  } catch (error) {
-    ElMessage.error(error.message || '证据目录导出失败')
-  } finally {
-    exportingCatalog.value = false
   }
-}
+  files.forEach((file, index) => {
+    if (!file.pages) {
+      result.set(file.path, '—')
+      return
+    }
+    const physical =
+      workflowMode.value === 'merge' && outputMode.value !== 'files_only'
+        ? catalogList?.[index]?.pageRange || '页数待确认'
+        : `${file.pageStart || 1}–${file.pageEnd || Number(file.pageStart || 1) + file.pages - 1}`
+    const records = resolvedHeaderFooter.value[index]?.records || []
+    const pageStart = resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart || 1
+    const ranges = [
+      ...new Set(
+        records
+          .filter((record) => record.kind === 'pageNumber')
+          .map((record) => catalogNumberRange(record.overlays, pageStart))
+          .filter(Boolean),
+      ),
+    ]
+    result.set(file.path, ranges.length ? `${ranges.join('；')}（${physical}）` : physical)
+  })
+  return result
+})
 
 function filePageRangeText(file) {
-  if (!file.pages) return '—'
-  let physical
-  try {
-    const index = overlayRows.value.indexOf(file)
-    physical =
-      workflowMode.value === 'merge' && outputMode.value !== 'files_only'
-        ? catalogRows(overlayRows.value, duplexSeparate.value)[index]?.pageRange
-        : `${file.pageStart || 1}–${file.pageEnd || Number(file.pageStart || 1) + file.pages - 1}`
-  } catch {
-    physical = '页数待确认'
-  }
-  const index = overlayRows.value.indexOf(file)
-  const rangeFile = { ...file, pageStart: resolvedHeaderFooter.value[index]?.job.pageStart || file.pageStart }
-  const ranges = [
-    ...new Set(
-      contentRowsForFile(file)
-        .filter((row) => row.source === 'new' && row.kind === 'pageNumber')
-        .map((row) => contentRowNumberRange(row, rangeFile))
-        .filter(Boolean),
-    ),
-  ]
-  return ranges.length ? `${ranges.join('；')}（${physical}）` : physical
+  return filePageRangeMap.value.get(file.path) || '—'
 }
 
-function finishMainColumnContentEdit(row) {
-  // Find the currently editing content row by id prefix
-  const rowPrefix = `${row.path}|`
-  if (!editingContentRowId.value.startsWith(rowPrefix)) return
-  const crId = editingContentRowId.value.slice(rowPrefix.length)
-  // Rebuild rows to find the matching content row
-  const index = overlayRows.value.findIndex((item) => item.path === row.path)
-  const rows = contentRowsForFile(row, index)
-  const cr = rows.find((r) => r.id === crId)
-  if (cr && cr.source === 'existing') {
-    // Blur on an existing row discards the edit (恢复原文)
-    clearContentRowEdit()
-  } else if (cr) {
-    finishContentRowEdit(row, cr)
-  } else {
-    clearContentRowEdit()
-  }
-}
-
-/** Discard an in-progress edit (existing rows blur outside → 放弃编辑). */
-function cancelContentRowEdit() {
-  clearContentRowEdit()
-}
-
-function startContentRowEdit(row, cr) {
-  // Cancel any existing edit first
-  clearContentRowEdit()
-  editingContentRowId.value = `${row.path}|${cr.id}`
-  editingContentRowKind.value = cr.kind
-  if (cr.source === 'existing') {
-    editingContentRowValue.value = cr.element?.editedText || cr.element?.detectedText || ''
-  } else if (cr.kind === 'pageNumber') {
-    // Show template in edit mode
-    editingContentRowValue.value =
-      cr.group?.filePageNumberOverrides?.[filenameHeaderKey(row)] ?? cr.group?.template ?? '{page}/{total}'
-  } else {
-    editingContentRowValue.value = cr.text || ''
-  }
-}
-
-function finishContentRowEdit(row, cr) {
-  const value = String(editingContentRowValue.value ?? '').trim()
-  if (cr.source === 'new') {
-    finishNewContentRowEdit(row, cr, value)
-  } else {
-    finishExistingContentRowEdit(row, cr, value)
-  }
-  clearContentRowEdit()
-  refreshPreview()
-}
-
-function finishNewContentRowEdit(row, cr, value) {
-  if (cr.kind === 'header' && !String(value || '').trim()) {
-    ElMessage.warning('页眉不能为空，请输入文字或关闭页眉')
-    return
-  }
-  // Fallback: if group reference is stale (e.g. groups array was rebuilt),
-  // resolve it from the file's current groups.
-  const currentGroups = globalApplyEnabled.value
-    ? { header: globalHeaderGroups, footerText: globalFooterTextGroups, pageNumber: globalPageNumberGroups }[cr.kind]
-        .value
-    : groupsFor(row, cr.kind)
-  if (cr.group?.id && !currentGroups.some((item) => item.id === cr.group.id)) {
-    ElMessage.warning('该规则已变化，请重新选择后编辑')
-    return
-  }
-  let group =
-    currentGroups.find((item) => item.id === cr.group?.id) || selectedGroupFor(row, cr.kind) || currentGroups[0]
-  if (!group) {
-    // No groups exist for this kind — auto-create a default one
-    if (cr.kind === 'header') {
-      group = createDefaultHeaderGroup()
-      row.headerGroups = [group]
-      row.selectedHeaderGroupId = group.id
-    } else if (cr.kind === 'footerText') {
-      group = createDefaultFooterTextGroup()
-      row.footerTextGroups = [group]
-      row.selectedFooterTextGroupId = group.id
-    } else {
-      group = createDefaultPageNumberGroup()
-      row.pageNumberGroups = [group]
-      row.selectedPageNumberGroupId = group.id
-    }
-  }
-  // Record old value for undo
-  const oldValue =
-    cr.kind === 'header' ? cr.text : cr.kind === 'pageNumber' ? group.template || '{page}/{total}' : group.text || ''
-  const oldGroup = cloneData(group)
-  const oldHeader = row.header
-  if (cr.kind === 'header') {
-    group.fileHeaderOverrides = { ...(group.fileHeaderOverrides || {}), [filenameHeaderKey(row)]: value }
-  } else if (cr.kind === 'footerText') {
-    group.fileFooterOverrides = { ...(group.fileFooterOverrides || {}), [filenameHeaderKey(row)]: value }
-  } else if (cr.kind === 'pageNumber') {
-    if (!value.includes('{page}') && !value.includes('{range}')) {
-      ElMessage.warning('页码模板必须包含 {page} 或 {range} 占位符')
-      return
-    }
-    group.filePageNumberOverrides = { ...(group.filePageNumberOverrides || {}), [filenameHeaderKey(row)]: value }
-  }
-  pushEditUndo({
-    type: 'group',
-    filePath: row.path,
-    kind: cr.kind,
-    groupId: group.id,
-    global: globalApplyEnabled.value,
-    oldGroup,
-    newGroup: cloneData(group),
-    oldHeader,
-    newHeader: row.header,
-    oldValue,
-    newValue: value,
-  })
-  // Force Vue reactivity: ref([]) doesn't track deep property mutations,
-  // so we trigger a shallow update to make the table re-render.
-  overlayFiles.value = [...overlayFiles.value]
-}
-
-function finishExistingContentRowEdit(row, cr, value) {
-  const element = cr.element
-  if (!element) return
-  const original = element.detectedText || ''
-  const oldDecision = element.decision
-  const oldEditedText = element.editedText || element.detectedText || ''
-  if (!value) {
-    // Empty → mark delete
-    element.decision = 'delete'
-    element.editedText = ''
-  } else if (value !== original) {
-    // Changed → mark edit
-    element.decision = 'edit'
-    element.editedText = value
-    // Also update legacy fields
-    if (cr.kind === 'header') {
-      row.existingHeaderText = value
-      row.existingHeaderEdited = true
-      if (element.source !== 'artifact') row.convertPlainHeader = true
-    } else if (cr.kind === 'footerText') {
-      row.existingFooterText = value
-      row.existingFooterEdited = true
-      if (element.source !== 'artifact') row.convertPlainFooter = true
-    } else {
-      row.existingPageNumberText = value
-      row.existingPageNumberEdited = true
-      if (element.source !== 'artifact') row.convertPlainPageNumber = true
-    }
-  }
-  syncLegacyExistingElementState(row)
-  const status = fileExistingStatus(row)
-  row.statusText = status.text
-  row.statusType = status.type
-  // Record for undo
-  const newDecision = element.decision
-  const newEditedText = element.editedText || element.detectedText || ''
-  if (newDecision !== oldDecision || newEditedText !== oldEditedText) {
-    pushEditUndo({
-      type: 'element',
-      filePath: row.path,
-      kind: cr.kind,
-      elementId: element.id,
-      oldDecision,
-      oldValue: oldEditedText,
-      newDecision,
-      newValue: newEditedText,
-    })
-  }
-  // Force Vue reactivity for deep property mutations
-  overlayFiles.value = [...overlayFiles.value]
-}
-
-function cancelExistingDecision(row, cr) {
-  if (evidenceListBusy.value) return
-  const element = cr.element
-  if (!element) return
-  element.decision = 'keep'
-  element.editedText = element.detectedText
-  syncLegacyExistingElementState(row)
-  const status = fileExistingStatus(row)
-  row.statusText = status.text
-  row.statusType = status.type
-  refreshPreview()
-  overlayFiles.value = [...overlayFiles.value]
-}
-
-async function removeContentRowNew(row, cr) {
-  if (evidenceListBusy.value) return
-  if (!cr.group || contentGroupCount(row, cr.kind) <= 1) return
-  if (globalApplyEnabled.value) {
-    try {
-      await ElMessageBox.confirm('这是一条全局规则，删除后会影响全部证据。是否继续？', '删除全局规则', {
-        confirmButtonText: '删除规则',
-        cancelButtonText: '取消',
-        type: 'warning',
-      })
-    } catch {
-      return
-    }
-  }
-  removeGroupFromFile(row, cr.kind, cr.group.id)
-}
-
-async function removeContentRowExisting(row, cr) {
-  if (evidenceListBusy.value) return
-  const element = cr.element
-  if (!element) return
-  try {
-    await ElMessageBox.confirm('确认删除该条已检测到的内容？', '删除确认', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
-  element.decision = 'delete'
-  syncLegacyExistingElementState(row)
-  const status = fileExistingStatus(row)
-  row.statusText = status.text
-  row.statusType = status.type
-  refreshPreview()
-}
-
-function clearContentRowEdit() {
-  editingContentRowId.value = ''
-  editingContentRowKind.value = ''
-  editingContentRowValue.value = ''
-}
+const {
+  editingContentRowId,
+  editingContentRowValue,
+  clearContentRowEdit,
+  cancelContentRowEdit,
+  startContentRowEdit,
+  finishMainColumnContentEdit,
+  finishContentRowEdit,
+  // eslint-disable-next-line no-unused-vars
+  finishNewContentRowEdit,
+  cancelExistingDecision,
+  removeContentRowNew,
+  removeContentRowExisting,
+} = useEvidenceInlineEditing({
+  overlayFiles,
+  overlayRows,
+  globalApplyEnabled,
+  globalHeaderGroups,
+  globalFooterTextGroups,
+  globalPageNumberGroups,
+  isWorkbenchBusy,
+  contentRowsForFile,
+  contentGroupCount,
+  removeGroupFromFile,
+  syncLegacyExistingElementState,
+  fileExistingStatus,
+  pushEditUndo,
+  refreshPreview,
+  cloneData,
+})
 
 function clampPreviewPanelRatio(value) {
   return Math.min(0.65, Math.max(0.3, Number(value) || 0.42))
@@ -5776,7 +4136,7 @@ function handleGlobalKeydown(e) {
   const tag = (e.target?.tagName || '').toLowerCase()
   const editing = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-    if (editing) return
+    if (editing || evidenceListBusy.value) return
     e.preventDefault()
     if (e.shiftKey) {
       if (mergedImportPlan.value) redoMergedImportEdit()
@@ -5799,23 +4159,14 @@ function handleGlobalKeydown(e) {
 const hfPanelRef = ref(null)
 const widePanel = ref(false)
 const overlayTableRef = ref(null)
-let panelResizeObserver = null
 
 // 主列表的「操作」列是 fixed="right" 固定列：面板宽度变化（拉宽窗口）时
-// 行高会因文本换行改变，Element Plus 固定层的绝对定位若不重算就会错位
-// （按钮只出现在部分行）。监听面板尺寸变化并强制表格重算布局。
+// 行高会因文本换行改变，Element Plus 固定层的绝对定位若不重算就会错位。
 function observePanelResize() {
-  const panelEl = hfPanelRef.value
-  if (!panelEl || typeof window.ResizeObserver === 'undefined') return
-  let raf = 0
-  panelResizeObserver = new window.ResizeObserver(() => {
-    window.cancelAnimationFrame(raf)
-    raf = window.requestAnimationFrame(() => {
-      widePanel.value = panelEl.clientWidth >= 620
-      overlayTableRef.value?.doLayout?.()
-    })
+  observeBusyPanelResize(hfPanelRef.value, (panelEl) => {
+    widePanel.value = panelEl.clientWidth >= 620
+    overlayTableRef.value?.doLayout?.()
   })
-  panelResizeObserver.observe(panelEl)
 }
 
 let workbenchActive = true
@@ -5830,20 +4181,27 @@ onDeactivated(() => {
 async function receiveFiles(paths) {
   await startup
   await loadEvidenceFiles(paths)
-  return paths.every((path) =>
+  const importedCount = paths.filter((path) =>
     overlayFiles.value.some(
       (file) => file.path === path || file.sourcePath === path || file.sourcePaths?.includes(path),
     ),
+  ).length
+  if (importedCount === paths.length) return true
+  const trackedFailures = new Set(failedDocumentImports.value.map((item) => item.path))
+  return (
+    importedCount > 0 &&
+    paths.every(
+      (path) =>
+        trackedFailures.has(path) ||
+        overlayFiles.value.some(
+          (file) => file.path === path || file.sourcePath === path || file.sourcePaths?.includes(path),
+        ),
+    )
   )
 }
 defineExpose({
   receiveFiles,
-  isBusy: () =>
-    importingEvidence.value ||
-    mergedBatchBusy.value ||
-    checkingOverlayPages.value ||
-    overlaying.value ||
-    deepDetecting.value,
+  isBusy: () => isWorkbenchBusy.value,
 })
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
@@ -5853,18 +4211,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', handleGlobalKeydown)
   stopWorkbenchResize?.()
-  if (panelResizeObserver) {
-    panelResizeObserver.disconnect()
-    panelResizeObserver = null
-  }
-  if (unlistenEvidenceProgress) {
-    unlistenEvidenceProgress()
-    unlistenEvidenceProgress = null
-  }
-  if (overlayProgressTimer) {
-    window.clearInterval(overlayProgressTimer)
-    overlayProgressTimer = null
-  }
+  disposeBusyState()
   void commonPreference.stop()
   void workbenchPreference.stop()
 })
@@ -5882,64 +4229,14 @@ onUnmounted(() => {
   background: var(--docsy-canvas);
 }
 
-.group-subrows {
+.workbench-fieldset {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 12px;
-}
-
-.group-subrow {
-  display: flex;
-  align-items: center;
   gap: 10px;
-  padding: 4px 8px;
-  border-radius: var(--docsy-radius);
-  cursor: pointer;
-  font-size: 13px;
-  color: var(--docsy-text-muted);
-}
-
-.group-subrow:hover {
-  background: var(--docsy-surface-hover);
-}
-
-.group-subrow.selected {
-  background: var(--docsy-surface-active);
-  color: var(--docsy-text-strong);
-  font-weight: 500;
-}
-
-.group-subrow.muted {
-  cursor: default;
-}
-
-.group-kind {
-  display: inline-block;
-  min-width: 52px;
-  padding: 1px 6px;
-  border-radius: var(--docsy-radius);
-  font-size: 12px;
-  text-align: center;
-  background: var(--docsy-surface-muted);
-  color: var(--docsy-text-muted);
-}
-
-.group-subrow.selected .group-kind {
-  background: var(--docsy-primary-soft);
-  color: var(--docsy-primary);
-}
-
-.group-label {
-  min-width: 80px;
-  font-weight: 500;
-}
-
-.group-summary {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 
 .hf-panel {
@@ -6146,17 +4443,6 @@ h3 {
 }
 
 .preset-bar :deep(.el-button + .el-button) {
-  margin-left: 0;
-}
-
-.keep-conflict-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.keep-conflict-toolbar :deep(.el-button + .el-button) {
   margin-left: 0;
 }
 
@@ -6999,67 +5285,6 @@ h3 {
   margin-left: 0;
 }
 
-.footer-candidate-panel {
-  margin-bottom: 10px;
-  padding: 10px;
-  border: 1px solid var(--docsy-border-subtle);
-  border-radius: var(--docsy-radius);
-  background: var(--docsy-surface-elevated);
-}
-
-.candidate-panel-head {
-  margin-bottom: 8px;
-}
-
-.footer-candidate-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.footer-candidate-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 8px;
-  border: 1px solid var(--docsy-border-subtle);
-  border-radius: var(--docsy-radius);
-  background: var(--docsy-surface-muted);
-}
-
-.footer-candidate-item.active {
-  border-color: var(--docsy-primary);
-  background: var(--docsy-primary-soft);
-}
-
-.candidate-main {
-  appearance: none;
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.candidate-main strong {
-  display: block;
-  overflow: hidden;
-  color: var(--docsy-text-strong);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.candidate-main span {
-  display: block;
-  margin-top: 2px;
-  color: var(--docsy-text-muted);
-  font-size: 12px;
-}
-
 .preview-stage {
   display: flex;
   justify-content: center;
@@ -7177,30 +5402,6 @@ h3 {
 .delete-preview-marker.caption-below span {
   bottom: auto;
   top: calc(100% + 3px);
-}
-
-.footer-candidate-marker {
-  position: absolute;
-  z-index: 3;
-  box-sizing: border-box;
-  min-width: 56px;
-  min-height: 16px;
-  padding: 1px 4px;
-  border: 2px solid var(--docsy-info);
-  border-radius: var(--docsy-radius);
-  background: color-mix(in srgb, var(--docsy-info) 16%, transparent);
-  color: var(--docsy-info);
-  font-size: 11px;
-  line-height: 1.2;
-  pointer-events: none;
-}
-
-.footer-candidate-marker span {
-  display: inline-block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .preview-error {

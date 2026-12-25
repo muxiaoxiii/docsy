@@ -41,7 +41,6 @@
             >第
             <SplitRangeBoundaryInput
               :value="batch.start"
-              size="small"
               :max="99"
               label="起始片段"
               @commit="batch.start = $event"
@@ -53,7 +52,6 @@
             <SplitRangeBoundaryInput
               v-if="!batch.throughEnd"
               :value="batch.end"
-              size="small"
               :max="99"
               label="结束片段"
               @commit="batch.end = $event"

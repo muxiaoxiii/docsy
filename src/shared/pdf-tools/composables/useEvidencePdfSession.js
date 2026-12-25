@@ -12,6 +12,7 @@ import {
   normalizeInsertException,
 } from './pdfPageNumberRules.js'
 import { elementRegion } from './existingPdfElements.js'
+import { PAGE_NUMBER_FORMATS } from '../pageNumberFormats.js'
 
 export { fileName, parentDir, stripPdf, toChineseNumber }
 
@@ -153,20 +154,22 @@ export function setSelectedGroup(file, kind, id) {
 /** Strip {total}/{range} from a page-number template when the total is hidden. */
 export function pageNumberTemplateWithShowTotal(template, showTotal) {
   if (showTotal === false) {
+    const raw = String(template || '{page}')
+    const known = PAGE_NUMBER_FORMATS.find((f) => f.withTotal === raw || f.withoutTotal === raw)
+    if (known) return known.withoutTotal
     return (
-      String(template || '{page}')
+      raw
         .replaceAll('{range}', '{page}')
-        // Strip Chinese total pattern: 共{total}页
-        .replace(/\s*共\s*\{total\}\s*页/g, '')
-        // Strip English 'of {total}' pattern
+        .replace(/[（(]\s*共\s*\{total\}\s*页\s*[)）]/g, '')
+        .replace(/\s*\/\s*共\s*\{total\}\s*页/g, '')
+        .replace(/\s*[，,]?\s*共\s*\{total\}\s*页/g, '')
         .replace(/\s*\bof\s*\{total\}/gi, '')
-        // Strip remaining {total}
+        .replace(/\s*\/\s*\{total\}/g, '')
         .replace(/\s*\{total\}/g, '')
-        // Clean up trailing punctuation/spaces
         .replace(/[，,\s]+$/, '')
         .replaceAll('//', '/')
         .replace(/\s*\/+\s*$/, '')
-        .trim()
+        .trim() || '{page}'
     )
   }
   return template
@@ -1081,8 +1084,11 @@ function overlayConfigForFile(file, region, text, rules, group = null) {
     region: isHeader ? 'header' : 'footer',
     fontSize,
     align,
+    // Detected bbox anchorX is measured directly from page edge (0 / pageWidth),
+    // so horizontal base margin MUST be 0 (not Rust's default 10mm) to avoid a 10mm shift.
+    marginXMm: 0,
     offsetXMm: ptToMm(anchorX - baseX),
-    marginMm: isHeader ? ptToMm(yBottom) : ptToMm(pageHeight - yBottom),
+    marginMm: Math.max(0, isHeader ? ptToMm(yBottom) : ptToMm(pageHeight - yBottom)),
   }
 }
 
@@ -1101,7 +1107,7 @@ function convertedExistingOverlays(file, rules) {
       .filter(
         (element) => element.decision === 'edit' && (element.source !== 'artifact' || !canEditArtifactInPlace(element)),
       )
-      .map((element) => overlayConfigForDetectedElement(element, rules))
+      .map((element) => overlayConfigForDetectedElement(element, rules, file))
       .filter(Boolean)
   }
   const overlays = []
@@ -1146,8 +1152,9 @@ function hasArtifactDecision(file, region, decision) {
   )
 }
 
-function overlayConfigForDetectedElement(element, rules) {
-  const isHeader = element.kind === 'header'
+function overlayConfigForDetectedElement(element, rules, file = null) {
+  const region = element.region === 'header' || element.kind === 'header' ? 'header' : 'footer'
+  const isHeader = region === 'header'
   const bbox = element.bbox || null
   const pageWidth = Number(bbox?.width || 0)
   const pageHeight = Number(bbox?.height || 0)
@@ -1164,23 +1171,24 @@ function overlayConfigForDetectedElement(element, rules) {
   const anchorX = !bbox ? 0 : align === 'left' ? Number(bbox.x0) : align === 'right' ? Number(bbox.x1) : centerX
   const baseX = align === 'left' ? 0 : align === 'right' ? pageWidth : pageWidth / 2
   const fallbackFontSize = isHeader ? rules.headerFontSize : rules.footerFontSize
+  const fallbackPages = Number(file?.pages || element.pageStart || 1)
   return {
     text: String(element.editedText || element.detectedText || ''),
-    region: isHeader ? 'header' : 'footer',
-    artifactKind: isHeader ? 'HeaderText' : element.kind === 'pageNumber' ? 'PageNumber' : 'FooterText',
+    region,
+    artifactKind: element.kind === 'pageNumber' ? 'PageNumber' : isHeader ? 'HeaderText' : 'FooterText',
     pageStart: element.pageStart || 1,
-    pageEnd: element.pageEnd || 1,
+    pageEnd: element.pageEnd || fallbackPages,
     fontFamily: isHeader ? rules.headerFontFamily || 'auto' : rules.footerFontFamily || 'auto',
     fontSize: Number(element.fontSize || inferDetectedFontSize(bbox, fallbackFontSize, element.editedText)),
     align,
+    // Anchor is computed from page edge (0 / pageWidth) when bbox is present, so marginXMm must be 0.
+    ...(bbox ? { marginXMm: 0 } : {}),
     offsetXMm: bbox ? ptToMm(anchorX - baseX) : 0,
     marginMm: bbox
-      ? isHeader
-        ? ptToMm(Number(bbox.y1 || 0))
-        : ptToMm(pageHeight - Number(bbox.y1 || 0))
+      ? Math.max(0, isHeader ? ptToMm(Number(bbox.y1 || 0)) : ptToMm(pageHeight - Number(bbox.y1 || 0)))
       : isHeader
-        ? rules.headerMarginMm
-        : rules.footerMarginMm,
+        ? (rules.headerMarginMm ?? 10)
+        : (rules.footerMarginMm ?? 10),
     color: isHeader ? rules.headerColor || '#000000' : rules.footerColor || '#000000',
   }
 }
@@ -1293,7 +1301,7 @@ export function buildEvidencePdfRulePayload(files, rules, outputDir = '') {
         fontSize: rules.headerFontSize,
         fontFamily: rules.headerFontFamily || 'auto',
         marginMm: rules.headerMarginMm,
-        offsetXmm: rules.headerOffsetXMm || 0,
+        offsetXMm: rules.headerOffsetXMm || 0,
         color: rules.headerColor || '#000000',
         groups: rules.headerGroups || [],
       },
@@ -1303,8 +1311,8 @@ export function buildEvidencePdfRulePayload(files, rules, outputDir = '') {
         align: rules.footerTextAlign || 'left',
         fontSize: rules.footerTextFontSize || 9,
         fontFamily: rules.footerTextFontFamily || 'auto',
-        marginMm: rules.footerTextMarginMm || 10,
-        offsetXmm: rules.footerTextOffsetXMm || 0,
+        marginMm: rules.footerTextMarginMm ?? 10,
+        offsetXMm: rules.footerTextOffsetXMm || 0,
         color: rules.footerTextColor || '#000000',
         groups: rules.footerTextGroups || [],
       },
@@ -1317,8 +1325,8 @@ export function buildEvidencePdfRulePayload(files, rules, outputDir = '') {
         align: rules.pageNumberAlign || rules.footerAlign,
         fontSize: rules.pageNumberFontSize || rules.footerFontSize,
         fontFamily: rules.pageNumberFontFamily || rules.footerFontFamily || 'auto',
-        marginMm: rules.pageNumberMarginMm || rules.footerMarginMm,
-        offsetXmm: rules.pageNumberOffsetXMm ?? rules.footerOffsetXMm ?? 0,
+        marginMm: rules.pageNumberMarginMm ?? rules.footerMarginMm,
+        offsetXMm: rules.pageNumberOffsetXMm ?? rules.footerOffsetXMm ?? 0,
         color: rules.pageNumberColor || rules.footerColor || '#000000',
         duplexMode: rules.pageNumberDuplexMode || 'none',
         numberingDefaults: rules.numberingDefaults || createDefaultNumberingDefaults(),

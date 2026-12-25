@@ -106,6 +106,11 @@ export function useEvidencePdfExistingEditing({
       row.convertPlainHeader = true
       row.removeExistingHeader = false
       ElMessage.info('现有页眉会在检测到的位置更新')
+    } else {
+      row.existingHeaderText = original
+      row.existingHeaderEdited = false
+      row.convertPlainHeader = false
+      row.removeExistingHeader = false
     }
     const status = fileExistingStatus(row)
     row.statusText = status.text
@@ -150,6 +155,11 @@ export function useEvidencePdfExistingEditing({
       row.convertPlainFooter = true
       row.removeExistingFooter = false
       ElMessage.info('现有页脚会在检测到的位置更新')
+    } else {
+      row.existingFooterText = original
+      row.existingFooterEdited = false
+      row.convertPlainFooter = false
+      row.removeExistingFooter = false
     }
     const status = fileExistingStatus(row)
     row.statusText = status.text

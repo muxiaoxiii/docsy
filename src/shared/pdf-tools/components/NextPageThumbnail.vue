@@ -13,6 +13,7 @@
           :file-path="filePath"
           :page="renderedPage"
           :scale="scale"
+          :reload-key="reloadKey"
           :prefetch="false"
           compact
           @error="(message) => emit('error', message)"
@@ -50,6 +51,7 @@ const props = defineProps({
   page: { type: Number, default: 1 },
   maxPage: { type: Number, default: 1 },
   scale: { type: Number, default: 1.6 },
+  reloadKey: { type: Number, default: 0 },
   debounceMs: { type: Number, default: 40 },
   showSplitAction: { type: Boolean, default: false },
   splitDisabled: { type: Boolean, default: false },
@@ -101,7 +103,7 @@ function startResize(event) {
 }
 
 watch(
-  () => [props.filePath, props.page, props.maxPage, props.scale],
+  () => [props.filePath, props.page, props.maxPage, props.scale, props.reloadKey],
   () => {
     if (timer) window.clearTimeout(timer)
     if (!hasNextPage.value) {

@@ -91,7 +91,13 @@ export function expandSplitNameTokens(value, index = 0, dateValue = '', options 
       const tokenStep = parts.length > 2 ? Number(parts[2]) : step
       return toChineseFormalNumber(tokenStart + index * tokenStep)
     }
-    if (mainToken === '日期' || /[YyMmDd]/.test(mainToken)) {
+    // Strictly match genuine date format tokens (e.g. [日期], [YYYYMMDD], [YYYY-MM-DD], [YY.MM.DD], [MM-DD]),
+    // never mangling ordinary bracketed labels like [D1], [PDF], [Draft], or [Item].
+    if (
+      mainToken === '日期' ||
+      (/^(?:YYYY|YY|MM|M|DD|D)(?:[-_/.年月日]*(?:YYYY|YY|MM|M|DD|D))*$/i.test(mainToken) &&
+        /(?:YYYY|YY|MM|DD)/i.test(mainToken))
+    ) {
       return formatDateToken(mainToken === '日期' ? 'YYYYMMDD' : mainToken, dateValue)
     }
     return match

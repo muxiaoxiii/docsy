@@ -72,7 +72,11 @@
             <el-option v-for="file in files" :key="fileId(file)" :label="file.name" :value="fileId(file)" />
           </el-select>
           <span class="num-field"
-            ><el-input-number v-model="row.scope.start" :min="1" controls-position="right"
+            ><el-input-number
+              v-model="row.scope.start"
+              :min="1"
+              controls-position="right"
+              @change="onExceptionStartChange(row, $event)"
           /></span>
           <span class="range-sep">–</span>
           <span class="num-field"
@@ -157,7 +161,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { PAGE_NUMBER_STYLES, normalizeInsertException } from '../composables/pdfPageNumberRules.js'
 
 const KIND_LABELS = { header: '页眉', footerText: '页脚文字', pageNumber: '页码' }
@@ -190,6 +194,8 @@ const localGroups = ref([])
 const localHeaderGroups = ref([])
 const localFooterGroups = ref([])
 const selectedCardId = ref('')
+let isSyncingFromProps = false
+let exceptionSeq = 0
 
 const visibleModel = computed({ get: () => props.visible, set: (value) => emit('update:visible', value) })
 const cards = computed(() => [
@@ -260,12 +266,19 @@ function serializeExceptions() {
 function addException() {
   localExceptions.value.push(
     normalizeInsertException({
-      id: `exception-${Date.now()}`,
+      id: `exception-${Date.now()}-${++exceptionSeq}`,
       kinds: ['pageNumber'],
       scope: { type: 'global', start: 1, end: 1, fileIds: [] },
       overrides: { enabled: false, count: true },
     }),
   )
+}
+function onExceptionStartChange(row, value) {
+  const start = Math.max(1, Number(value || row?.scope?.start || 1))
+  row.scope.start = start
+  if (Number(row.scope.end || 0) < start) {
+    row.scope.end = start
+  }
 }
 function removeException(row) {
   localExceptions.value = localExceptions.value.filter((entry) => entry.id !== row.id)
@@ -289,35 +302,73 @@ watch(
   () => props.visible,
   (visible) => {
     if (!visible) return
-    localGroups.value = normalizeGroups(props.groups)
-    localHeaderGroups.value = normalizeGroups(props.headerGroups)
-    localFooterGroups.value = normalizeGroups(props.footerGroups)
-    // 就地迁移：页码规则上残留的旧 exceptions/overrides 搬进共享例外列表
-    const migrated = clone(props.exceptions)
-    for (const group of props.groups) {
-      const legacy = group.exceptions?.length ? group.exceptions : group.overrides || []
-      migrated.push(...clone(legacy))
+    isSyncingFromProps = true
+    try {
+      localGroups.value = normalizeGroups(props.groups)
+      localHeaderGroups.value = normalizeGroups(props.headerGroups)
+      localFooterGroups.value = normalizeGroups(props.footerGroups)
+      // 就地迁移：页码规则上残留的旧 exceptions/overrides 搬进共享例外列表
+      const migrated = clone(props.exceptions)
+      let hadLegacyExceptions = false
+      for (const group of props.groups) {
+        const legacy = group.exceptions?.length ? group.exceptions : group.overrides || []
+        if (legacy.length) hadLegacyExceptions = true
+        migrated.push(...clone(legacy))
+      }
+      localExceptions.value = migrated.map((entry, index) => normalizeInsertException(entry, index))
+      const preferred = props.selectedGroupId || props.selectedHeaderGroupId || props.selectedFooterGroupId
+      selectedCardId.value = cards.value.some((card) => card.group.id === preferred)
+        ? preferred
+        : cards.value[0]?.group.id || ''
+      if (hadLegacyExceptions) {
+        emit('update:exceptions', serializeExceptions())
+        emit('update:groups', normalizeGroups(localGroups.value))
+      }
+    } finally {
+      nextTick(() => {
+        isSyncingFromProps = false
+      })
     }
-    localExceptions.value = migrated.map((entry, index) => normalizeInsertException(entry, index))
-    const preferred = props.selectedGroupId || props.selectedHeaderGroupId || props.selectedFooterGroupId
-    selectedCardId.value = cards.value.some((card) => card.group.id === preferred)
-      ? preferred
-      : cards.value[0]?.group.id || ''
   },
   { immediate: true },
 )
 
 watch(selectedCardId, (value) => {
+  if (isSyncingFromProps) return
   const card = cards.value.find((entry) => entry.group.id === value)
   if (!card) return
   if (card.kind === 'header') emit('update:selectedHeaderGroupId', value)
   else if (card.kind === 'footerText') emit('update:selectedFooterGroupId', value)
   else emit('update:selectedGroupId', value)
 })
-watch(localExceptions, () => emit('update:exceptions', serializeExceptions()), { deep: true })
-watch(localGroups, (value) => emit('update:groups', normalizeGroups(value)), { deep: true })
-watch(localHeaderGroups, (value) => emit('update:headerGroups', normalizeGroups(value)), { deep: true })
-watch(localFooterGroups, (value) => emit('update:footerGroups', normalizeGroups(value)), { deep: true })
+watch(
+  localExceptions,
+  () => {
+    if (!isSyncingFromProps) emit('update:exceptions', serializeExceptions())
+  },
+  { deep: true },
+)
+watch(
+  localGroups,
+  (value) => {
+    if (!isSyncingFromProps) emit('update:groups', normalizeGroups(value))
+  },
+  { deep: true },
+)
+watch(
+  localHeaderGroups,
+  (value) => {
+    if (!isSyncingFromProps) emit('update:headerGroups', normalizeGroups(value))
+  },
+  { deep: true },
+)
+watch(
+  localFooterGroups,
+  (value) => {
+    if (!isSyncingFromProps) emit('update:footerGroups', normalizeGroups(value))
+  },
+  { deep: true },
+)
 </script>
 
 <style scoped>

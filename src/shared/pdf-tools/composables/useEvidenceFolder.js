@@ -111,9 +111,13 @@ export function useEvidenceFolder({ reviewImages } = {}) {
     groupFailures.value = []
     evidenceOutputDir.value = ''
     try {
-      // Review image batches before starting the backend merge. Cancellation
-      // leaves the unprocessed group intact rather than omitting its images.
-      for (const group of evidenceGroups.value) {
+      // Review image batches into a cloned list before starting the backend merge.
+      // Cancellation at any group leaves EVERY evidence group completely intact.
+      const preparedGroups = evidenceGroups.value.map((group) => ({
+        ...group,
+        files: [...group.files],
+      }))
+      for (const group of preparedGroups) {
         if (!group.files.some((file) => documentKind(file.path) === 'image')) continue
         if (!reviewImages) {
           ElMessage.warning('请先确认图片排版')
@@ -146,10 +150,11 @@ export function useEvidenceFolder({ reviewImages } = {}) {
             },
         )
       }
+      evidenceGroups.value = preparedGroups
       const result = await tauriCallSafe('build_evidence_group_pdfs', {
         args: {
           root: evidenceFolder.value,
-          groups: JSON.parse(JSON.stringify(evidenceGroups.value)),
+          groups: JSON.parse(JSON.stringify(preparedGroups)),
           outputMode: outputMode.value,
           ...(customOutputDir.value ? { outputDir: customOutputDir.value } : {}),
           duplexFiles: duplexFiles.value,

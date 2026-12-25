@@ -13,7 +13,7 @@
         <EvidencePdfWorkbench ref="mergeWorkbench" workflow="merge" />
       </el-tab-pane>
       <el-tab-pane label="合并证据拆分" name="split" lazy>
-        <EvidencePdfWorkbench workflow="split" />
+        <EvidencePdfWorkbench ref="splitWorkbench" workflow="split" />
       </el-tab-pane>
       <el-tab-pane label="证据扫描" name="scan" lazy>
         <ToolWorkspaceShell
@@ -184,7 +184,6 @@ import IncomingFilesNotice from '../../../shared/components/IncomingFilesNotice.
 import { useIncomingFiles } from '../../../core/composables/useIncomingFiles.js'
 import HelpTooltip from '../../../shared/components/HelpTooltip.vue'
 import { documentKind } from '../../../shared/pdf-tools/documentImport.js'
-const imageImportDialog = ref(null)
 import { useResponsiveTabs } from '../../../shared/composables/useResponsiveTabs.js'
 import { openPathWithFeedback } from '../../../core/openPathWithFeedback.js'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -197,10 +196,12 @@ import { moveItem } from '../../../shared/components/reorderableItems.js'
 import { useEvidenceFolder } from '../../../shared/pdf-tools/composables/useEvidenceFolder.js'
 import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
 
+const imageImportDialog = ref(null)
 const tabPosition = useResponsiveTabs()
 
 const activeTab = ref('merge')
 const mergeWorkbench = ref(null),
+  splitWorkbench = ref(null),
   incomingReady = ref(false)
 const incoming = useIncomingFiles(
   'evidence-pdf',
@@ -209,7 +210,11 @@ const incoming = useIncomingFiles(
     await nextTick()
     return (await mergeWorkbench.value?.receiveFiles(batch.paths)) === true
   },
-  { ready: () => incomingReady.value, busy: () => Boolean(mergeWorkbench.value?.isBusy()) },
+  {
+    ready: () => incomingReady.value,
+    busy: () =>
+      Boolean(mergeWorkbench.value?.isBusy() || splitWorkbench.value?.isBusy() || scanning.value || building.value),
+  },
 )
 const {
   outputMode,
@@ -233,7 +238,9 @@ const {
   clearEvidenceFiles,
   clearEvidenceGroup,
   removeGroupFile,
-} = useEvidenceFolder({ reviewImages: (paths, options) => imageImportDialog.value.open(paths, options) })
+} = useEvidenceFolder({
+  reviewImages: (paths, options) => imageImportDialog.value?.open(paths, options) ?? Promise.resolve(null),
+})
 const preference = useWorkspacePreferences('evidence-pdf.workspace', {
   activeTab,
   outputMode,
@@ -243,7 +250,10 @@ const preference = useWorkspacePreferences('evidence-pdf.workspace', {
 })
 
 function reorderGroupFiles(group, { from, to }) {
-  if (!scanning.value && !building.value) group.files = moveItem(group.files, from, to)
+  if (scanning.value || building.value) return
+  group.files = moveItem(group.files, from, to)
+  evidenceOutputDir.value = ''
+  outputPaths.value = []
 }
 
 onMounted(

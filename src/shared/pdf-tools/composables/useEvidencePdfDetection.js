@@ -238,7 +238,8 @@ export function useEvidencePdfDetection({
     file.existingPageNumberCandidateKey = pageNumber ? candidateKey(pageNumber) : ''
     file.ignoredFooterCandidateKeys = file.existingElements
       .filter((element) => element.decision === 'ignore')
-      .map((element) => element.id)
+      .map((element) => element.candidateKey || element.id.split('|').slice(1, -1).join('|'))
+      .filter(Boolean)
     const headerTargetRange = candidateTargetRange(header, file.pages)
     const footerTargetRange = candidateTargetRange(footer, file.pages)
     const pageNumberTargetRange = candidateTargetRange(pageNumber, file.pages)
@@ -443,7 +444,9 @@ export function useEvidencePdfDetection({
     const file = selectedOverlayFile.value
     if (!file || !candidate) return
     const key = candidateKey(candidate)
-    const element = (file.existingElements || []).find((item) => item.id.includes(`|${key}|`))
+    const element = (file.existingElements || []).find(
+      (item) => item.candidateKey === key || item.id.includes(`|${key}|`),
+    )
     if (role === 'ignore') {
       if (element) element.decision = 'ignore'
       file.ignoredFooterCandidateKeys = [...new Set([...(file.ignoredFooterCandidateKeys || []), key])]
@@ -538,6 +541,12 @@ export function useEvidencePdfDetection({
     // Check if all existing elements have been confirmed (decision: keep/ignore)
     const elements = file.existingElements || []
     if (elements.length > 0) {
+      if (elements.some((el) => el.decision === 'delete')) {
+        return { text: '待删除', type: 'warning' }
+      }
+      if (elements.some((el) => el.decision === 'edit')) {
+        return { text: '待编辑', type: 'warning' }
+      }
       const allConfirmed = elements.every((el) => el.decision === 'keep' || el.decision === 'ignore')
       if (allConfirmed) {
         return { text: '已确认', type: 'success' }
