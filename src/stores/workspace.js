@@ -15,6 +15,26 @@ function readSessionValue(key) {
   }
 }
 
+function safeRemoveSession(key) {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(key)
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
+
+function safeSetSession(key, value) {
+  if (typeof window === 'undefined') return false
+  try {
+    window.sessionStorage.setItem(key, value)
+    return true
+  } catch {
+    safeRemoveSession(key)
+    return false
+  }
+}
+
 export const useWorkspaceStore = defineStore('workspace', () => {
   const transferValue = readSessionValue(TRANSFER_KEY)
   const draftValue = readSessionValue(FRAME_DRAFT_KEY)
@@ -29,10 +49,15 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       ? savedTransfer
       : null,
   )
-  function sendFiles(paths, target, source = '', metadataByPath = null) {
+  function sendFiles(paths, target, source = '', metadataByPath = null, { replace = false } = {}) {
     let transfer = createFileTransfer(paths, target, source, metadataByPath)
     const existing = fileTransfer.value
-    if (existing && existing.target === target && !FILE_TRANSFER_TARGETS.find((t) => t.id === target)?.single) {
+    if (
+      !replace &&
+      existing &&
+      existing.target === target &&
+      !FILE_TRANSFER_TARGETS.find((t) => t.id === target)?.single
+    ) {
       const mergedPaths = [...new Set([...(existing.paths || []), ...transfer.paths])]
       const mergedMeta =
         existing.metadataByPath || transfer.metadataByPath
@@ -45,21 +70,40 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       }
     }
     fileTransfer.value = transfer
-    try {
-      window.sessionStorage.setItem(FILE_TRANSFER_KEY, JSON.stringify(transfer))
-    } catch {
-      /* In-memory delivery remains available. */
-    }
+    safeSetSession(FILE_TRANSFER_KEY, JSON.stringify(transfer))
     return transfer
   }
   function clearFileTransfer(id) {
     if (fileTransfer.value?.id !== id) return
     fileTransfer.value = null
-    try {
-      window.sessionStorage.removeItem(FILE_TRANSFER_KEY)
-    } catch {
-      /* Storage may be unavailable. */
+    safeRemoveSession(FILE_TRANSFER_KEY)
+  }
+  function acknowledgeFileTransfer(id, consumedPaths = []) {
+    const current = fileTransfer.value
+    if (!current) return
+    if (current.id === id) {
+      clearFileTransfer(id)
+      return
     }
+    const consumed = new Set(consumedPaths || [])
+    if (!consumed.size) return
+    const remaining = (current.paths || []).filter((p) => !consumed.has(p))
+    if (!remaining.length) {
+      fileTransfer.value = null
+      safeRemoveSession(FILE_TRANSFER_KEY)
+      return
+    }
+    if (remaining.length === current.paths.length) return
+    const remainingMeta = current.metadataByPath
+      ? Object.fromEntries(Object.entries(current.metadataByPath).filter(([k]) => !consumed.has(k)))
+      : null
+    const next = {
+      ...current,
+      paths: remaining,
+      metadataByPath: remainingMeta && Object.keys(remainingMeta).length ? remainingMeta : null,
+    }
+    fileTransfer.value = next
+    safeSetSession(FILE_TRANSFER_KEY, JSON.stringify(next))
   }
 
   function sendImagesToLayout(paths, sourceSessionId = null, context = {}) {
@@ -83,22 +127,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
           createdAt: new Date().toISOString(),
         }
       : null
-    if (typeof window !== 'undefined') {
-      try {
-        if (mediaTransfer.value) {
-          window.sessionStorage.setItem(TRANSFER_KEY, JSON.stringify(mediaTransfer.value))
-        } else {
-          window.sessionStorage.removeItem(TRANSFER_KEY)
-        }
-      } catch {
-        window.sessionStorage.removeItem(TRANSFER_KEY)
-      }
+    if (mediaTransfer.value) {
+      safeSetSession(TRANSFER_KEY, JSON.stringify(mediaTransfer.value))
+    } else {
+      safeRemoveSession(TRANSFER_KEY)
     }
   }
 
   function clearMediaTransfer() {
     mediaTransfer.value = null
-    if (typeof window !== 'undefined') window.sessionStorage.removeItem(TRANSFER_KEY)
+    safeRemoveSession(TRANSFER_KEY)
   }
 
   function setFrameSelectionDraft(draft) {
@@ -110,7 +148,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       if (serialized && serialized.length <= 3_000_000) {
         window.sessionStorage.setItem(FRAME_DRAFT_KEY, serialized)
       } else {
-        window.sessionStorage.removeItem(FRAME_DRAFT_KEY)
+        safeRemoveSession(FRAME_DRAFT_KEY)
       }
     }
 
@@ -118,12 +156,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       trySave()
     } catch (e) {
       console.warn('存储草稿失败，清理旧草稿后重试', e)
-      window.sessionStorage.removeItem(FRAME_DRAFT_KEY)
+      safeRemoveSession(FRAME_DRAFT_KEY)
       try {
         trySave()
       } catch (e2) {
         console.warn('清理后存储仍失败', e2)
-        window.sessionStorage.removeItem(FRAME_DRAFT_KEY)
+        safeRemoveSession(FRAME_DRAFT_KEY)
       }
     }
   }
@@ -136,6 +174,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     fileTransfer,
     sendFiles,
     clearFileTransfer,
+    acknowledgeFileTransfer,
     mediaTransfer,
     frameSelectionDraft,
     sendImagesToLayout,

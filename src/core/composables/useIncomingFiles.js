@@ -39,7 +39,7 @@ export function useIncomingFiles(routeName, receive, { ready = () => true, busy 
     try {
       const accepted = await receive(batch)
       if (accepted === false) error.value = '尚未导入；可以继续导入，或取消这次流转。'
-      else store.clearFileTransfer(batch.id)
+      else store.acknowledgeFileTransfer(batch.id, batch.paths)
     } catch (e) {
       error.value = userFacingError(e, '导入失败，文件路径已保留，可重试')
     } finally {

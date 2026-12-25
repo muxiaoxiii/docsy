@@ -4,12 +4,8 @@ vi.mock('vue', async (original) => ({
   onBeforeUnmount: vi.fn(),
   useSSRContext: () => ({ modules: new Set() }),
 }))
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  readFile: vi.fn(),
-}))
 vi.mock('../../../core/tauriBridge.js', () => ({ tauriCallQuiet: vi.fn() }))
 import { reactive } from 'vue'
-import { readFile } from '@tauri-apps/plugin-fs'
 import { tauriCallQuiet } from '../../../core/tauriBridge.js'
 import Preview from './PdfJsPreview.vue'
 import { pdfPreviewCache } from '../pdfPreviewCache.js'
@@ -28,7 +24,6 @@ describe('PDF preview runtime boundary', () => {
     expect(state.errorText.value).toBe(DESKTOP_ONLY_MESSAGE)
     expect(emit).toHaveBeenCalledWith('error', DESKTOP_ONLY_MESSAGE)
     expect(tauriCallQuiet).not.toHaveBeenCalled()
-    expect(readFile).not.toHaveBeenCalled()
   })
   it('uses the real backend path when the desktop runtime is present', async () => {
     vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() } })
@@ -97,5 +92,4 @@ it('does not let an older failed render clear the page that has already loaded',
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(state.imageDataUrl.value).toBe('data:image/png;base64,page2')
   expect(state.errorText.value).toBe('')
-  expect(readFile).not.toHaveBeenCalled()
 })

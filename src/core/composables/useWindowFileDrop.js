@@ -1,5 +1,11 @@
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { hasDesktopRuntime } from '../desktopRuntime.js'
+
+function hasBlockingModalOverlay() {
+  if (typeof document === 'undefined') return false
+  return Boolean(document.querySelector('.el-overlay:not([style*="display: none"]), dialog[open]'))
+}
 
 export function useWindowFileDrop({ onEnter, onLeave, onDrop, onError } = {}) {
   const instance = getCurrentInstance()
@@ -8,10 +14,15 @@ export function useWindowFileDrop({ onEnter, onLeave, onDrop, onError } = {}) {
   let active = true
 
   onMounted(async () => {
+    if (!hasDesktopRuntime()) return
     disposed = false
     try {
       const dispose = await getCurrentWebview().onDragDropEvent(async (event) => {
         if (disposed || !active) return
+        if (hasBlockingModalOverlay()) {
+          onLeave?.()
+          return
+        }
         const element = instance?.proxy?.$el
         if (element instanceof globalThis.Element && !element.getClientRects().length) return
         const type = event.payload.type
@@ -21,7 +32,11 @@ export function useWindowFileDrop({ onEnter, onLeave, onDrop, onError } = {}) {
         }
         if (type === 'drop') {
           onLeave?.()
-          await onDrop?.(event.payload.paths || [])
+          try {
+            await onDrop?.(event.payload.paths || [])
+          } catch (error) {
+            if (!disposed) onError?.(error)
+          }
           return
         }
         onLeave?.()

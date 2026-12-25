@@ -118,6 +118,7 @@ describe('receiving generated files', () => {
     await settle()
     expect(receive).toHaveBeenCalledTimes(2)
     expect(receive.mock.calls[1][0].id).toBe(batch.id)
+    expect(receive.mock.calls[1][0].paths).toEqual(['/new.pdf'])
     expect(store.fileTransfer).toBeNull()
   })
 })

@@ -159,24 +159,31 @@ export function insertRangeAfter(items, index, maxPage, options = {}) {
   return item
 }
 
+const MAX_SELECTION_PAGES = 50_000
+
 export function parsePageSelection(input, maxPage = 0) {
-  const value = String(input || '').trim()
-  if (!value) return []
+  const raw = String(input || '').trim()
+  if (!raw || maxPage < 0) return []
+  const normalized = raw.replace(/\s*([-~—–])\s*/g, '$1')
   const pages = []
   const seen = new Set()
-  for (const rawPart of value.split(/[,，\s]+/)) {
+  for (const rawPart of normalized.split(/[,，\s]+/)) {
     const part = rawPart.trim()
     if (!part) continue
-    const rangeMatch = part.match(/^(\d+)\s*[-~—–]\s*(\d+)$/)
+    const rangeMatch = part.match(/^(\d+)[-~—–](\d+)$/)
     if (rangeMatch) {
       const start = Number(rangeMatch[1])
       const end = Number(rangeMatch[2])
       if (!validPage(start, maxPage) || !validPage(end, maxPage) || start > end) return []
+      if (end - start + 1 > MAX_SELECTION_PAGES || pages.length + (end - start + 1) > MAX_SELECTION_PAGES) {
+        return []
+      }
       for (let page = start; page <= end; page += 1) addPage(page, pages, seen)
       continue
     }
     const page = Number(part)
     if (!validPage(page, maxPage)) return []
+    if (pages.length >= MAX_SELECTION_PAGES) return []
     addPage(page, pages, seen)
   }
   return pages

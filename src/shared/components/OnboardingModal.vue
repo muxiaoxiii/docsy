@@ -127,8 +127,15 @@
 
       <div class="onboarding-footer">
         <el-button size="large" class="skip-btn" @click="handleSkip"> 全部跳过，稍后自行安装 </el-button>
-        <el-button size="large" type="primary" class="submit-btn" :disabled="selectedCount === 0" @click="startSetup">
-          开始配置所选组件 ({{ selectedCount }})
+        <el-button
+          size="large"
+          type="primary"
+          class="submit-btn"
+          :loading="probing"
+          :disabled="selectedCount === 0 || probing"
+          @click="startSetup"
+        >
+          {{ probing ? '正在检测已有组件…' : `开始配置所选组件 (${selectedCount})` }}
         </el-button>
       </div>
     </div>
@@ -195,7 +202,7 @@
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useAppStore } from '../../stores/app.js'
-import { tauriCallSafe } from '../../core/tauriBridge.js'
+import { tauriCallQuiet, tauriCallSafe } from '../../core/tauriBridge.js'
 import { isMac, installToolsBatchViaTerminal } from '../../core/terminalInstall.js'
 import DocletWorkingPet from './DocletWorkingPet.vue'
 
@@ -203,14 +210,18 @@ const appStore = useAppStore()
 
 const visible = ref(false)
 const step = ref('select') // 'select' | 'progress'
+const probing = ref(false)
 const startingSetup = ref(false)
+const installingInBackground = ref(false)
 const isAllDone = ref(false)
 const currentStatusText = ref('Doclet 正在准备…')
 let pollTimer = null
+let pollToken = 0
 
 function clearPolling() {
+  pollToken += 1
   if (pollTimer) {
-    clearInterval(pollTimer)
+    clearTimeout(pollTimer)
     pollTimer = null
   }
 }
@@ -284,20 +295,30 @@ function toggleSelectAll() {
 }
 
 async function probeInitialTools() {
-  for (const item of featureList) {
-    const res = await tauriCallSafe('check_external_tool', { toolName: item.tool })
-    if (res.ok && res.data?.available) {
-      item.ready = true
-      item.status = 'ready'
-    } else {
-      item.ready = false
-      item.status = 'pending'
+  probing.value = true
+  try {
+    for (const item of featureList) {
+      const res = await tauriCallQuiet('check_external_tool', { toolName: item.tool })
+      let ready = Boolean(res.ok && res.data?.available)
+      if (ready && item.tool === 'ffmpeg') {
+        const capability = await tauriCallQuiet('check_ffmpeg')
+        ready = Boolean(capability.ok && capability.data?.has_drawtext)
+      }
+      if (ready) {
+        item.ready = true
+        item.status = 'ready'
+      } else {
+        item.ready = false
+        item.status = 'pending'
+      }
     }
+  } finally {
+    probing.value = false
   }
 }
 
 async function startSetup() {
-  if (startingSetup.value) return
+  if (startingSetup.value || probing.value) return
   startingSetup.value = true
   try {
     step.value = 'progress'
@@ -327,27 +348,33 @@ async function startSetup() {
       }
 
       clearPolling()
+      installingInBackground.value = true
+      const activeToken = pollToken
       let checks = 0
-      pollTimer = setInterval(async () => {
-        checks++
+      const runPoll = async () => {
+        if (activeToken !== pollToken) return
+        checks += 1
         let pendingCount = 0
         for (const item of toInstall) {
+          if (activeToken !== pollToken) return
           if (item.status === 'ready') continue
-          const res = await tauriCallSafe('check_external_tool', { toolName: item.tool })
+          const res = await tauriCallQuiet('check_external_tool', { toolName: item.tool })
           let ready = Boolean(res.ok && res.data?.available)
           if (ready && item.tool === 'ffmpeg') {
-            const capability = await tauriCallSafe('check_ffmpeg')
-            ready = capability.ok && capability.data?.has_drawtext
+            const capability = await tauriCallQuiet('check_ffmpeg')
+            ready = Boolean(capability.ok && capability.data?.has_drawtext)
           }
           if (ready) {
             item.ready = true
             item.status = 'ready'
           } else {
-            pendingCount++
+            pendingCount += 1
           }
         }
+        if (activeToken !== pollToken) return
         if (pendingCount === 0) {
           clearPolling()
+          installingInBackground.value = false
           isAllDone.value = true
           currentStatusText.value = '🎉 所有组件已成功安装并验证就绪！'
           if (!visible.value) {
@@ -355,42 +382,58 @@ async function startSetup() {
           }
         } else if (checks >= 150) {
           clearPolling()
+          installingInBackground.value = false
           currentStatusText.value = '检测超时（终端可能已被关闭），您可随时在「设置」中查看并重试'
           for (const item of toInstall) {
             if (item.status !== 'ready') item.status = 'error'
           }
+        } else {
+          pollTimer = setTimeout(() => {
+            void runPoll()
+          }, 2000)
         }
+      }
+      pollTimer = setTimeout(() => {
+        void runPoll()
       }, 2000)
     } else {
       // Windows / other: 走托管包下载或后台安装
-      for (const item of toInstall) {
-        currentStatusText.value = `Doclet 正在为您配置 ${item.title}…`
-        const res = await tauriCallSafe('install_external_tool', { toolName: item.tool })
-        if (res.ok) {
-          // 复检工具可用性；FFmpeg 还必须具备 drawtext
-          const checkRes = await tauriCallSafe('check_external_tool', { toolName: item.tool })
-          let ready = Boolean(checkRes.ok && checkRes.data?.available)
-          if (ready && item.tool === 'ffmpeg') {
-            const capability = await tauriCallSafe('check_ffmpeg')
-            ready = capability.ok && capability.data?.has_drawtext
-          }
-          if (ready) {
-            item.ready = true
-            item.status = 'ready'
+      installingInBackground.value = true
+      try {
+        for (const item of toInstall) {
+          currentStatusText.value = `Doclet 正在为您配置 ${item.title}…`
+          const res = await tauriCallSafe('install_external_tool', { toolName: item.tool })
+          if (res.ok) {
+            // 复检工具可用性；FFmpeg 还必须具备 drawtext
+            const checkRes = await tauriCallQuiet('check_external_tool', { toolName: item.tool })
+            let ready = Boolean(checkRes.ok && checkRes.data?.available)
+            if (ready && item.tool === 'ffmpeg') {
+              const capability = await tauriCallQuiet('check_ffmpeg')
+              ready = Boolean(capability.ok && capability.data?.has_drawtext)
+            }
+            if (ready) {
+              item.ready = true
+              item.status = 'ready'
+            } else {
+              item.ready = false
+              item.status = 'error'
+            }
           } else {
-            item.ready = false
             item.status = 'error'
           }
-        } else {
-          item.status = 'error'
         }
-      }
-      const allReady = toInstall.every((i) => i.status === 'ready')
-      if (allReady) {
-        isAllDone.value = true
-        currentStatusText.value = '🎉 外部组件配置流程已完成！'
-      } else {
-        currentStatusText.value = '部分组件安装遇到问题，可进入 Docsy 在设置中重试'
+        const allReady = toInstall.every((i) => i.status === 'ready')
+        if (allReady) {
+          isAllDone.value = true
+          currentStatusText.value = '🎉 外部组件配置流程已完成！'
+          if (!visible.value) {
+            ElMessage.success('🎉 外部依赖组件已在后台全部安装就绪！')
+          }
+        } else {
+          currentStatusText.value = '部分组件安装遇到问题，可进入 Docsy 在设置中重试'
+        }
+      } finally {
+        installingInBackground.value = false
       }
     }
   } finally {
@@ -401,8 +444,8 @@ async function startSetup() {
 async function handleSkip() {
   await appStore.completeOnboarding()
   visible.value = false
-  if (step.value === 'progress' && pollTimer) {
-    ElMessage.info('已进入 Docsy，终端安装在后台持续检测中，全部就绪后将通知您')
+  if (step.value === 'progress' && installingInBackground.value) {
+    ElMessage.info('已进入 Docsy，组件安装在后台持续进行中，全部就绪后将通知您')
   } else {
     clearPolling()
     ElMessage.info('已跳过引导，您稍后可随时在「设置」中安装所需组件')
@@ -438,7 +481,7 @@ defineExpose({
 
 onMounted(async () => {
   await appStore.loadSettings()
-  if (!appStore.settings.onboarding_completed) {
+  if (appStore.settingsLoaded && !appStore.settings.onboarding_completed) {
     showModal()
   }
 })

@@ -86,4 +86,9 @@ describe('Tauri Bridge', () => {
     expect(await tauriCallSafe('run_image_paddler')).toMatchObject({ ok: false, error: '操作已取消' })
     expect(userFacingError('{"kind":"fileNotFound","path":"/tmp/missing.png"}')).toBe('找不到文件：/tmp/missing.png')
   })
+
+  it('does not mislabel password errors as Microsoft Word errors', () => {
+    expect(userFacingError('Incorrect password for encrypted PDF')).toBe('Incorrect password for encrypted PDF')
+    expect(userFacingError('Microsoft Word failed to export')).toBe('Microsoft Word报错：Microsoft Word failed to export')
+  })
 })

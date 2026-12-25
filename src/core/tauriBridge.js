@@ -155,6 +155,10 @@ export async function confirmAppClose() {
   return invoke('confirm_app_close')
 }
 
+export async function registerCloseHandler() {
+  return tauriCallQuiet('register_close_handler')
+}
+
 export async function openPath(path) {
   const result = await tauriCallQuiet('open_path', { path })
   if (!result.ok) {
@@ -182,7 +186,7 @@ export function userFacingError(error, fallback = '操作失败', maxLength = 22
 
   // Detect which external tool caused the failure and prefix with tool name
   const toolMatch = message.match(
-    /(?:执行 |使用 )?(qpdf|poppler|pdftoppm|pdftotext|ffmpeg|ffprobe|Word|WPS|LibreOffice)/i,
+    /(?:执行 |使用 )?\b(qpdf|poppler|pdftoppm|pdftotext|ffmpeg|ffprobe|Word|WPS|LibreOffice)\b/i,
   )
   let prefix = ''
   if (toolMatch) {

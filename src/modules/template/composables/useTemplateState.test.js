@@ -25,10 +25,6 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
   save: vi.fn(async () => '/t/out.docx'),
 }))
 
-vi.mock('@tauri-apps/plugin-fs', () => ({
-  writeTextFile: vi.fn(async () => {}),
-}))
-
 vi.mock('../../../core/tauriBridge.js', () => ({
   tauriCallSafe: vi.fn(async (cmd, payload) => {
     if (cmd === 'inspect_docsytpl') {

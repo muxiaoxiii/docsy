@@ -64,8 +64,8 @@ function choose(item) {
   if (!item) return
   dialog.value.close()
   if (item.to.name === 'settings' && router.currentRoute.value.fullPath === router.resolve(item.to).fullPath) {
-    const section = settingsSections.find((entry) => entry.key === item.to.query.section)
-    const target = document.getElementById(section.id)
+    const section = settingsSections.find((entry) => entry.key === item.to.query?.section)
+    const target = section?.id ? document.getElementById(section.id) : null
     target?.scrollIntoView({ block: 'start' })
     target?.focus({ preventScroll: true })
     return
@@ -86,8 +86,15 @@ function navigate(e) {
   index.value = (index.value + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
   list.value.children[index.value].scrollIntoView({ block: 'nearest' })
 }
+function isEditableElement(target) {
+  return (
+    target instanceof globalThis.Element &&
+    Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'))
+  )
+}
 function keydown(e) {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !e.isComposing && !e.altKey && !e.shiftKey) {
+    if (isEditableElement(e.target)) return
     e.preventDefault()
     open()
   }

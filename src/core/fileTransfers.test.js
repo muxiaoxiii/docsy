@@ -14,6 +14,7 @@ describe('file transfer compatibility', () => {
     expect(createFileTransfer(['/产物/证据 1.PDF'], 'pdf-crop').paths).toEqual(['/产物/证据 1.PDF'])
     expect(() => createFileTransfer(['/a.png'], 'pdf-crop')).toThrow()
     expect(transferTargets(['/a.exe'])).toEqual([])
+    expect(transferTargets(['/tmp/pdf', '/tmp/.pdf'])).toEqual([])
     expect(transferTargets([], 'pdf-merge')).toEqual([])
   })
   it('shares the Markdown input capability list and excludes the current destination', () => {

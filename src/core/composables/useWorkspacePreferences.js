@@ -1,5 +1,11 @@
 import { isRef, watch } from 'vue'
-import { tauriCallSafe } from '../tauriBridge.js'
+import { tauriCallQuiet } from '../tauriBridge.js'
+
+const activePreferenceInstances = new Set()
+
+export async function flushAllWorkspacePreferences() {
+  await Promise.allSettled([...activePreferenceInstances].map((entry) => entry.flush()))
+}
 
 function cloneValue(value) {
   if (value === undefined) return undefined
@@ -49,51 +55,75 @@ export function useWorkspacePreferences(scope, bindings, options = {}) {
   let stopped = false
   let timer = null
   let stopWatch = null
+  let inFlightStart = null
+  let dirty = false
 
   async function save() {
     if (!loaded) return false
     if (timer) window.clearTimeout(timer)
     timer = null
+    dirty = false
     const raw = readBindings(bindings)
     const value = options.serialize ? options.serialize(raw) : raw
-    const result = await tauriCallSafe('set_workspace_preference', {
+    const result = await tauriCallQuiet('set_workspace_preference', {
       scope,
       value,
     })
     return result.ok
   }
 
+  const registryEntry = {
+    flush: () => (loaded && (timer !== null || dirty) ? save() : Promise.resolve(false)),
+  }
+
   function scheduleSave() {
-    if (!loaded || typeof window === 'undefined') return
+    if (!loaded) return
+    dirty = true
+    if (typeof window === 'undefined') return
     if (timer) window.clearTimeout(timer)
     timer = window.setTimeout(save, debounceMs)
   }
 
   async function start() {
     if (loaded) return
+    if (inFlightStart) return inFlightStart
     stopped = false
-    if (stopWatch) stopWatch()
-    const result = await tauriCallSafe('get_workspace_preference', { scope })
-    if (stopped) return
-    if (result.ok) {
-      if (result.data) {
-        applyBindings(bindings, options.migrate ? options.migrate(result.data) : result.data)
-      }
-      loaded = true
-      stopWatch = watch(
-        () => {
-          const raw = readBindings(bindings)
-          return options.serialize ? options.serialize(raw) : raw
-        },
-        scheduleSave,
-        { deep: true },
-      )
+    if (stopWatch) {
+      stopWatch()
+      stopWatch = null
     }
-    // Failed load must not arm auto-save, or defaults would overwrite backend prefs.
+    const pending = (async () => {
+      const result = await tauriCallQuiet('get_workspace_preference', { scope })
+      if (stopped) return
+      if (result.ok) {
+        if (result.data) {
+          applyBindings(bindings, options.migrate ? options.migrate(result.data) : result.data)
+        }
+        loaded = true
+        dirty = false
+        activePreferenceInstances.add(registryEntry)
+        stopWatch = watch(
+          () => {
+            const raw = readBindings(bindings)
+            return options.serialize ? options.serialize(raw) : raw
+          },
+          scheduleSave,
+          { deep: true },
+        )
+      }
+      // Failed load must not arm auto-save, or defaults would overwrite backend prefs.
+    })()
+    inFlightStart = pending
+    try {
+      await pending
+    } finally {
+      if (inFlightStart === pending) inFlightStart = null
+    }
   }
 
   async function stop() {
     stopped = true
+    activePreferenceInstances.delete(registryEntry)
     if (stopWatch) stopWatch()
     stopWatch = null
     if (timer) {
@@ -101,7 +131,10 @@ export function useWorkspacePreferences(scope, bindings, options = {}) {
       timer = null
     }
     // Never persist when the initial load failed — that would clobber backend prefs.
-    if (loaded) await save()
+    if (loaded) {
+      await save()
+      loaded = false
+    }
   }
 
   return { start, save, stop }

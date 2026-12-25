@@ -83,7 +83,11 @@ function orderedModules(settings = {}) {
 
 function isModuleVisible(id, settings = {}) {
   const visibility = settings.menu_visibility || {}
-  return visibility[id] !== false
+  if (Object.prototype.hasOwnProperty.call(visibility, id)) {
+    return visibility[id] !== false
+  }
+  const mod = moduleRegistry.find((m) => m.id === id)
+  return mod ? mod.defaultVisible !== false : true
 }
 
 function resolveModuleIcon(icon) {

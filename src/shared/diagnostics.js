@@ -9,6 +9,7 @@
  */
 
 import { tauriCallSafe } from '../core/tauriBridge.js'
+import { logDebug, logError, logInfo, logWarn, sanitizeLogContext } from '../services/appLogger.js'
 
 const LEVEL_ORDER = { debug: 0, info: 1, warn: 2, error: 3 }
 let minLevel = LEVEL_ORDER.debug
@@ -25,25 +26,29 @@ function pushRing(entry) {
 // State snapshot providers
 const snapshotProviders = new Map()
 
+const LOGGER_BY_LEVEL = {
+  debug: logDebug,
+  info: logInfo,
+  warn: logWarn,
+  error: logError,
+}
+
 function writeEntry(level, target, message, context = null, operationId = null) {
   if (LEVEL_ORDER[level] < minLevel) return
+  const sanitized = context != null ? sanitizeLogContext(context) : null
   const entry = {
     ts: new Date().toISOString(),
     level,
     target,
     message,
-    context,
+    context: sanitized,
     op: operationId,
   }
   pushRing(entry)
 
-  // Fire-and-forget to Rust backend (structured log file)
-  tauriCallSafe('write_frontend_log', {
-    level,
-    target,
-    message,
-    context: context ? JSON.stringify(context) : null,
-  })
+  // Route through appLogger so sensitive fields/circular objects are sanitized without triggering Doclet UI.
+  const writer = LOGGER_BY_LEVEL[level] || logInfo
+  void writer(target, message, sanitized)
 }
 
 export const log = {

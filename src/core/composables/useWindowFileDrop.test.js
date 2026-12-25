@@ -34,15 +34,21 @@ describe('窗口拖拽隔离', () => {
         return this.visible ? [{}] : []
       }
     }
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke: vi.fn() } })
     vi.stubGlobal('Element', FakeElement)
     hooks.element = new FakeElement()
     const onDrop = vi.fn()
-    useWindowFileDrop({ onDrop })
+    const onError = vi.fn()
+    useWindowFileDrop({ onDrop, onError })
     await hooks.mounted()
     await hooks.handler({ payload: { type: 'drop', paths: ['a.pdf'] } })
     expect(onDrop).not.toHaveBeenCalled()
     hooks.element.visible = true
     await hooks.handler({ payload: { type: 'drop', paths: ['a.pdf'] } })
     expect(onDrop).toHaveBeenCalledExactlyOnceWith(['a.pdf'])
+
+    onDrop.mockRejectedValueOnce(new Error('drop boom'))
+    await hooks.handler({ payload: { type: 'drop', paths: ['b.pdf'] } })
+    expect(onError).toHaveBeenCalledWith(expect.any(Error))
   })
 })

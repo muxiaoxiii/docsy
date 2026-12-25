@@ -134,10 +134,11 @@ import { useRouter, useRoute } from 'vue-router'
 import { Setting, InfoFilled } from '@element-plus/icons-vue'
 import ToolFinder from './shared/components/ToolFinder.vue'
 import { getHomeCards, getMenuItems } from './core/moduleRegistry.js'
-import { confirmAppClose, listActiveOperations, tauriCallSafe } from './core/tauriBridge.js'
+import { confirmAppClose, listActiveOperations, registerCloseHandler, tauriCallSafe, userFacingError } from './core/tauriBridge.js'
+import { flushAllWorkspacePreferences } from './core/composables/useWorkspacePreferences.js'
 import { formatBackendNoticeMessage } from './core/pdfBackendNotice.js'
 import { hasDesktopRuntime, listenDesktop as listen } from './core/desktopRuntime.js'
-import { ElMessageBox, ElNotification } from 'element-plus'
+import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import DocletWorkingPet from './shared/components/DocletWorkingPet.vue'
 import { diagnosticBuild } from './shared/composables/docletGazeDiagnostics.js'
 import DocletDiagnosticPanel from './shared/components/DocletDiagnosticPanel.vue'
@@ -246,7 +247,8 @@ function updateElapsedTime() {
 
 function startOperation(event) {
   if (event.detail?.command === 'cancel_all_operations') return
-  const operationId = event.detail?.id || `unknown:${Date.now()}`
+  const operationId = event.detail?.id
+  if (!operationId) return
   pendingOperations.set(operationId, {
     label: event.detail?.label || 'Doclet 正在处理…',
     startTime: Date.now(),
@@ -314,6 +316,7 @@ let unlistenCloseRequested = null
 let unlistenWebCapture = null
 let appUnmounted = false
 let closeConfirmationOpen = false
+let timeoutPromptOpen = false
 
 async function handleCloseRequested(event) {
   if (closeConfirmationOpen) return
@@ -330,23 +333,31 @@ async function handleCloseRequested(event) {
       pendingOperations.size > 0 || backendOperations.length > 0 || Boolean(event.payload?.backendActive)
 
     if (hasRunningWork) {
-      await ElMessageBox.confirm(
-        '当前仍有文件正在处理。中止并关闭可能导致尚未完成的输出文件不可用，是否继续关闭？',
-        '处理尚未完成',
-        {
-          confirmButtonText: '中止并关闭',
-          cancelButtonText: '继续处理',
-          type: 'warning',
-          closeOnClickModal: false,
-          closeOnPressEscape: false,
-        },
-      )
+      try {
+        await ElMessageBox.confirm(
+          '当前仍有文件正在处理。中止并关闭可能导致尚未完成的输出文件不可用，是否继续关闭？',
+          '处理尚未完成',
+          {
+            confirmButtonText: '中止并关闭',
+            cancelButtonText: '继续处理',
+            type: 'warning',
+            closeOnClickModal: false,
+            closeOnPressEscape: false,
+          },
+        )
+      } catch {
+        // Cancelling the dialog intentionally keeps both the window and the
+        // running operation alive.
+        return
+      }
     }
 
-    await confirmAppClose()
-  } catch {
-    // Cancelling the dialog intentionally keeps both the window and the
-    // running operation alive.
+    await flushAllWorkspacePreferences()
+    try {
+      await confirmAppClose()
+    } catch (err) {
+      ElMessage.error(userFacingError(err, '关闭应用失败，请重试'))
+    }
   } finally {
     closeConfirmationOpen = false
   }
@@ -366,21 +377,26 @@ onMounted(() => {
 
   // Listen for conversion timeout events from the backend
   listen('docsy-conversion-timeout', async () => {
+    if (timeoutPromptOpen) return
+    timeoutPromptOpen = true
     try {
       await ElMessageBox.confirm('文档转换耗时较长，可能是大文件或 Office 响应慢。是否继续等待？', '转换超时', {
         confirmButtonText: '继续等待',
         cancelButtonText: '取消转换',
         type: 'warning',
       })
-      // User chose to continue
       await tauriCallSafe('respond_conversion_timeout', { continueWaiting: true })
     } catch {
-      // User chose to cancel
       await tauriCallSafe('respond_conversion_timeout', { continueWaiting: false })
+    } finally {
+      timeoutPromptOpen = false
     }
-  }).then((unlisten) => {
-    unlistenConversionTimeout = unlisten
   })
+    .then((unlisten) => {
+      if (appUnmounted) unlisten()
+      else unlistenConversionTimeout = unlisten
+    })
+    .catch(() => {})
 
   // Listen for tool download progress events
   listen('docsy-tool-download-progress', (event) => {
@@ -406,9 +422,12 @@ onMounted(() => {
       speedPart = kbps >= 1024 ? ` (${(kbps / 1024).toFixed(1)} MB/s)` : ` (${kbps.toFixed(0)} KB/s)`
     }
     operationMessage.value = `正在下载工具… ${pctPart}${mb}${totalPart}${speedPart}`
-  }).then((unlisten) => {
-    unlistenDownloadProgress = unlisten
   })
+    .then((unlisten) => {
+      if (appUnmounted) unlisten()
+      else unlistenDownloadProgress = unlisten
+    })
+    .catch(() => {})
 
   // Long PDF compression reports phases from Rust without changing the
   // operation lifetime. Keep the global Doclet panel informative while a
@@ -416,10 +435,12 @@ onMounted(() => {
   listen('docsy-operation-progress', (event) => {
     const label = event.payload?.label
     if (label) operationMessage.value = label
-  }).then((unlisten) => {
-    if (appUnmounted) unlisten()
-    else unlistenOperationProgress = unlisten
   })
+    .then((unlisten) => {
+      if (appUnmounted) unlisten()
+      else unlistenOperationProgress = unlisten
+    })
+    .catch(() => {})
 
   // Surface PDF engine fallback, incomplete form appearance, or signature flattening notices from Rust
   listen('pdf-backend-notice', (event) => {
@@ -431,14 +452,23 @@ onMounted(() => {
       type: 'warning',
       duration: 6000,
     })
-  }).then((unlisten) => {
-    if (appUnmounted) unlisten()
-    else unlistenPdfBackendNotice = unlisten
   })
+    .then((unlisten) => {
+      if (appUnmounted) unlisten()
+      else unlistenPdfBackendNotice = unlisten
+    })
+    .catch(() => {})
 
-  listen('docsy-close-requested', handleCloseRequested).then((unlisten) => {
-    unlistenCloseRequested = unlisten
-  })
+  listen('docsy-close-requested', handleCloseRequested)
+    .then((unlisten) => {
+      if (appUnmounted) {
+        unlisten()
+      } else {
+        unlistenCloseRequested = unlisten
+        void registerCloseHandler()
+      }
+    })
+    .catch(() => {})
 
   listen('docsy:web-capture-received', (event) => {
     const payload = event?.payload
@@ -452,9 +482,12 @@ onMounted(() => {
       message: payload.title || payload.name || '已加入处理队列',
       type: 'success',
     })
-  }).then((unlisten) => {
-    unlistenWebCapture = unlisten
   })
+    .then((unlisten) => {
+      if (appUnmounted) unlisten()
+      else unlistenWebCapture = unlisten
+    })
+    .catch(() => {})
 })
 
 function handleOpenOnboardingModal() {

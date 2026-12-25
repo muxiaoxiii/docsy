@@ -53,6 +53,12 @@ export function transferPaths(paths) {
     ),
   ]
 }
+function fileExtension(path) {
+  const base = String(path || '').split(/[\\/]/).pop() || ''
+  const dot = base.lastIndexOf('.')
+  return dot > 0 ? base.slice(dot + 1).toLowerCase() : ''
+}
+
 export function transferTargets(paths, exclude = '') {
   const files = transferPaths(paths)
   if (!files.length) return []
@@ -60,7 +66,10 @@ export function transferTargets(paths, exclude = '') {
     (t) =>
       t.id !== exclude &&
       (!t.single || files.length === 1) &&
-      files.every((p) => t.extensions.includes(p.split('.').pop().toLowerCase())),
+      files.every((p) => {
+        const ext = fileExtension(p)
+        return Boolean(ext) && t.extensions.includes(ext)
+      }),
   )
 }
 export function createFileTransfer(paths, target, source = '', metadataByPath = null) {

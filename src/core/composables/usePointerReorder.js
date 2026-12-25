@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { getCurrentInstance, onBeforeUnmount, onDeactivated, ref } from 'vue'
 
 export function reorderTargetIndex(from, target, placement, itemCount) {
   if (from < 0 || target < 0 || itemCount <= 0 || from >= itemCount || target >= itemCount) return -1
@@ -92,6 +92,11 @@ export function usePointerReorder({
       'is-reorder-before': dragOver.value === index && dragFrom.value !== index && dragPlacement.value === 'before',
       'is-reorder-after': dragOver.value === index && dragFrom.value !== index && dragPlacement.value === 'after',
     }
+  }
+
+  if (getCurrentInstance()) {
+    onDeactivated(reset)
+    onBeforeUnmount(reset)
   }
 
   return { dragFrom, dragOver, dragPlacement, start, move, finish, reset, itemClasses }

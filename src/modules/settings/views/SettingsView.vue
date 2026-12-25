@@ -248,7 +248,7 @@
                 本地安装
               </el-button>
               <el-button size="small" @click="openToolDownload(tool)"> 下载页 </el-button>
-              <el-button v-if="tool.runtimeUrl && !isMac" size="small" @click="openExternalUrl(tool.runtimeUrl)">
+              <el-button v-if="tool.runtimeUrl && !isMac" size="small" @click="openExternalLink(tool.runtimeUrl)">
                 VC++ 运行库
               </el-button>
             </div>
@@ -403,9 +403,12 @@
 
       <div class="proxy-selection-row">
         <span class="label">首选下载通道：</span>
-        <el-radio-group v-model="settings.selected_gh_proxy" @change="() => saveSettings()">
+        <el-radio-group :model-value="settings.selected_gh_proxy" @change="onProxyRadioChange">
           <el-radio-button value="auto">自动选择最快 / 智能回退</el-radio-button>
           <el-radio-button value="direct">直连 GitHub (官方源)</el-radio-button>
+          <el-radio-button v-if="isCustomSelectedProxy" :value="settings.selected_gh_proxy">
+            已选节点：{{ settings.selected_gh_proxy }}
+          </el-radio-button>
         </el-radio-group>
       </div>
       <div class="proxy-note">
@@ -492,9 +495,9 @@
       <el-descriptions :column="2" border size="small">
         <el-descriptions-item label="版本">{{ diagnostic.version }}</el-descriptions-item>
         <el-descriptions-item label="系统">{{ diagnostic.os }} / {{ diagnostic.arch }}</el-descriptions-item>
-        <el-descriptions-item label="qpdf">{{ diagnostic.qpdf?.version || '不可用' }}</el-descriptions-item>
-        <el-descriptions-item label="poppler">{{ diagnostic.poppler?.version || '不可用' }}</el-descriptions-item>
-        <el-descriptions-item label="ffmpeg">{{ diagnostic.ffmpeg?.version || '不可用' }}</el-descriptions-item>
+        <el-descriptions-item label="qpdf">{{ diagnosticToolLabel('qpdf') }}</el-descriptions-item>
+        <el-descriptions-item label="poppler">{{ diagnosticToolLabel('poppler') }}</el-descriptions-item>
+        <el-descriptions-item label="ffmpeg">{{ diagnosticToolLabel('ffmpeg') }}</el-descriptions-item>
       </el-descriptions>
       <div class="diag-actions">
         <el-button type="primary" size="small" :loading="composingLogEmail" @click="sendLogEmail">
@@ -518,7 +521,8 @@ import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vu
 import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { settingsSections } from '../../../core/toolCatalog.js'
 import { useRoute, useRouter } from 'vue-router'
-import { openExternalUrl, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { openExternalUrl, tauriCallQuiet, tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
+import { copyPlainText } from '../../../shared/clipboard.js'
 import { DOCSY_SITE_URL, DOCSY_TOOLS_URL } from '../../../core/siteConfig.js'
 import { defaultMenuOrder, getMenuModules } from '../../../core/moduleRegistry.js'
 import { useAppStore } from '../../../stores/app.js'
@@ -581,6 +585,11 @@ const extensionsList = ref([
 ])
 const extLoadingMap = reactive({})
 const activeInstallTimers = new Set()
+let viewUnmounted = false
+const isCustomSelectedProxy = computed(() => {
+  const val = String(settings.value.selected_gh_proxy || '').trim()
+  return Boolean(val && val !== 'auto' && val !== 'direct')
+})
 const menuModules = getMenuModules()
 const platformTools = computed(() => tools.filter((tool) => !isMac || tool.name !== 'wps'))
 const primaryTools = computed(() => platformTools.value.filter((tool) => tool.autoInstall))
@@ -654,8 +663,15 @@ async function skipCurrentUpdate() {
   }
 }
 
+async function openExternalLink(url) {
+  const res = await openExternalUrl(url)
+  if (res && !res.ok) {
+    ElMessage.error(userFacingError(res.error, '无法打开外部链接'))
+  }
+}
+
 function openUpdateReleasePage() {
-  openExternalUrl(updaterStore.status?.releaseUrl || DOCSY_SITE_URL)
+  void openExternalLink(updaterStore.status?.releaseUrl || DOCSY_SITE_URL)
 }
 
 async function scrollToRequestedSection(section = route?.query?.section) {
@@ -847,6 +863,10 @@ function buildPayload({ preserveInvalidTextInputs = false } = {}) {
 
 async function saveSettings(options = {}) {
   const silent = Boolean(options && typeof options === 'object' && !('target' in options) && options.silent)
+  if (!appStore.settingsLoaded) {
+    ElMessage.warning('设置尚未成功加载，已阻止保存以避免覆盖原有配置')
+    return false
+  }
   const manifestUrl = (settings.value.tool_manifest_url || '').trim()
   if (!isValidManifestUrl(manifestUrl)) {
     ElMessage.warning('工具清单地址必须使用以 https:// 开头的安全地址')
@@ -883,6 +903,10 @@ async function saveSettings(options = {}) {
 }
 
 async function persistMenuSettings() {
+  if (!appStore.settingsLoaded) {
+    ElMessage.warning('设置尚未成功加载，已阻止保存菜单配置')
+    return
+  }
   const payload = buildPayload({ preserveInvalidTextInputs: true })
   appStore.applySettingsPatch({
     menu_visibility: payload.menu_visibility,
@@ -960,9 +984,16 @@ async function checkTool(tool) {
       tool.probeState = 'error'
       tool.probeError = result.error || '工具检测调用失败'
     }
+    syncDiagnosticToolStatus()
   } finally {
     tool.checking = false
   }
+}
+
+function diagnosticToolLabel(name) {
+  const tool = tools.find((t) => t.name === name)
+  if (tool && (tool.checking || tool.probeState === 'pending')) return '检测中…'
+  return diagnostic.value[name]?.version || (diagnostic.value[name]?.available ? '可用' : '不可用')
 }
 
 async function loadManagedToolsDir() {
@@ -1001,58 +1032,95 @@ async function installTool(name) {
       return
     }
     let checks = 0
-    const timer = setInterval(async () => {
-      checks++
-      if (tool) await checkTool(tool)
+    let timer = null
+    const poll = async () => {
+      if (viewUnmounted) return
+      checks += 1
+      if (tool) {
+        const res = await tauriCallQuiet('check_external_tool', { toolName: tool.name })
+        if (res.ok && typeof res.data?.available === 'boolean') {
+          tool.status = res.data
+          tool.probeState = res.data.available ? 'available' : 'unavailable'
+          syncDiagnosticToolStatus()
+        }
+      }
       let ready = Boolean(tool?.status?.available)
       if (ready && name === 'ffmpeg') {
-        const capability = await tauriCallSafe('check_ffmpeg')
-        ready = capability.ok && capability.data?.has_drawtext
+        const capability = await tauriCallQuiet('check_ffmpeg')
+        ready = Boolean(capability.ok && capability.data?.has_drawtext)
       }
-      if (ready || checks > 150) {
-        clearInterval(timer)
-        activeInstallTimers.delete(timer)
+      if (viewUnmounted) return
+      if (ready || checks >= 150) {
+        if (timer) activeInstallTimers.delete(timer)
         if (tool) tool.installing = false
+        if (ready) {
+          ElMessage.success(`${tool?.label || name} 安装并检测就绪`)
+        } else {
+          ElMessage.warning(`${tool?.label || name} 终端安装检测超时，请稍后手动点击「检测此工具」`)
+        }
         await loadDiagnostic()
+        return
       }
+      timer = setTimeout(() => {
+        activeInstallTimers.delete(timer)
+        void poll()
+      }, 2000)
+      activeInstallTimers.add(timer)
+    }
+    timer = setTimeout(() => {
+      activeInstallTimers.delete(timer)
+      void poll()
     }, 2000)
     activeInstallTimers.add(timer)
     return
   }
   if (tool) tool.installing = true
-  const result = await tauriCallSafe('install_external_tool', { toolName: name })
-  if (result.ok) {
-    ElMessage.success(result.data || '安装完成')
-    await checkTools()
-    await loadDiagnostic()
-  } else {
-    ElMessage.error(userFacingError(result.error, '安装失败'))
+  try {
+    const result = await tauriCallSafe('install_external_tool', { toolName: name })
+    if (result.ok) {
+      ElMessage.success(result.data || '安装完成')
+      await checkTools()
+      await loadDiagnostic()
+    } else {
+      ElMessage.error(userFacingError(result.error, '安装失败'))
+    }
+  } finally {
+    if (tool) tool.installing = false
   }
-  if (tool) tool.installing = false
 }
 
 async function installToolFromPackage(name) {
-  const selected = await open({
-    title: '选择外部工具压缩包',
-    multiple: false,
-    filters: [{ name: '工具包', extensions: ['zip', '7z', 'gz', 'tgz'] }],
-  })
-  if (!selected) return
+  let selected
+  try {
+    selected = await open({
+      title: '选择外部工具压缩包',
+      multiple: false,
+      filters: [{ name: '工具包', extensions: ['zip', '7z', 'gz', 'tgz'] }],
+    })
+  } catch (err) {
+    ElMessage.error(userFacingError(err, '打开文件选择框失败'))
+    return
+  }
+  const packagePath = Array.isArray(selected) ? selected[0] : selected
+  if (!packagePath) return
 
   const tool = tools.find((t) => t.name === name)
   if (tool) tool.installingLocal = true
-  const result = await tauriCallSafe('install_external_tool_from_package', {
-    toolName: name,
-    packagePath: selected,
-  })
-  if (result.ok) {
-    ElMessage.success(result.data || '安装完成')
-    await checkTools()
-    await loadDiagnostic()
-  } else {
-    ElMessage.error(userFacingError(result.error, '安装失败'))
+  try {
+    const result = await tauriCallSafe('install_external_tool_from_package', {
+      toolName: name,
+      packagePath,
+    })
+    if (result.ok) {
+      ElMessage.success(result.data || '安装完成')
+      await checkTools()
+      await loadDiagnostic()
+    } else {
+      ElMessage.error(userFacingError(result.error, '安装失败'))
+    }
+  } finally {
+    if (tool) tool.installingLocal = false
   }
-  if (tool) tool.installingLocal = false
 }
 
 async function openLogDir() {
@@ -1093,7 +1161,7 @@ async function openManagedToolsDir() {
 }
 
 function openToolsPage() {
-  openExternalUrl(DOCSY_TOOLS_URL)
+  void openExternalLink(DOCSY_TOOLS_URL)
 }
 
 function runOnboardingWizard() {
@@ -1149,6 +1217,15 @@ function isProxySelected(p) {
   if (settings.value.selected_gh_proxy === 'direct' && p.isDirect) return true
   if (settings.value.selected_gh_proxy === p.proxyUrl && !p.isDirect) return true
   return false
+}
+
+async function onProxyRadioChange(nextValue) {
+  const prev = settings.value.selected_gh_proxy
+  settings.value.selected_gh_proxy = nextValue
+  const ok = await saveSettings({ silent: true })
+  if (!ok) {
+    settings.value.selected_gh_proxy = prev
+  }
 }
 
 async function selectSpecificProxy(p) {
@@ -1236,18 +1313,25 @@ async function installDocsyExtensionFromPackage(extensionId) {
     extensionId === 'cli'
       ? [{ name: 'CLI 扩展压缩包', extensions: ['tgz', 'gz', 'zip'] }]
       : [{ name: '浏览器扩展压缩包', extensions: ['zip'] }]
-  const selected = await open({
-    title: extensionId === 'cli' ? '选择 CLI 扩展压缩包' : '选择浏览器扩展压缩包',
-    multiple: false,
-    filters,
-  })
-  if (!selected) return
+  let selected
+  try {
+    selected = await open({
+      title: extensionId === 'cli' ? '选择 CLI 扩展压缩包' : '选择浏览器扩展压缩包',
+      multiple: false,
+      filters,
+    })
+  } catch (err) {
+    ElMessage.error(userFacingError(err, '打开文件选择框失败'))
+    return
+  }
+  const packagePath = Array.isArray(selected) ? selected[0] : selected
+  if (!packagePath) return
 
   extLoadingMap[extensionId] = 'local'
   try {
     const res = await tauriCallSafe('install_docsy_extension_from_package', {
       extensionId,
-      packagePath: Array.isArray(selected) ? selected[0] : selected,
+      packagePath,
     })
     if (res.ok && res.data) {
       ElMessage.success(`${res.data.name} 导入解压成功`)
@@ -1261,6 +1345,16 @@ async function installDocsyExtensionFromPackage(extensionId) {
 }
 
 async function removeDocsyExtension(extensionId) {
+  const ext = extensionsList.value.find((item) => item.id === extensionId)
+  try {
+    await ElMessageBox.confirm(`确认清除「${ext?.name || extensionId}」？清除后可随时重新下载。`, '清除扩展', {
+      confirmButtonText: '清除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
   extLoadingMap[extensionId] = 'remove'
   try {
     const res = await tauriCallSafe('remove_docsy_extension', { extensionId })
@@ -1284,7 +1378,7 @@ async function openExtensionsDir() {
 
 async function copyExtensionPath(value, label) {
   try {
-    await navigator.clipboard.writeText(value)
+    await copyPlainText(value)
     ElMessage.success(`已复制${label}：${value}`)
   } catch {
     ElMessage.info(`${label}：${value}`)
@@ -1316,7 +1410,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  activeInstallTimers.forEach((timer) => clearInterval(timer))
+  viewUnmounted = true
+  activeInstallTimers.forEach((timer) => clearTimeout(timer))
   activeInstallTimers.clear()
 })
 </script>

@@ -22,6 +22,8 @@ describe('PDF utility helpers', () => {
     expect(parsePageSelection('5-2', 10)).toEqual([])
     expect(parsePageSelection('1,12', 10)).toEqual([])
     expect(parsePageSelection('abc', 10)).toEqual([])
+    expect(parsePageSelection('1 - 3, 5', 10)).toEqual([1, 2, 3, 5])
+    expect(parsePageSelection('1-999999999', 0)).toEqual([])
   })
 })
 

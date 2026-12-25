@@ -8,6 +8,10 @@ const routes = [
     component: () => import('../modules/home/HomeView.vue'),
   },
   ...getRoutes(),
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/',
+  },
 ]
 
 const router = createRouter({

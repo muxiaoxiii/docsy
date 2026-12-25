@@ -52,7 +52,7 @@ async function send(targetId) {
     if (targetId === 'image-layout') {
       store.sendImagesToLayout(normalized.value, null, { sourceLabel: props.source, sourceKind: 'images' })
       if (store.fileTransfer) store.clearFileTransfer(store.fileTransfer.id)
-    } else store.sendFiles(normalized.value, targetId, props.source)
+    } else store.sendFiles(normalized.value, targetId, props.source, null, { replace: true })
     const failure = await router.push(target.route)
     if (failure && router.currentRoute.value.name !== target.route.name)
       throw new Error('未能打开目标工具，文件仍保留在待导入列表')

@@ -9,7 +9,10 @@ export function fileName(path) {
 export function parentDir(path) {
   const value = String(path || '')
   const idx = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
-  return idx >= 0 ? value.slice(0, idx) : '.'
+  if (idx < 0) return '.'
+  if (idx === 0) return '/'
+  if (idx === 2 && value[1] === ':') return value.slice(0, 3)
+  return value.slice(0, idx)
 }
 
 export function stripExtension(name, extensionPattern) {

@@ -46,6 +46,15 @@ export const TOOL_DOWNLOAD_SPECS = {
   },
 }
 
+function escapeHtml(text) {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 /**
  * 打开外部工具下载页面，并在跳转前提供平台专属的下载引导
  * @param {string} toolName 工具标识（如 'ffmpeg', 'qpdf', 'poppler'）
@@ -54,7 +63,7 @@ export const TOOL_DOWNLOAD_SPECS = {
  */
 export async function openToolDownloadWithGuide(toolName, fallbackUrl, fallbackLabel) {
   const spec = TOOL_DOWNLOAD_SPECS[toolName]
-  const targetLabel = spec?.label || fallbackLabel || toolName
+  const targetLabel = escapeHtml(spec?.label || fallbackLabel || toolName)
   let targetUrl = fallbackUrl
   let guideHtml = ''
 

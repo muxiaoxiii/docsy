@@ -22,6 +22,7 @@ export const useUpdaterStore = defineStore('updater', () => {
 
   let unlistenProgress = null
   let progressListenerPromise = null
+  let listenerGeneration = 0
   let startupTimer = null
   let periodicTimer = null
   let autoCheckStarted = false
@@ -37,19 +38,25 @@ export const useUpdaterStore = defineStore('updater', () => {
     if (!hasDesktopRuntime()) return
     if (unlistenProgress) return
     if (!progressListenerPromise) {
-      progressListenerPromise = listenDesktop('docsy:update-progress', (event) => {
+      const gen = listenerGeneration
+      const pending = listenDesktop('docsy:update-progress', (event) => {
         if (event?.payload) {
           progress.value = event.payload
         }
       })
         .then((unlisten) => {
+          if (gen !== listenerGeneration) {
+            if (typeof unlisten === 'function') unlisten()
+            return null
+          }
           unlistenProgress = unlisten
           return unlisten
         })
         .catch(() => null)
         .finally(() => {
-          progressListenerPromise = null
+          if (progressListenerPromise === pending) progressListenerPromise = null
         })
+      progressListenerPromise = pending
     }
     await progressListenerPromise
   }
@@ -148,6 +155,7 @@ export const useUpdaterStore = defineStore('updater', () => {
       if (!res.ok) {
         const msg = userFacingError(res.error, '下载或安装更新失败')
         error.value = msg
+        progress.value = null
         return { ok: false, error: msg }
       }
       return { ok: true, data: res.data }
@@ -203,6 +211,7 @@ export const useUpdaterStore = defineStore('updater', () => {
   }
 
   function dispose() {
+    listenerGeneration += 1
     if (startupTimer) {
       clearTimeout(startupTimer)
       startupTimer = null

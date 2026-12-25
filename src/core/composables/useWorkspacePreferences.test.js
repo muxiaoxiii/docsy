@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import { reactive, ref } from 'vue'
 
-vi.mock('../tauriBridge.js', () => ({ tauriCallSafe: vi.fn() }))
+vi.mock('../tauriBridge.js', () => ({ tauriCallQuiet: vi.fn() }))
 
-import { useWorkspacePreferences, workspacePreferenceInternals } from './useWorkspacePreferences.js'
+import {
+  flushAllWorkspacePreferences,
+  useWorkspacePreferences,
+  workspacePreferenceInternals,
+} from './useWorkspacePreferences.js'
 
-import { tauriCallSafe } from '../tauriBridge.js'
+import { tauriCallQuiet } from '../tauriBridge.js'
 import { migratePaddlerPreferences } from '../../modules/image-paddler/composables/outputPlan.js'
 
 describe('workspace preference bindings', () => {
@@ -30,7 +34,7 @@ it('loads old manual width before defaults and preserves explicit new global sca
   const settings = reactive({ size_mode: 'smart', scale_mode: 'fixed_width', fixed_width_mm: 160 })
   const pageScales = ref({})
   const globalScalePercent = ref(100)
-  tauriCallSafe.mockResolvedValue({
+  tauriCallQuiet.mockResolvedValue({
     ok: true,
     data: {
       settings: { fixed_width_mm: 123, scale_mode: 'fixed_width' },
@@ -53,13 +57,32 @@ it('loads old manual width before defaults and preserves explicit new global sca
 
 it('does not overwrite backend preferences when the initial load fails', async () => {
   const mode = ref('user-value')
-  tauriCallSafe.mockReset()
-  tauriCallSafe.mockResolvedValue({ ok: false, error: 'db locked' })
+  tauriCallQuiet.mockReset()
+  tauriCallQuiet.mockResolvedValue({ ok: false, error: 'db locked' })
   const preference = useWorkspacePreferences('video-extract.workspace', { mode })
   await preference.start()
   mode.value = 'local-edit'
   await preference.stop()
-  const commands = tauriCallSafe.mock.calls.map((call) => call[0])
+  const commands = tauriCallQuiet.mock.calls.map((call) => call[0])
   expect(commands).toContain('get_workspace_preference')
   expect(commands).not.toContain('set_workspace_preference')
+})
+
+it('re-arms after stop() and flushes pending debounced edits on app close', async () => {
+  const mode = ref('a')
+  tauriCallQuiet.mockReset()
+  tauriCallQuiet.mockResolvedValue({ ok: true, data: { mode: 'a' } })
+  const preference = useWorkspacePreferences('pdf-tools.workspace', { mode }, { debounceMs: 500 })
+  await preference.start()
+  await preference.stop()
+  tauriCallQuiet.mockClear()
+  await preference.start()
+  mode.value = 'b'
+  await Promise.resolve()
+  await flushAllWorkspacePreferences()
+  expect(tauriCallQuiet).toHaveBeenCalledWith('set_workspace_preference', {
+    scope: 'pdf-tools.workspace',
+    value: { mode: 'b' },
+  })
+  await preference.stop()
 })

@@ -27,11 +27,11 @@
             <path d="M11 13l9 -9" />
             <path d="M15 4h5v5" />
           </svg>
-          访问官网 docsy.muxiaoxi.top
+          访问官网 {{ siteHost }}
         </button>
 
-        <button type="button" class="about-btn" :disabled="checkingUpdate" @click="checkUpdate">
-          {{ checkingUpdate ? '正在检查更新…' : '检查更新' }}
+        <button type="button" class="about-btn" :disabled="updateBusy" @click="checkUpdate">
+          {{ checkingUpdate ? '正在检查更新…' : updater.installing ? '正在安装更新…' : '检查更新' }}
         </button>
 
         <button type="button" class="about-btn" @click="openChangelog">更新日志</button>
@@ -100,27 +100,42 @@ import { useUpdaterStore } from '../../../stores/updater.js'
 import thirdPartyNoticesRaw from '../../../../THIRD-PARTY-NOTICES.md?raw'
 
 const version = import.meta.env.PACKAGE_VERSION || '开发版'
+const siteHost = (() => {
+  try {
+    return new URL(DOCSY_SITE_URL).host
+  } catch {
+    return DOCSY_SITE_URL
+  }
+})()
 const thirdPartyNotices = thirdPartyNoticesRaw
 const updater = useUpdaterStore()
-const checkingUpdate = computed(() => updater.checking || updater.installing || updater.saving)
+const checkingUpdate = computed(() => updater.checking)
+const updateBusy = computed(() => updater.checking || updater.installing || updater.saving)
 const updateInfo = computed(() => updater.status)
 const noticesVisible = ref(false)
 const router = getCurrentInstance() ? useRouter() : null
 
+async function openExternalLink(url) {
+  const res = await openExternalUrl(url)
+  if (res && !res.ok) {
+    ElMessage.error(userFacingError(res.error, '无法打开外部链接'))
+  }
+}
+
 function openGitHub() {
-  openExternalUrl('https://github.com/muxiaoxiii/docsy')
+  void openExternalLink('https://github.com/muxiaoxiii/docsy')
 }
 
 function openSite() {
-  openExternalUrl(DOCSY_SITE_URL)
+  void openExternalLink(DOCSY_SITE_URL)
 }
 
 function openChangelog() {
-  openExternalUrl(`${DOCSY_SITE_URL}/#changelog`)
+  void openExternalLink(`${DOCSY_SITE_URL}/#changelog`)
 }
 
 function openReleaseDownload() {
-  openExternalUrl(updateInfo.value?.releaseUrl || DOCSY_SITE_URL)
+  void openExternalLink(updateInfo.value?.releaseUrl || DOCSY_SITE_URL)
 }
 
 function openUpdateSettings() {
@@ -134,7 +149,7 @@ function formatPublishedDate(value) {
 }
 
 async function checkUpdate() {
-  if (checkingUpdate.value) return
+  if (updateBusy.value) return
   const res = await updater.checkForUpdate()
   if (!res.ok) {
     ElMessage.error(userFacingError(res.error, '检查更新失败，请稍后重试或直接访问官网'))
