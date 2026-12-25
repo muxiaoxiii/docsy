@@ -686,11 +686,6 @@ fn pdf_crop(args: &ParsedArgs) -> CliResult<Value> {
     if let Some(dir) = args.opt("output-dir") {
         overlay.insert("outputDir".into(), json!(dir));
     }
-    if let Some(spec) = args.opt("pages") {
-        overlay.insert("pages".into(), json!(parse_page_spec(spec)?));
-    } else if payload.get("pages").is_none() {
-        overlay.insert("pages".into(), json!(Vec::<u32>::new()));
-    }
     for key in ["left", "top", "right", "bottom"] {
         if let Some(v) = args.opt_f32(key)? {
             overlay.insert(key.into(), json!(v));
@@ -703,6 +698,21 @@ fn pdf_crop(args: &ParsedArgs) -> CliResult<Value> {
         overlay.insert("jpegQuality".into(), json!(q));
     }
     merge_json_objects(&mut payload, Value::Object(overlay));
+    if let Some(spec) = args.opt("pages") {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("pages".into(), json!(parse_page_spec(spec)?));
+        }
+    } else if payload.get("pages").is_none() {
+        let input_path = payload
+            .get("inputPath")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| CliError::usage("pdf crop 需要 <input.pdf> 或 args-json 中的 inputPath"))?;
+        let total = crate::pdf::page_info::get_page_infos(input_path)?.len();
+        let all_pages: Vec<u32> = (1..=total as u32).collect();
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("pages".into(), json!(all_pages));
+        }
+    }
     let parsed: crate::pdf::crop::CropArgs =
         serde_json::from_value(payload).context("pdf crop 参数无效（需要 inputPath、left、top、right、bottom）")?;
     let output_path = crate::pdf::crop::crop_pdf_pages(&parsed)?;
@@ -853,7 +863,15 @@ fn pdf_image_to_pdf(args: &ParsedArgs) -> CliResult<Value> {
 
 fn pdf_long_slice(args: &ParsedArgs) -> CliResult<Value> {
     let mut parsed: crate::pdf::long_slice::LongSliceArgs = match args.opt("args-json") {
-        Some(raw) => serde_json::from_value(read_json_arg(raw)?).context("long-slice --args-json 解析失败")?,
+        Some(raw) => {
+            let mut payload = read_json_arg(raw)?;
+            if let Some(input) = args.positionals.first() {
+                if payload.get("inputPath").is_none() {
+                    merge_json_objects(&mut payload, json!({ "inputPath": input }));
+                }
+            }
+            serde_json::from_value(payload).context("long-slice --args-json 解析失败")?
+        }
         None => crate::pdf::long_slice::LongSliceArgs::default(),
     };
     if let Some(input) = args.positionals.first() {
@@ -1681,6 +1699,52 @@ mod tests {
         assert_eq!(inspect_res.exit_code, 0, "stdout={}, stderr={}", inspect_res.stdout, inspect_res.stderr);
         let inspect_json: Value = serde_json::from_str(&inspect_res.stdout).unwrap();
         assert!(inspect_json["data"]["pages"].as_u64().unwrap_or(0) >= 1);
+
+        // 2b. pdf crop without --pages must default to all pages rather than failing
+        let crop_dir = dir.join("crop_all");
+        std::fs::create_dir_all(&crop_dir).unwrap();
+        let crop_dir_str = crop_dir.display().to_string();
+        let crop_res = execute_cli(&s(&[
+            "--json",
+            "pdf",
+            "crop",
+            pdf_path,
+            "--left",
+            "0.05",
+            "--top",
+            "0.05",
+            "--right",
+            "0.95",
+            "--bottom",
+            "0.95",
+            "--output-dir",
+            &crop_dir_str,
+        ]));
+        assert_eq!(crop_res.exit_code, 0, "stdout={}, stderr={}", crop_res.stdout, crop_res.stderr);
+        let crop_json: Value = serde_json::from_str(&crop_res.stdout).unwrap();
+        assert!(Path::new(crop_json["data"]["outputPath"].as_str().unwrap()).is_file());
+
+        // 2c. pdf long-slice positional <input> must merge cleanly with --args-json omitting inputPath
+        let slice_json_dir = dir.join("slice_args_json");
+        std::fs::create_dir_all(&slice_json_dir).unwrap();
+        let args_json_str = serde_json::json!({ "outputDir": slice_json_dir.display().to_string() }).to_string();
+        let slice_json_res = execute_cli(&s(&[
+            "--json",
+            "pdf",
+            "long-slice",
+            &png_str,
+            "--args-json",
+            &args_json_str,
+        ]));
+        assert_eq!(
+            slice_json_res.exit_code,
+            0,
+            "stdout={}, stderr={}",
+            slice_json_res.stdout,
+            slice_json_res.stderr
+        );
+        let slice_json_val: Value = serde_json::from_str(&slice_json_res.stdout).unwrap();
+        assert!(Path::new(slice_json_val["data"]["outputPath"].as_str().unwrap()).is_file());
 
         // 3. evidence catalog -> real .docx
         let catalog_path = dir.join("evidence_catalog.docx");
