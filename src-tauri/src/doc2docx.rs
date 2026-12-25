@@ -107,7 +107,16 @@ fn validate_docx(bytes: &[u8]) -> Result<()> {
     if bytes.len() < 2 || bytes[..2] != ZIP_MAGIC {
         bail!("转换产物不是有效的 .docx（OOXML/ZIP）包");
     }
-    if !bytes.windows(b"word/document.xml".len()).any(|w| w == b"word/document.xml") {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .context("转换产物不是有效的 ZIP 归档")?;
+    let has_document_xml = (0..archive.len()).any(|i| {
+        archive
+            .by_index(i)
+            .ok()
+            .and_then(|f| f.name().ok().map(|n| n.replace('\\', "/").eq_ignore_ascii_case("word/document.xml")))
+            .unwrap_or(false)
+    });
+    if !has_document_xml {
         bail!("转换产物缺少主文档部件 word/document.xml");
     }
     Ok(())
@@ -135,21 +144,10 @@ fn describe_output(stdout: &str, stderr: &str, killed: bool, limit_ms: u64) -> S
         })
         .collect();
     let picked = if flagged.is_empty() { lines } else { flagged };
-    let joined = picked
-        .iter()
-        .rev()
-        .take(4)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("; ");
-    let out: String = joined
-        .chars()
-        .rev()
-        .take(400)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
+    let mut recent: Vec<&str> = picked.iter().rev().take(4).copied().collect();
+    recent.reverse();
+    let joined = recent.join("; ");
+    let out: String = joined.chars().take(400).collect();
     if out.is_empty() {
         "转换器未产出文件且未给出错误信息".into()
     } else {
@@ -228,7 +226,7 @@ fn run_doc2x(bin: &Path, input: &Path, output: &Path) -> Result<Vec<u8>> {
     let stdout_buf = stdout_reader.join().unwrap_or_default();
     let stderr_buf = stderr_reader.join().unwrap_or_default();
 
-    if killed || !status.success() || stdout_buf.contains("[E]") || stderr_buf.contains("[E]") {
+    if killed || !status.success() {
         bail!(
             "doc2x 转换失败：{}",
             describe_output(&stdout_buf, &stderr_buf, killed, limit_ms)
@@ -254,7 +252,7 @@ pub fn convert_doc_to_docx(bytes: &[u8]) -> Result<Vec<u8>> {
         InputKind::Docx => Ok(bytes.to_vec()),
         InputKind::Doc => {
             let bin = converter_path().ok_or_else(|| {
-                anyhow!("未找到 doc2x 转换器；请运行 node scripts/prepare-doc2x.mjs 或设置 DOCSY_DOC2X_PATH")
+                anyhow!("未找到旧版 .doc 转换组件（doc2x），请先在 Word/WPS 中将文档另存为 .docx 格式后重试")
             })?;
             let temp = crate::util::fs::temp_named_path("docsy-doc2x", "dir");
             std::fs::create_dir_all(&temp).context("无法创建 doc2x 临时目录")?;
@@ -307,9 +305,16 @@ mod tests {
 
     #[test]
     fn validates_docx_structure_bytes() {
-        let mut ok = ZIP_MAGIC.to_vec();
-        ok.extend_from_slice(b"PK..word/document.xml..");
-        assert!(validate_docx(&ok).is_ok());
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(b"<w:document/>").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(validate_docx(&buf.into_inner()).is_ok());
         assert!(validate_docx(b"not-zip").is_err());
         assert!(validate_docx(b"PK\x03\x04no-doc").is_err());
     }

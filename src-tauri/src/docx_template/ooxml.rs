@@ -48,9 +48,8 @@ impl XmlTree {
         let preview_len = std::cmp::min(xml_bytes.len(), 256);
         let preview = String::from_utf8_lossy(&xml_bytes[..preview_len]);
 
-        // Quick check for non-UTF-8 encoding declaration in XML prolog
         if let Some(decl) = preview.strip_prefix("<?xml ") {
-            let lower = decl.to_lowercase();
+            let lower = decl.to_ascii_lowercase();
             if let Some(enc_start) = lower.find("encoding=") {
                 let rest = &decl[enc_start + 9..];
                 let enc_val = rest
@@ -58,15 +57,13 @@ impl XmlTree {
                     .split(['"', '\''])
                     .next()
                     .unwrap_or("");
-                let enc_lower = enc_val.to_lowercase();
+                let enc_lower = enc_val.to_ascii_lowercase();
                 if enc_lower.contains("utf-16") || enc_lower.contains("iso-2022") {
                     anyhow::bail!(
                         "不支持的 XML 编码（{}）。请用 Word/WPS 重新保存文档为 docx 格式。",
                         enc_val
                     );
                 }
-                // ASCII-compatible encodings (windows-1252, shift_jis, etc.) are
-                // handled by quick-xml's encoding feature, so we let them through
             }
         }
 
@@ -77,14 +74,11 @@ impl XmlTree {
         reader.config_mut().trim_text(false);
 
         let mut buf = Vec::new();
-        let root = parse_children(&mut reader, &mut buf, 0)?;
-        // The XML declaration may be followed by whitespace. Preserve that
-        // whitespace inside elements, but never mistake it for the document
-        // root.
-        let root = root
+        let root_children = parse_children(&mut reader, &mut buf, 0)?;
+        let root = root_children
             .into_iter()
             .find(|node| matches!(node, XmlNode::Element { .. }))
-            .unwrap_or(XmlNode::Text(String::new()));
+            .ok_or_else(|| anyhow::anyhow!("XML 文档为空或缺少根元素"))?;
         Ok(Self { root })
     }
 
@@ -94,6 +88,42 @@ impl XmlTree {
         writer.write_event(Event::Eof)?;
         let bytes = writer.into_inner().into_inner();
         String::from_utf8(bytes).context("序列化 XML 失败")
+    }
+
+    pub fn to_xml_with_decl(&self) -> Result<String> {
+        let body = self.to_xml()?;
+        Ok(format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{body}"
+        ))
+    }
+}
+
+/// Ensure `<w:t>` carries `xml:space="preserve"` whenever `text` has leading or
+/// trailing whitespace so Word/WPS never collapses boundary spaces.
+pub fn ensure_xml_space_preserve(attrs: &mut Vec<(String, String)>, text: &str) {
+    let needs_preserve = text
+        .chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        || text.chars().last().is_some_and(char::is_whitespace);
+    if !needs_preserve {
+        return;
+    }
+    if let Some((_, val)) = attrs.iter_mut().find(|(k, _)| k == "xml:space") {
+        *val = "preserve".to_string();
+    } else {
+        attrs.push(("xml:space".to_string(), "preserve".to_string()));
+    }
+}
+
+fn push_coalesced_text(children: &mut Vec<XmlNode>, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(XmlNode::Text(existing)) = children.last_mut() {
+        existing.push_str(&text);
+    } else {
+        children.push(XmlNode::Text(text));
     }
 }
 
@@ -130,26 +160,29 @@ fn parse_children<R: std::io::BufRead>(
                 )
                 .context("XML 文本节点转义失败")?
                 .to_string();
-                if !text.is_empty() {
-                    children.push(XmlNode::Text(text));
-                }
+                push_coalesced_text(&mut children, text);
             }
             Ok(Event::GeneralRef(e)) => {
                 let reference = format!("&{};", e.decode().context("XML 实体引用解码失败")?);
                 let text = quick_xml::escape::unescape(&reference)
                     .context("XML 实体引用转义失败")?
                     .to_string();
-                children.push(XmlNode::Text(text));
+                push_coalesced_text(&mut children, text);
             }
             Ok(Event::CData(e)) => {
-                // CDATA 内容不再静默丢弃：按文本节点保留（写出时重新转义，
-                // 与原文等价）。输入已是 &str，必为合法 UTF-8。
-                let text = String::from_utf8_lossy(e.as_ref()).into_owned();
-                if !text.is_empty() {
-                    children.push(XmlNode::Text(text));
-                }
+                let decoded = reader
+                    .decoder()
+                    .decode(e.as_ref())
+                    .context("XML CDATA 解码失败")?;
+                push_coalesced_text(&mut children, decoded.into_owned());
             }
-            Ok(Event::End(_)) | Ok(Event::Eof) => {
+            Ok(Event::End(_)) => {
+                return Ok(children);
+            }
+            Ok(Event::Eof) => {
+                if depth > 0 {
+                    anyhow::bail!("XML 文档意外截断（缺少闭合标签）");
+                }
                 return Ok(children);
             }
             Ok(Event::Empty(e)) => {
@@ -246,11 +279,16 @@ fn escape_xml_value(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// 剔除 XML 1.0 不允许的控制字符（\x00-\x08 \x0B \x0C \x0E-\x1F），
+/// 剔除 XML 1.0 不允许的控制字符（\x00-\x08 \x0B \x0C \x0E-\x1F）及非字符 \u{FFFE}/\u{FFFF}，
 /// 保留 \t \n \r。
 fn sanitize_xml_text(text: &str) -> String {
     text.chars()
-        .filter(|&c| !matches!(c, '\x00'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F'))
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\x00'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}'
+            )
+        })
         .collect()
 }
 
@@ -288,21 +326,35 @@ mod tests {
     }
 
     #[test]
-    fn xml_special_chars_are_escaped() {
-        let mut buf = Vec::new();
-        let mut writer = Writer::new(Cursor::new(&mut buf));
-        let text = "Tom & Jerry <script>alert('xss')</script>";
-        let escaped = text
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        writer
-            .write_event(Event::Text(BytesText::from_escaped(escaped)))
-            .unwrap();
-        let output = String::from_utf8(buf).unwrap();
-        assert!(output.contains("&amp;"));
-        assert!(output.contains("&lt;"));
+    fn xml_special_chars_are_escaped_and_entities_coalesced() {
+        let raw = "Tom & Jerry <script>alert(\"xss\")</script>";
+        let tree = XmlTree {
+            root: XmlNode::Element {
+                name: "w:t".to_string(),
+                attrs: Vec::new(),
+                children: vec![XmlNode::Text(raw.to_string())],
+            },
+        };
+        let output = tree.to_xml().unwrap();
+        assert!(output.contains("&amp;"), "{output}");
+        assert!(output.contains("&lt;script&gt;"), "{output}");
+        assert!(output.contains("&quot;xss&quot;"), "{output}");
         assert!(!output.contains("<script>"));
+
+        // Re-parsing entity-heavy text must coalesce adjacent Text nodes into one.
+        let reparsed = XmlTree::parse(output.as_bytes()).unwrap();
+        if let XmlNode::Element { children, .. } = reparsed.root {
+            assert_eq!(children, vec![XmlNode::Text(raw.to_string())]);
+        } else {
+            panic!("expected element root");
+        }
+    }
+
+    #[test]
+    fn truncated_and_empty_xml_are_rejected() {
+        assert!(XmlTree::parse(b"").is_err());
+        assert!(XmlTree::parse(b"   \n  ").is_err());
+        assert!(XmlTree::parse(b"<w:document><w:body><w:p>").is_err());
     }
 
     #[test]

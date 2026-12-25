@@ -29,13 +29,16 @@ impl From<anyhow::Error> for DocsyError {
         // 沿错误链查找已知错误类型
         let msg = format!("{:#}", err);
 
-        if msg.contains("不存在") || msg.contains("not found") || msg.contains("No such file") {
-            // 尝试提取路径
+        if (msg.contains("文件不存在") || msg.contains("No such file"))
+            || ((msg.contains("不存在") || msg.contains("not found"))
+                && !msg.contains("字段")
+                && !msg.contains("日期"))
+        {
+            // Keep full message intact for Windows drive letters (`C:\...`) and context.
             let path = msg
-                .split(&[':', '\n'][..])
-                .next_back()
-                .unwrap_or(&msg)
-                .trim()
+                .split_once(": ")
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or(msg.trim())
                 .to_string();
             return DocsyError::FileNotFound { path };
         }

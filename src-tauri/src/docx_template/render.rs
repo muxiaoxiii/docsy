@@ -3,7 +3,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::docx_template::ooxml::{XmlNode, XmlTree};
+use crate::docx_template::normalize::parse_checkbox_bool;
+use crate::docx_template::ooxml::{ensure_xml_space_preserve, XmlNode, XmlTree};
 
 use super::{
     field_is_multiple, OptionalFieldRule, StructureOverride, TemplateField, TemplateManifest,
@@ -44,7 +45,7 @@ pub fn render_docx(
             item_separator,
         )?;
 
-        let out_xml = tree.to_xml()?;
+        let out_xml = tree.to_xml_with_decl()?;
         results.push((part_name.clone(), out_xml.into_bytes()));
     }
     Ok(results)
@@ -171,10 +172,24 @@ fn render_tree(
                                 .unwrap_or(Value::Null);
                             let field_separator =
                                 effective_item_separator(field, overrides, item_separator);
-                            let rendered =
-                                rendered_base_text(field, *slot, &value, &field_separator);
+                            let is_marker = matches!(
+                                field.field_type.as_str(),
+                                "checkbox" | "radio_group" | "checkbox_group"
+                            );
+                            let is_empty = if is_marker {
+                                false
+                            } else {
+                                rendered_base_text(
+                                    field,
+                                    *slot,
+                                    &value,
+                                    &field_separator,
+                                    overrides,
+                                )
+                                .is_empty()
+                            };
 
-                            if rendered.is_empty() {
+                            if is_empty {
                                 if field_is_multiple(field) {
                                     // Only the list separator is removable here. A comma
                                     // separating legal roles remains unless it is part of
@@ -192,13 +207,20 @@ fn render_tree(
                                         }
                                     }
                                 }
-                            } else {
+                            } else if !is_marker {
                                 let item_sdt_index = apply_multiple_item_affixes(
-                                    children, i, field, *slot, &value, overrides,
+                                    children,
+                                    i,
+                                    field,
+                                    *slot,
+                                    &value,
+                                    overrides,
+                                    &field_separator,
                                 );
                                 // Reference 字段：仅当用户显式设置了覆盖前缀/后缀时才应用，
                                 // 否则保留模板原文（因为引用值来自其他字段）
-                                let is_reference = field.reference.is_some();
+                                let is_reference = field.field_type == "reference"
+                                    || field.reference.is_some();
                                 let has_explicit_override = overrides.get(&field.id).is_some();
                                 let sdt_index = if is_reference && !has_explicit_override {
                                     item_sdt_index
@@ -218,6 +240,7 @@ fn render_tree(
                                     &tag,
                                     &value,
                                     &field_separator,
+                                    overrides,
                                 )?;
                                 let sdt = std::mem::replace(
                                     &mut children[sdt_index],
@@ -234,7 +257,8 @@ fn render_tree(
                                 *slot,
                                 &tag,
                                 &value,
-                                item_separator,
+                                &field_separator,
+                                overrides,
                             )?;
                             let sdt =
                                 std::mem::replace(&mut children[i], XmlNode::Text(String::new()));
@@ -266,16 +290,15 @@ fn try_expand_table_row(
         return Ok(None);
     }
 
-    // 行内所有条目数 > 1 的 party_list 都参与展开（笛卡尔积），
-    // 不再只处理第一个而让其余退化为单行内联文本
-    let expanded = expand_party_rows(row_node, tag_map, values, 0)?;
+    let expanded = expand_party_rows(row_node, tag_map, values, overrides, item_separator, 0)?;
     if expanded.len() <= 1 {
         return Ok(None);
     }
     let mut new_rows = Vec::with_capacity(expanded.len());
-    for (mut row_clone, item_values) in expanded {
-        // Clone the row subtree directly instead of a serialize →
-        // parse round-trip per item.
+    for (row_idx, (mut row_clone, item_values)) in expanded.into_iter().enumerate() {
+        if row_idx > 0 {
+            convert_vmerge_restart_to_continue(&mut row_clone);
+        }
         render_tree(
             &mut row_clone,
             tag_map,
@@ -288,6 +311,59 @@ fn try_expand_table_row(
     Ok(Some(new_rows))
 }
 
+/// When cloning a table row for multi-item expansion, convert `<w:vMerge w:val="restart"/>`
+/// on cloned rows 1..N into continuation `<w:vMerge/>` so vertically merged cells stay intact.
+fn convert_vmerge_restart_to_continue(row: &mut XmlNode) {
+    let XmlNode::Element { name, children, .. } = row else {
+        return;
+    };
+    if name != "w:tr" {
+        return;
+    }
+    for cell in children.iter_mut() {
+        let XmlNode::Element {
+            name: cname,
+            children: cell_children,
+            ..
+        } = cell
+        else {
+            continue;
+        };
+        if cname != "w:tc" {
+            continue;
+        }
+        for child in cell_children.iter_mut() {
+            let XmlNode::Element {
+                name: pr_name,
+                children: pr_children,
+                ..
+            } = child
+            else {
+                continue;
+            };
+            if pr_name != "w:tcPr" {
+                continue;
+            }
+            for prop in pr_children.iter_mut() {
+                if let XmlNode::Element {
+                    name: prop_name,
+                    attrs,
+                    ..
+                } = prop
+                {
+                    if prop_name == "w:vMerge"
+                        && attrs
+                            .iter()
+                            .any(|(k, v)| k == "w:val" && v.eq_ignore_ascii_case("restart"))
+                    {
+                        attrs.retain(|(k, _)| k != "w:val");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 递归展开行内 party_list：每次取第一个仍可展开的字段，按条目克隆行并
 /// 替换该字段的值后递归，直至行内不再有条目数 > 1 的 party_list。
 /// 同一行出现多个 party_list 时得到笛卡尔积组合。
@@ -295,6 +371,8 @@ fn expand_party_rows(
     row: &XmlNode,
     tag_map: &TagMap<'_>,
     values: &HashMap<String, Value>,
+    overrides: &HashMap<String, StructureOverride>,
+    item_separator: &str,
     depth: usize,
 ) -> Result<Vec<(XmlNode, HashMap<String, Value>)>> {
     // 防御性上限：字段数有限，正常不会触达；防止异常数据导致组合爆炸
@@ -310,14 +388,18 @@ fn expand_party_rows(
         if !field_is_multiple(field) {
             continue;
         }
+        let field_sep = effective_item_separator(field, overrides, item_separator);
         let value = value_for_field(values, field, None)
             .cloned()
             .unwrap_or(Value::Null);
-        let items = party_items(&value);
+        let items = party_items(&value, &field_sep);
         if items.len() > 1 {
             let mut out = Vec::new();
+            let slot_prefix = format!("{}#", field.id);
             for item in &items {
                 let mut item_values = values.clone();
+                // Drop stale per-slot keys so replicated row uses the per-item object cleanly.
+                item_values.retain(|k, _| !k.starts_with(&slot_prefix));
                 item_values.insert(
                     field.id.clone(),
                     serde_json::json!({
@@ -326,7 +408,14 @@ fn expand_party_rows(
                         "suffix": item.suffix
                     }),
                 );
-                out.extend(expand_party_rows(row, tag_map, &item_values, depth + 1)?);
+                out.extend(expand_party_rows(
+                    row,
+                    tag_map,
+                    &item_values,
+                    overrides,
+                    item_separator,
+                    depth + 1,
+                )?);
                 if out.len() > MAX_EXPANDED_ROWS {
                     anyhow::bail!("表格行 party_list 展开行数超过限制，已中止渲染");
                 }
@@ -339,6 +428,10 @@ fn expand_party_rows(
 
 fn collect_sdt_tags_in_tree_simple(node: &XmlNode) -> Vec<String> {
     if let XmlNode::Element { name, children, .. } = node {
+        // Never cross into a nested table: nested tables expand their own rows independently.
+        if name == "w:tbl" {
+            return Vec::new();
+        }
         if name == "w:sdt" {
             return find_sdt_tag(children).into_iter().collect();
         }
@@ -382,6 +475,7 @@ fn replace_sdt_content(
     tag: &str,
     value: &Value,
     item_separator: &str,
+    overrides: &HashMap<String, StructureOverride>,
 ) -> Result<()> {
     if let XmlNode::Element { children, .. } = sdt {
         for child in children.iter_mut() {
@@ -395,8 +489,8 @@ fn replace_sdt_content(
                     continue;
                 }
 
-                // Preserve ALL run formatting: write rendered text into first w:r, clear rest
-                let text = rendered_text_for_field(field, slot, tag, value, item_separator);
+                // Preserve ALL run formatting: write rendered text into first text-bearing w:r, clear rest
+                let text = rendered_text_for_field(field, slot, tag, value, item_separator, overrides);
                 let rendered = render_into_existing_runs(content_children, &text);
                 *child = rendered;
                 return Ok(());
@@ -413,6 +507,7 @@ fn rendered_text_for_field(
     tag: &str,
     value: &Value,
     item_separator: &str,
+    overrides: &HashMap<String, StructureOverride>,
 ) -> String {
     if matches!(
         field.field_type.as_str(),
@@ -420,7 +515,7 @@ fn rendered_text_for_field(
     ) {
         marker_text_for_tag(field, tag, value)
     } else {
-        rendered_base_text(field, slot, value, item_separator)
+        rendered_base_text(field, slot, value, item_separator, overrides)
     }
 }
 
@@ -429,26 +524,43 @@ fn rendered_base_text(
     slot: Option<usize>,
     value: &Value,
     item_separator: &str,
+    overrides: &HashMap<String, StructureOverride>,
 ) -> String {
     if field_is_multiple(field) {
-        let items = party_items(value);
+        let items = party_items(value, item_separator);
+        let override_ = overrides.get(&field.id);
+        let repeat_prefix = override_
+            .and_then(|item| item.repeat_prefix)
+            .unwrap_or(field.repeat_prefix);
+        let repeat_suffix = override_
+            .and_then(|item| item.repeat_suffix)
+            .unwrap_or_else(|| default_repeat_suffix(field));
         // Table-row replication injects a single {text, suffix} object (not an
         // array); it must fill every slot of the replicated row, otherwise
         // cells beyond the first stay empty.
         if matches!(value, Value::Object(_)) && items.len() == 1 {
             // 与段落路径同一语义：有静态后缀时这里只给正文，条目后缀交给
             // apply_party_item_suffix 去替换静态后缀；否则内联条目后缀。
-            return render_party_item(field, slot.unwrap_or(0), &items[0], false);
+            return render_party_item(field, slot.unwrap_or(0), &items[0], false, repeat_prefix, repeat_suffix);
         }
         return match (field.mark_refs.len(), slot) {
             (_, None) => items
                 .iter()
-                .map(PartyItem::rendered)
+                .map(|item| item.rendered_with_flags(repeat_prefix, repeat_suffix))
                 .collect::<Vec<_>>()
                 .join(item_separator),
             (0..=1, Some(index)) => items
                 .iter()
-                .map(|item| render_party_item(field, index, item, items.len() > 1))
+                .map(|item| {
+                    render_party_item(
+                        field,
+                        index,
+                        item,
+                        items.len() > 1,
+                        repeat_prefix,
+                        repeat_suffix,
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(item_separator),
             (count, Some(index)) if index >= count => String::new(),
@@ -457,13 +569,13 @@ fn rendered_base_text(
                 // can only appear once, so include each selected suffix inline.
                 items[index..]
                     .iter()
-                    .map(PartyItem::rendered)
+                    .map(|item| item.rendered_with_flags(repeat_prefix, repeat_suffix))
                     .collect::<Vec<_>>()
                     .join(item_separator)
             }
             (_, Some(index)) => items
                 .get(index)
-                .map(|item| render_party_item(field, index, item, false))
+                .map(|item| render_party_item(field, index, item, false, repeat_prefix, repeat_suffix))
                 .unwrap_or_default(),
         };
     }
@@ -551,12 +663,13 @@ fn apply_structure_override(
             .and_then(|item| item.repeat_suffix)
             .unwrap_or_else(|| default_repeat_suffix(field));
 
-    // User override takes priority; fall back to optionalRule prefix/suffix
+    // User override takes priority; fall back to enabled optionalRule prefix/suffix
+    let enabled_rule = rule.filter(|item| item.enabled);
     let effective_prefix = if repeat_prefix {
         None
     } else {
         override_.and_then(|o| o.prefix.as_deref()).or_else(|| {
-            rule.and_then(|item| {
+            enabled_rule.and_then(|item| {
                 (item.default_prefix.is_some() || !item.remove_empty_prefix.is_empty())
                     .then(|| item.effective_prefix())
             })
@@ -566,7 +679,7 @@ fn apply_structure_override(
         None
     } else {
         override_.and_then(|o| o.suffix.as_deref()).or_else(|| {
-            rule.and_then(|item| {
+            enabled_rule.and_then(|item| {
                 (item.default_suffix.is_some() || !item.remove_empty_suffix.is_empty())
                     .then(|| item.effective_suffix())
             })
@@ -575,8 +688,8 @@ fn apply_structure_override(
 
     let ref_count = field.mark_refs.len();
     let index = slot.unwrap_or(0);
-    let is_first = ref_count <= 1 || index == 0;
-    let is_last = ref_count <= 1 || index + 1 >= ref_count;
+    let is_first = field.fill_all_positions || ref_count <= 1 || index == 0;
+    let is_last = field.fill_all_positions || ref_count <= 1 || index + 1 >= ref_count;
 
     let mut sdt_index = at;
     if is_first {
@@ -693,34 +806,72 @@ fn first_run_in_node(node: &XmlNode) -> Option<XmlNode> {
     None
 }
 
+fn build_text_nodes_with_breaks(text: &str, base_wt_attrs: &[(String, String)]) -> Vec<XmlNode> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = Vec::new();
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line_idx > 0 {
+            out.push(XmlNode::Element {
+                name: "w:br".to_string(),
+                attrs: Vec::new(),
+                children: Vec::new(),
+            });
+        }
+        let segments: Vec<&str> = line.split('\t').collect();
+        for (seg_idx, seg) in segments.iter().enumerate() {
+            if seg_idx > 0 {
+                out.push(XmlNode::Element {
+                    name: "w:tab".to_string(),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                });
+            }
+            if !seg.is_empty() || (lines.len() == 1 && segments.len() == 1) {
+                let mut attrs = base_wt_attrs.to_vec();
+                ensure_xml_space_preserve(&mut attrs, seg);
+                out.push(XmlNode::Element {
+                    name: "w:t".to_string(),
+                    attrs,
+                    children: vec![XmlNode::Text((*seg).to_string())],
+                });
+            }
+        }
+    }
+    out
+}
+
 fn replace_text_in_run(run: &mut XmlNode, text: &str) {
     let XmlNode::Element { children, .. } = run else {
         return;
     };
+    let mut next_children = Vec::with_capacity(children.len());
     let mut wrote = false;
-    for child in children.iter_mut() {
-        if let XmlNode::Element { name, children, .. } = child {
-            if name == "w:t" {
-                for node in children.iter_mut() {
-                    if let XmlNode::Text(value) = node {
-                        if wrote {
-                            value.clear();
-                        } else {
-                            *value = text.to_string();
-                            wrote = true;
-                        }
-                    }
+    for child in children.drain(..) {
+        match child {
+            XmlNode::Element {
+                ref name,
+                ref attrs,
+                ..
+            } if name == "w:t" => {
+                if !wrote {
+                    next_children.extend(build_text_nodes_with_breaks(text, attrs));
+                    wrote = true;
                 }
             }
+            other => next_children.push(other),
         }
     }
     if !wrote {
-        children.push(XmlNode::Element {
-            name: "w:t".to_string(),
-            attrs: vec![("xml:space".to_string(), "preserve".to_string())],
-            children: vec![XmlNode::Text(text.to_string())],
-        });
+        next_children.extend(build_text_nodes_with_breaks(text, &[]));
     }
+    *children = next_children;
+}
+
+fn run_has_non_text_elements(node: &XmlNode) -> bool {
+    matches!(node, XmlNode::Element { name, children, .. } if name == "w:r" && children.iter().any(|c| {
+        !matches!(c, XmlNode::Element { name, .. } if name == "w:rPr" || name == "w:t")
+    }))
 }
 
 fn unwrap_sdt_content(sdt: XmlNode) -> Vec<XmlNode> {
@@ -741,15 +892,19 @@ fn strip_party_separator_before(siblings: &mut [XmlNode], at: usize) {
 }
 
 /// 剥离 at 之前最近一个非空兄弟节点尾部的分隔符。
-/// 分隔符不一定独占一个节点：与其它文字合并进同一 run（跨 run）时，
-/// 只剥掉末尾的分隔符字符，保留前面的文字；剥空后整节点移除。
+/// 遇到前一个 `<w:sdt>` 边界时立刻停止，避免跨字段误删前一个字段的文本。
 fn strip_separator_before(siblings: &mut [XmlNode], at: usize, separators: &[char]) {
     for index in (0..at).rev() {
+        if matches!(&siblings[index], XmlNode::Element { name, .. } if name == "w:sdt") {
+            return;
+        }
         if collect_text_from_element(&siblings[index]).is_empty() {
             continue;
         }
         strip_trailing_separator(&mut siblings[index], separators);
-        if collect_text_from_element(&siblings[index]).is_empty() {
+        if collect_text_from_element(&siblings[index]).is_empty()
+            && !run_has_non_text_elements(&siblings[index])
+        {
             siblings[index] = XmlNode::Text(String::new());
         }
         return;
@@ -802,7 +957,12 @@ fn marker_text_for_tag(field: &TemplateField, tag: &str, value: &Value) -> Strin
         return scalar_value(value);
     };
     let checked = match field.field_type.as_str() {
-        "checkbox" => value.as_bool().unwrap_or(false),
+        "checkbox" => match value {
+            Value::Bool(b) => *b,
+            Value::String(s) => parse_checkbox_bool(s).unwrap_or(false),
+            Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
+            _ => false,
+        },
         "radio_group" => value
             .as_str()
             .map(|selected| selected == option.id || selected == option.label)
@@ -820,78 +980,94 @@ fn marker_text_for_tag(field: &TemplateField, tag: &str, value: &Value) -> Strin
         _ => false,
     };
     if checked {
-        option.checked_text.clone()
+        if option.checked_text.is_empty() {
+            "☑".to_string()
+        } else {
+            option.checked_text.clone()
+        }
+    } else if option.unchecked_text.is_empty() {
+        "☐".to_string()
     } else {
         option.unchecked_text.clone()
     }
 }
 
-/// Render text into existing w:r elements, preserving each run's w:rPr
+/// Render text into existing w:r elements, preserving each run's w:rPr,
+/// non-run structural siblings (`w:hyperlink`, `w:bookmarkStart/End`),
+/// `\n` -> `<w:br/>`, `\t` -> `<w:tab/>`, and `xml:space="preserve"`.
 fn render_into_existing_runs(children: &[XmlNode], text: &str) -> XmlNode {
-    let mut new_runs: Vec<XmlNode> = Vec::new();
     let mut first = true;
-
-    for child in children {
-        if let XmlNode::Element {
-            name, children: cc, ..
-        } = child
-        {
-            if name == "w:r" {
-                let mut new_children = cc.clone();
-                for child in &mut new_children {
-                    if let XmlNode::Element {
-                        name: cn,
-                        children: text_children,
-                        ..
-                    } = child
-                    {
-                        if cn == "w:t" {
-                            for node in text_children {
-                                if let XmlNode::Text(value) = node {
-                                    if first {
-                                        *value = text.to_string();
-                                        first = false;
-                                    } else {
-                                        value.clear();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if first {
-                    // MDG-012: Don't inject w:t into runs that don't have one
-                    // (e.g. fldChar, instrText). Only replace existing w:t content.
-                    let has_wt = new_children
-                        .iter()
-                        .any(|c| matches!(c, XmlNode::Element { name, .. } if name == "w:t"));
-                    if has_wt {
-                        // w:t already exists but was empty — inject text
-                        new_children.push(XmlNode::Element {
-                            name: "w:t".to_string(),
-                            attrs: vec![("xml:space".to_string(), "preserve".to_string())],
-                            children: vec![XmlNode::Text(text.to_string())],
-                        });
-                    }
-                    first = false;
-                }
-                new_runs.push(XmlNode::Element {
-                    name: "w:r".to_string(),
-                    attrs: match child {
-                        XmlNode::Element { attrs, .. } => attrs.clone(),
-                        _ => Vec::new(),
-                    },
-                    children: new_children,
-                });
-            }
-        }
-    }
-
+    let new_children = render_nodes_preserving_structure(children, text, &mut first);
     XmlNode::Element {
         name: "w:sdtContent".to_string(),
         attrs: Vec::new(),
-        children: new_runs,
+        children: new_children,
     }
+}
+
+fn render_nodes_preserving_structure(
+    children: &[XmlNode],
+    text: &str,
+    first: &mut bool,
+) -> Vec<XmlNode> {
+    let mut out = Vec::with_capacity(children.len());
+    for child in children {
+        match child {
+            XmlNode::Element {
+                name,
+                attrs,
+                children: cc,
+            } if name == "w:r" => {
+                let has_wt = cc
+                    .iter()
+                    .any(|c| matches!(c, XmlNode::Element { name, .. } if name == "w:t"));
+                if !has_wt {
+                    // Structural run (e.g. w:tab, w:br, w:fldChar): preserve without consuming `first`.
+                    out.push(child.clone());
+                    continue;
+                }
+                let mut new_children = Vec::with_capacity(cc.len());
+                let mut wrote_in_this_run = false;
+                for sub in cc {
+                    match sub {
+                        XmlNode::Element {
+                            name: cn,
+                            attrs: wt_attrs,
+                            ..
+                        } if cn == "w:t" => {
+                            if *first && !wrote_in_this_run {
+                                new_children.extend(build_text_nodes_with_breaks(text, wt_attrs));
+                                *first = false;
+                                wrote_in_this_run = true;
+                            }
+                        }
+                        other => new_children.push(other.clone()),
+                    }
+                }
+                out.push(XmlNode::Element {
+                    name: name.clone(),
+                    attrs: attrs.clone(),
+                    children: new_children,
+                });
+            }
+            XmlNode::Element {
+                name,
+                attrs,
+                children: cc,
+            } if name == "w:hyperlink" || name == "w:smartTag" || name == "w:ins" => {
+                out.push(XmlNode::Element {
+                    name: name.clone(),
+                    attrs: attrs.clone(),
+                    children: render_nodes_preserving_structure(cc, text, first),
+                });
+            }
+            other => {
+                // Preserve bookmarkStart/bookmarkEnd/etc.
+                out.push(other.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Strip a prefix text from w:r/w:t nodes before index `at` in children
@@ -905,6 +1081,10 @@ fn strip_prefix_before(children: &mut [XmlNode], at: usize, prefix: &str) {
     let mut texts: Vec<(usize, usize)> = Vec::new(); // (child_index, char_start_offset)
     let mut total = 0;
     for j in (0..at).rev() {
+        // Stop at an adjacent field SDT boundary so an empty field never steals the previous field's prefix.
+        if matches!(&children[j], XmlNode::Element { name, .. } if name == "w:sdt") {
+            break;
+        }
         let text = collect_text_from_element(&children[j]);
         let char_count = text.chars().count();
         if char_count == 0 {
@@ -946,6 +1126,9 @@ fn strip_suffix_after(children: &mut [XmlNode], at: usize, suffix: &str) {
     let mut texts: Vec<(usize, usize)> = Vec::new();
     let mut total = 0;
     for (j, node) in children.iter().enumerate().skip(at + 1) {
+        if matches!(node, XmlNode::Element { name, .. } if name == "w:sdt") {
+            break;
+        }
         let text = collect_text_from_element(node);
         let char_count = text.chars().count();
         if char_count == 0 {
@@ -974,6 +1157,7 @@ fn strip_suffix_after(children: &mut [XmlNode], at: usize, suffix: &str) {
 }
 
 fn collect_text_from_element(node: &XmlNode) -> String {
+    let mut out = String::new();
     if let XmlNode::Element { name, children, .. } = node {
         if name == "w:r" {
             for c in children {
@@ -986,7 +1170,7 @@ fn collect_text_from_element(node: &XmlNode) -> String {
                     if cn == "w:t" {
                         for t in cc {
                             if let XmlNode::Text(s) = t {
-                                return s.clone();
+                                out.push_str(s);
                             }
                         }
                     }
@@ -994,31 +1178,45 @@ fn collect_text_from_element(node: &XmlNode) -> String {
             }
         }
     }
-    String::new()
+    out
 }
 
-fn trim_chars_from_end(node: &mut XmlNode, count: usize) {
-    if count == 0 {
+fn trim_chars_from_end(node: &mut XmlNode, mut remaining: usize) {
+    if remaining == 0 {
         return;
     }
     if let XmlNode::Element { name, children, .. } = node {
         if name == "w:r" {
-            for c in children.iter_mut() {
+            for c in children.iter_mut().rev() {
+                if remaining == 0 {
+                    break;
+                }
                 if let XmlNode::Element {
                     name: cn,
+                    attrs,
                     children: cc,
-                    ..
                 } = c
                 {
                     if cn == "w:t" {
-                        for t in cc.iter_mut() {
+                        for t in cc.iter_mut().rev() {
+                            if remaining == 0 {
+                                break;
+                            }
                             if let XmlNode::Text(s) = t {
                                 let chars: Vec<char> = s.chars().collect();
-                                let new_len = chars.len().saturating_sub(count);
-                                *s = chars[..new_len].iter().collect();
-                                return;
+                                let drop_n = remaining.min(chars.len());
+                                *s = chars[..chars.len() - drop_n].iter().collect();
+                                remaining -= drop_n;
                             }
                         }
+                        let joined: String = cc
+                            .iter()
+                            .filter_map(|t| match t {
+                                XmlNode::Text(s) => Some(s.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        ensure_xml_space_preserve(attrs, &joined);
                     }
                 }
             }
@@ -1026,28 +1224,42 @@ fn trim_chars_from_end(node: &mut XmlNode, count: usize) {
     }
 }
 
-fn trim_chars_from_start(node: &mut XmlNode, count: usize) {
-    if count == 0 {
+fn trim_chars_from_start(node: &mut XmlNode, mut remaining: usize) {
+    if remaining == 0 {
         return;
     }
     if let XmlNode::Element { name, children, .. } = node {
         if name == "w:r" {
             for c in children.iter_mut() {
+                if remaining == 0 {
+                    break;
+                }
                 if let XmlNode::Element {
                     name: cn,
+                    attrs,
                     children: cc,
-                    ..
                 } = c
                 {
                     if cn == "w:t" {
                         for t in cc.iter_mut() {
+                            if remaining == 0 {
+                                break;
+                            }
                             if let XmlNode::Text(s) = t {
                                 let chars: Vec<char> = s.chars().collect();
-                                let new_start = count.min(chars.len());
-                                *s = chars[new_start..].iter().collect();
-                                return;
+                                let drop_n = remaining.min(chars.len());
+                                *s = chars[drop_n..].iter().collect();
+                                remaining -= drop_n;
                             }
                         }
+                        let joined: String = cc
+                            .iter()
+                            .filter_map(|t| match t {
+                                XmlNode::Text(s) => Some(s.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        ensure_xml_space_preserve(attrs, &joined);
                     }
                 }
             }
@@ -1075,8 +1287,18 @@ struct PartyItem {
 }
 
 impl PartyItem {
-    fn rendered(&self) -> String {
-        format!("{}{}{}", self.prefix, self.text, self.suffix)
+    fn rendered_with_flags(&self, include_prefix: bool, include_suffix: bool) -> String {
+        let p = if include_prefix {
+            self.prefix.as_str()
+        } else {
+            ""
+        };
+        let s = if include_suffix {
+            self.suffix.as_str()
+        } else {
+            ""
+        };
+        format!("{p}{}{s}", self.text)
     }
 }
 
@@ -1085,21 +1307,36 @@ fn render_party_item(
     slot: usize,
     item: &PartyItem,
     force_inline_suffix: bool,
+    repeat_prefix: bool,
+    repeat_suffix: bool,
 ) -> String {
-    let has_static_affix = optional_rule_for_slot(field, Some(slot)).is_some_and(|rule| {
-        !rule.remove_empty_prefix.is_empty() || !rule.remove_empty_suffix.is_empty()
-    });
-    if has_static_affix && !force_inline_suffix {
-        item.text.clone()
+    let rule = optional_rule_for_slot(field, Some(slot));
+    let has_static_prefix = rule.is_some_and(|r| !r.remove_empty_prefix.is_empty());
+    let has_static_suffix = rule.is_some_and(|r| !r.remove_empty_suffix.is_empty());
+    if !force_inline_suffix {
+        let p = if has_static_prefix { "" } else { item.prefix.as_str() };
+        let s = if has_static_suffix { "" } else { item.suffix.as_str() };
+        format!("{p}{}{s}", item.text)
     } else {
-        item.rendered()
+        // Multi-item single-slot: only inline item affixes that are repeating per item
+        // (and whose static template counterpart is stripped by apply_multiple_item_affixes).
+        let include_prefix = repeat_prefix || !has_static_prefix;
+        let include_suffix = repeat_suffix || !has_static_suffix;
+        item.rendered_with_flags(include_prefix, include_suffix)
     }
 }
 
-fn party_items(value: &Value) -> Vec<PartyItem> {
+fn party_items(value: &Value, item_separator: &str) -> Vec<PartyItem> {
+    let sep = if item_separator.is_empty() {
+        "、"
+    } else {
+        item_separator
+    };
     match value {
-        Value::String(s) if !s.is_empty() => s
-            .split('、')
+        Value::String(s) if !s.trim().is_empty() => s
+            .split(sep)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
             .map(|text| PartyItem {
                 prefix: String::new(),
                 text: text.to_string(),
@@ -1114,29 +1351,7 @@ fn party_items(value: &Value) -> Vec<PartyItem> {
                     text: value.trim().to_string(),
                     suffix: String::new(),
                 }),
-                Value::Object(values) => {
-                    let text = values
-                        .get("name")
-                        .or_else(|| values.get("text"))?
-                        .as_str()?
-                        .trim();
-                    if text.is_empty() {
-                        return None;
-                    }
-                    Some(PartyItem {
-                        prefix: values
-                            .get("prefix")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        text: text.to_string(),
-                        suffix: values
-                            .get("suffix")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                    })
-                }
+                Value::Object(values) => party_item_from_object(values),
                 Value::Number(value) => Some(PartyItem {
                     prefix: String::new(),
                     text: value.to_string(),
@@ -1181,6 +1396,7 @@ fn apply_multiple_item_affixes(
     slot: Option<usize>,
     value: &Value,
     overrides: &HashMap<String, StructureOverride>,
+    item_separator: &str,
 ) -> usize {
     if !field_is_multiple(field) {
         return at;
@@ -1188,12 +1404,19 @@ fn apply_multiple_item_affixes(
     let Some(rule) = optional_rule_for_slot(field, slot) else {
         return at;
     };
-    let items = party_items(value);
-    let index = slot.unwrap_or(0);
-    let count = field.mark_refs.len();
-    if index >= items.len() {
+    let items = party_items(value, item_separator);
+    if items.is_empty() {
         return at;
     }
+    let index = slot.unwrap_or(0);
+    let count = field.mark_refs.len();
+    let item_for_slot = if matches!(value, Value::Object(_)) && items.len() == 1 {
+        &items[0]
+    } else if let Some(item) = items.get(index) {
+        item
+    } else {
+        return at;
+    };
     let override_ = overrides.get(&field.id);
     let repeat_prefix = override_
         .and_then(|item| item.repeat_prefix)
@@ -1217,7 +1440,7 @@ fn apply_multiple_item_affixes(
             siblings,
             sdt_index,
             &rule.remove_empty_prefix,
-            &items[index].prefix,
+            &item_for_slot.prefix,
         )
     {
         sdt_index += 1;
@@ -1234,7 +1457,7 @@ fn apply_multiple_item_affixes(
         siblings,
         sdt_index,
         &rule.remove_empty_suffix,
-        &items[index].suffix,
+        &item_for_slot.suffix,
     );
     sdt_index
 }
@@ -2031,5 +2254,111 @@ mod tests {
         )
         .unwrap();
         assert_eq!(compact_text(&tree.root), "甲律师、乙实习律师");
+    }
+
+    #[test]
+    fn render_multiline_and_tabs_convert_to_ooxml_elements_with_space_preserve() {
+        let mut tree = parse_xml(
+            r#"<w:p><w:sdt><w:sdtPr><w:tag w:val="bio"/></w:sdtPr><w:sdtContent><w:r><w:t>old</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        );
+        let m = manifest(vec![field("bio", "textarea")]);
+        let mut vals = HashMap::new();
+        vals.insert("bio".into(), Value::String(" 第一行\t缩进\r\n第二行 ".into()));
+        render_tree(&mut tree.root, &field_map(&m), &vals, &HashMap::new(), "、").unwrap();
+        let xml = tree.to_xml().unwrap();
+        assert!(xml.contains("<w:br/>"), "newline must emit <w:br/>: {xml}");
+        assert!(xml.contains("<w:tab/>"), "tab must emit <w:tab/>: {xml}");
+        assert!(
+            xml.contains(r#"xml:space="preserve""#),
+            "leading/trailing spaces must emit xml:space=preserve: {xml}"
+        );
+        assert!(xml.contains(" 第一行") && xml.contains("第二行 "));
+    }
+
+    #[test]
+    fn render_checkbox_group_checked_with_optional_rule_keeps_prefix_suffix() {
+        let mut f = field("methods", "checkbox_group");
+        f.options = vec![
+            super::super::TemplateOption {
+                id: "opt1".into(),
+                label: "短信".into(),
+                marker_tag: "methods.option.opt1".into(),
+                checked_text: "☑".into(),
+                unchecked_text: "□".into(),
+                ..Default::default()
+            },
+        ];
+        f.mark_refs = vec![super::super::TemplateMarkRef {
+            tag: "methods.option.opt1".into(),
+            optional_rule: Some(OptionalFieldRule {
+                enabled: true,
+                remove_empty_prefix: "送达方式：".into(),
+                remove_empty_suffix: "（勾选）".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let mut tree = parse_xml(
+            r#"<w:p><w:r><w:t>送达方式：</w:t></w:r><w:sdt><w:sdtPr><w:tag w:val="methods.option.opt1"/></w:sdtPr><w:sdtContent><w:r><w:t>□</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>（勾选）</w:t></w:r></w:p>"#,
+        );
+        let mut vals = HashMap::new();
+        vals.insert("methods".into(), serde_json::json!(["opt1"]));
+        render_tree(&mut tree.root, &field_map(&manifest(vec![f])), &vals, &HashMap::new(), "、")
+            .unwrap();
+        assert_eq!(compact_text(&tree.root), "送达方式：☑（勾选）");
+    }
+
+    #[test]
+    fn render_preserves_leading_non_text_run_and_hyperlink_inside_sdt() {
+        let mut tree = parse_xml(
+            r#"<w:p><w:sdt><w:sdtPr><w:tag w:val="site"/></w:sdtPr><w:sdtContent><w:r><w:drawing/></w:r><w:hyperlink r:id="rId1"><w:r><w:t>旧链接</w:t></w:r></w:hyperlink></w:sdtContent></w:sdt></w:p>"#,
+        );
+        let m = manifest(vec![field("site", "text")]);
+        let mut vals = HashMap::new();
+        vals.insert("site".into(), Value::String("新链接".into()));
+        render_tree(&mut tree.root, &field_map(&m), &vals, &HashMap::new(), "、").unwrap();
+        let xml = tree.to_xml().unwrap();
+        assert!(xml.contains("<w:drawing"), "non-text run preserved: {xml}");
+        assert!(xml.contains("<w:hyperlink"), "hyperlink preserved: {xml}");
+        assert!(xml.contains("新链接"), "text inside hyperlink replaced: {xml}");
+    }
+
+    #[test]
+    fn render_table_replication_handles_vmerge_restart_and_nested_table() {
+        let mut tree = parse_xml(
+            r#"<w:document><w:body><w:tbl><w:tr>
+                <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>固定列</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:sdt><w:sdtPr><w:tag w:val="pl"/></w:sdtPr><w:sdtContent><w:r><w:t>旧人</w:t></w:r></w:sdtContent></w:sdt></w:p></w:tc>
+            </w:tr></w:tbl></w:body></w:document>"#,
+        );
+        let m = manifest(vec![field("pl", "party_list")]);
+        let mut vals = HashMap::new();
+        vals.insert("pl".into(), serde_json::json!(["甲", "乙"]));
+        render_tree(&mut tree.root, &field_map(&m), &vals, &HashMap::new(), "、").unwrap();
+        let xml = tree.to_xml().unwrap();
+        assert_eq!(xml.matches(r#"w:val="restart""#).count(), 1, "only row 0 keeps vMerge restart: {xml}");
+        assert!(xml.contains("<w:vMerge/>"), "replicated row 1 converts vMerge restart to continue: {xml}");
+        assert!(xml.contains("甲") && xml.contains("乙"));
+    }
+
+    #[test]
+    fn render_fill_all_positions_honors_optional_rule_disabled_and_xml_entities_in_affix() {
+        let mut f = field("co", "text");
+        f.mark_refs = vec![super::super::TemplateMarkRef {
+            tag: "co".into(),
+            optional_rule: Some(OptionalFieldRule {
+                enabled: false,
+                remove_empty_prefix: "A&B：".into(),
+                remove_empty_suffix: String::new(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        let mut tree = parse_xml(
+            r#"<w:p><w:r><w:t>A&amp;B：</w:t></w:r><w:sdt><w:sdtPr><w:tag w:val="co"/></w:sdtPr><w:sdtContent><w:r><w:t>旧</w:t></w:r></w:sdtContent></w:sdt></w:p>"#,
+        );
+        render_tree(&mut tree.root, &field_map(&manifest(vec![f])), &HashMap::new(), &HashMap::new(), "、")
+            .unwrap();
+        assert_eq!(compact_text(&tree.root), "A&B：", "disabled optional_rule must not remove prefix");
     }
 }

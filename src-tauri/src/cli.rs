@@ -1114,7 +1114,8 @@ fn dispatch_template(tokens: &[String]) -> CliResult<Value> {
             merge_json_objects(&mut payload, Value::Object(overlay));
             let render_args: crate::docx_template::RenderTemplateArgs =
                 serde_json::from_value(payload).context("template render 参数无效（需要 templatePath/outputPath）")?;
-            let output_path = crate::docx_template::engine::render_docx(render_args, "single")?;
+            let history_source = if args.has_flag("no-history") { "" } else { "single" };
+            let output_path = crate::docx_template::engine::render_docx(render_args, history_source)?;
             Ok(json!({ "outputPath": output_path }))
         }
         "export-xlsx" => {
@@ -1124,8 +1125,14 @@ fn dispatch_template(tokens: &[String]) -> CliResult<Value> {
                 Some(raw) => serde_json::from_value(read_json_arg(raw)?).context("defaults-json 必须为键值对象")?,
                 None => std::collections::HashMap::new(),
             };
+            let include_sample = !defaults.is_empty() || args.has_flag("include-sample");
             let manifest = crate::docx_template::inspect_template_package(&tpl)?;
-            let path = crate::docx_template::batch::export_fields_xlsx(&manifest, &defaults, out)?;
+            let path = crate::docx_template::batch::export_fields_xlsx_with_options(
+                &manifest,
+                &defaults,
+                out,
+                include_sample,
+            )?;
             Ok(json!({ "outputPath": path }))
         }
         "validate-batch" => {
@@ -1141,8 +1148,16 @@ fn dispatch_template(tokens: &[String]) -> CliResult<Value> {
             let out_dir = args.require_opt("output-dir")?;
             let pattern = args.opt("name-pattern").unwrap_or("");
             let sep = args.opt("separator").unwrap_or("、");
+            let skip_rows: Vec<usize> = match args.opt("skip-rows") {
+                Some(raw) => raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse::<usize>().context("skip-rows 必须是逗号分隔的行号"))
+                    .collect::<Result<Vec<_>>>()?,
+                None => Vec::new(),
+            };
             let manifest = crate::docx_template::inspect_template_package(&tpl)?;
-            let empty_skip = Vec::new();
             let empty_struct = std::collections::HashMap::new();
             let res = crate::docx_template::batch::batch_render(
                 &manifest,
@@ -1150,7 +1165,7 @@ fn dispatch_template(tokens: &[String]) -> CliResult<Value> {
                 out_dir,
                 &tpl,
                 pattern,
-                &empty_skip,
+                &skip_rows,
                 &empty_struct,
                 sep,
             )?;
@@ -1387,10 +1402,10 @@ pub fn capabilities_catalog() -> Value {
             "template": [
                 "template list",
                 "template inspect <file.docx|file.docsytpl>",
-                "template render <template.docsytpl> --output <out.docx> (--values-json <json-or-@file> | --args-json <...>)",
-                "template export-xlsx <template.docsytpl> --output <fields.xlsx> [--defaults-json <...>]",
+                "template render <template.docsytpl> --output <out.docx> (--values-json <json-or-@file> | --args-json <...>) [--separator <sep>] [--no-history]",
+                "template export-xlsx <template.docsytpl> --output <fields.xlsx> [--defaults-json <...>] [--include-sample]",
                 "template validate-batch <template.docsytpl> --xlsx <data.xlsx>",
-                "template batch-render <template.docsytpl> --xlsx <data.xlsx> --output-dir <dir> [--name-pattern <pat>]",
+                "template batch-render <template.docsytpl> --xlsx <data.xlsx> --output-dir <dir> [--name-pattern <pat>] [--separator <sep>] [--skip-rows <r1,r2>]",
                 "template save --args-json <json-or-@file>"
             ],
             "video": [

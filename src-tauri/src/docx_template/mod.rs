@@ -14,6 +14,7 @@ use std::sync::Mutex;
 pub mod batch;
 pub mod engine;
 pub mod index;
+pub mod normalize;
 pub mod ooxml;
 pub mod package;
 pub mod render;
@@ -409,7 +410,7 @@ pub(super) fn sanitize_manifest_private_labels(
         } else {
             field.name.as_str()
         };
-        if generated_field_name(&field.name) || marked.contains(field.label.trim()) {
+        if marked.contains(field.label.trim()) {
             field.label = fallback.to_string();
         }
         if marked.contains(field.semantic_key.trim()) {
@@ -418,13 +419,17 @@ pub(super) fn sanitize_manifest_private_labels(
     }
 }
 
-fn generated_field_name(value: &str) -> bool {
-    value
-        .strip_prefix("字段")
-        .is_some_and(|tail| !tail.is_empty() && tail.chars().all(|ch| ch.is_ascii_digit()))
-        || value
-            .strip_prefix("field_")
-            .is_some_and(|tail| !tail.is_empty() && tail.chars().all(|ch| ch.is_ascii_digit()))
+pub(super) fn generate_template_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id() as u64;
+    let mixed = nanos ^ seq.rotate_left(17) ^ pid.rotate_left(33);
+    format!("tpl_{:016x}{:04x}", mixed, (seq & 0xFFFF))
 }
 
 pub fn template_library_dir() -> PathBuf {
@@ -499,7 +504,7 @@ fn list_template_library_items(dir: &Path, trashed: bool) -> Result<Vec<Template
     Ok(items)
 }
 
-fn validate_template_library_path(path: &Path) -> Result<PathBuf> {
+pub(super) fn validate_template_library_path(path: &Path) -> Result<PathBuf> {
     let root = template_library_dir();
     std::fs::create_dir_all(&root).ok();
     let canonical_root = root
@@ -529,25 +534,58 @@ fn validate_template_library_path(path: &Path) -> Result<PathBuf> {
     Ok(canonical_path)
 }
 
+fn validate_live_template_path(path: &Path) -> Result<PathBuf> {
+    let canonical_path = validate_template_library_path(path)?;
+    let trash = template_trash_dir();
+    if let Ok(canonical_trash) = trash.canonicalize() {
+        if canonical_path.starts_with(&canonical_trash) {
+            anyhow::bail!("该模板已在回收站中: {}", path.display());
+        }
+    }
+    Ok(canonical_path)
+}
+
+fn validate_trash_template_path(path: &Path) -> Result<PathBuf> {
+    let canonical_path = validate_template_library_path(path)?;
+    let trash = template_trash_dir();
+    std::fs::create_dir_all(&trash).ok();
+    let canonical_trash = trash
+        .canonicalize()
+        .with_context(|| format!("解析模板回收站目录失败: {}", trash.display()))?;
+    if !canonical_path.starts_with(&canonical_trash) {
+        anyhow::bail!("拒绝操作不在回收站中的模板文件: {}", path.display());
+    }
+    Ok(canonical_path)
+}
+
 pub fn move_template_to_trash(args: TemplateDeleteArgs) -> Result<String> {
-    let source = validate_template_library_path(Path::new(&args.path))?;
+    let source = validate_live_template_path(Path::new(&args.path))?;
     let manifest = read_template_manifest(&source)?;
     let target = move_template_file(&source, &template_trash_dir())?;
-    crate::template_history::mark_template_trashed(&manifest.template.id, true)?;
+    if let Err(err) = crate::template_history::mark_template_trashed(&manifest.template.id, true) {
+        // Best-effort rollback of file move on DB failure
+        let _ = std::fs::rename(&target, &source);
+        return Err(err);
+    }
+    invalidate_manifest_cache(&args.path);
     Ok(target.display().to_string())
 }
 
 pub fn restore_template_from_trash(args: TemplateRestoreArgs) -> Result<String> {
-    let source = validate_template_library_path(Path::new(&args.path))?;
+    let source = validate_trash_template_path(Path::new(&args.path))?;
     let manifest = read_template_manifest(&source)?;
     let target = move_template_file(&source, &template_library_dir())?;
-    crate::template_history::mark_template_trashed(&manifest.template.id, false)?;
+    if let Err(err) = crate::template_history::mark_template_trashed(&manifest.template.id, false) {
+        let _ = std::fs::rename(&target, &source);
+        return Err(err);
+    }
     // The restored path may differ (unique suffix); keep history records pointing
     // at the live file so they aren't re-trashed on the next refresh.
     crate::template_history::update_template_path(
         &manifest.template.id,
         &target.display().to_string(),
     )?;
+    invalidate_manifest_cache(&args.path);
     Ok(target.display().to_string())
 }
 
@@ -569,7 +607,7 @@ fn move_template_file(source: &Path, destination_dir: &Path) -> Result<PathBuf> 
 }
 
 pub fn permanently_delete_template(args: TemplatePermanentDeleteArgs) -> Result<()> {
-    let source = validate_template_library_path(Path::new(&args.path))?;
+    let source = validate_trash_template_path(Path::new(&args.path))?;
     let manifest = read_template_manifest(&source)?;
 
     // Delete or migrate the associated records before removing the source
@@ -584,7 +622,18 @@ pub fn permanently_delete_template(args: TemplatePermanentDeleteArgs) -> Result<
         std::fs::remove_file(&source)
             .with_context(|| format!("彻底删除模板文件失败: {}", source.display()))?;
     }
+    invalidate_manifest_cache(&args.path);
     Ok(())
+}
+
+pub(crate) fn invalidate_manifest_cache(path: &str) {
+    let mut guard = MANIFEST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|(cached_path, _, _)| cached_path == path || path.is_empty())
+    {
+        *guard = None;
+    }
 }
 
 pub fn inspect_template_package(path: &str) -> Result<TemplateManifest> {
@@ -631,22 +680,29 @@ pub fn update_template_field_settings(
     template_path: &str,
     field_id: &str,
     reference: Option<TemplateFieldReference>,
+    clear_reference: bool,
     date_format: Option<String>,
 ) -> Result<()> {
-    let path = Path::new(template_path);
-    let (mut manifest, pkg) = package::read_docsytpl_package(path)?;
+    let path = validate_live_template_path(Path::new(template_path))?;
+    let (mut manifest, pkg) = package::read_docsytpl_package(&path)?;
     let field = manifest
         .fields
         .iter_mut()
         .find(|f| f.id == field_id)
-        .ok_or_else(|| anyhow::anyhow!("模板中不存在字段: {}", field_id))?;
-    if let Some(reference) = reference {
+        .ok_or_else(|| anyhow::anyhow!("模板中未找到指定字段: {}", field_id))?;
+    if clear_reference {
+        field.reference = None;
+    } else if let Some(reference) = reference {
         field.reference = Some(reference);
     }
     if let Some(date_format) = date_format {
         field.date_format = date_format;
     }
-    package::write_docsytpl_package(path, &manifest, &pkg)?;
+    manifest.template.updated = chrono::Utc::now().to_rfc3339();
+    validate_manifest(&manifest)?;
+    package::write_docsytpl_package(&path, &manifest, &pkg)?;
+    invalidate_manifest_cache(template_path);
+    invalidate_manifest_cache(&path.display().to_string());
     Ok(())
 }
 
@@ -654,6 +710,14 @@ fn read_template_manifest(path: &Path) -> Result<TemplateManifest> {
     let (manifest, _) = package::read_docsytpl_package(path)?;
     validate_manifest(&manifest)?;
     Ok(manifest)
+}
+
+pub(crate) fn validate_template_library_path_pub(path: &Path) -> Result<PathBuf> {
+    validate_template_library_path(path)
+}
+
+pub(crate) fn validate_manifest_pub(manifest: &TemplateManifest) -> Result<()> {
+    validate_manifest(manifest)
 }
 
 pub(super) fn validate_manifest(manifest: &TemplateManifest) -> Result<()> {
@@ -666,6 +730,7 @@ pub(super) fn validate_manifest(manifest: &TemplateManifest) -> Result<()> {
         if !matches!(
             field.field_type.as_str(),
             "text"
+                | "textarea"
                 | "date"
                 | "select"
                 | "party_list"
@@ -765,6 +830,8 @@ pub(super) fn read_vec_with_limit<R: Read>(
 
 pub(super) fn is_word_xml_part(name: &str) -> bool {
     name == "word/document.xml"
+        || name == "word/footnotes.xml"
+        || name == "word/endnotes.xml"
         || (name.starts_with("word/header") && name.ends_with(".xml"))
         || (name.starts_with("word/footer") && name.ends_with(".xml"))
 }

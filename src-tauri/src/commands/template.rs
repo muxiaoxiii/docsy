@@ -1,6 +1,7 @@
-use super::run_blocking;
+use super::{run_blocking, run_managed};
 use serde_json::Value;
 use std::collections::HashMap;
+use tauri::{Emitter, Manager, State};
 
 #[tauri::command]
 pub async fn inspect_docx_template(
@@ -23,7 +24,9 @@ pub async fn save_docx_template_to_library(
             && requested
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("docsytpl"))
-            && requested.parent().is_some_and(|dir| dir == library_dir)
+            && requested
+                .parent()
+                .is_some_and(|dir| crate::util::fs::same_path(dir, &library_dir))
             && requested.exists();
         if overwrite_existing {
             args.output_path = requested.display().to_string();
@@ -88,8 +91,10 @@ pub async fn inspect_docsytpl_content(
     path: String,
 ) -> Result<crate::docx_template::DocsytplContent, String> {
     run_blocking(move || {
-        let (_manifest, pkg) =
+        let (manifest, pkg) =
             crate::docx_template::package::read_docsytpl_package(std::path::Path::new(&path))?;
+        crate::docx_template::validate_manifest_pub(&manifest)?;
+        crate::docx_template::engine::ensure_template_package_safe_pub(&pkg)?;
         let (document_runs, _marks, document_text) =
             crate::docx_template::engine::scan_package_to_runs_and_marks(&pkg)?;
         Ok(crate::docx_template::DocsytplContent {
@@ -164,6 +169,18 @@ pub async fn merge_template_field_history(
     .await
 }
 
+#[tauri::command]
+pub async fn get_template_history_settings() -> Result<crate::template_history::TemplateHistorySettings, String> {
+    run_blocking(crate::template_history::get_history_settings).await
+}
+
+#[tauri::command]
+pub async fn save_template_history_settings(
+    settings: crate::template_history::TemplateHistorySettings,
+) -> Result<crate::template_history::TemplateHistorySettings, String> {
+    run_blocking(move || crate::template_history::save_history_settings(settings)).await
+}
+
 /// Persist a field's reference (data source) / date format into the template
 /// manifest (word content untouched). Used by the fill page's "…" menu.
 #[tauri::command]
@@ -171,6 +188,7 @@ pub async fn save_template_field_settings(
     template_path: String,
     field_id: String,
     reference: Option<crate::docx_template::TemplateFieldReference>,
+    clear_reference: Option<bool>,
     date_format: Option<String>,
 ) -> Result<(), String> {
     run_blocking(move || {
@@ -178,6 +196,7 @@ pub async fn save_template_field_settings(
             &template_path,
             &field_id,
             reference,
+            clear_reference.unwrap_or(false),
             date_format,
         )
     })
@@ -201,13 +220,23 @@ pub async fn export_template_fields_xlsx(
     template_path: String,
     output_path: String,
     default_values: Option<HashMap<String, Value>>,
+    include_sample: Option<bool>,
 ) -> Result<String, String> {
     run_blocking(move || {
+        if crate::util::fs::same_path(
+            std::path::Path::new(&template_path),
+            std::path::Path::new(&output_path),
+        ) {
+            anyhow::bail!("导出路径不能覆盖模板文件本身");
+        }
         let manifest = crate::docx_template::inspect_template_package(&template_path)?;
-        crate::docx_template::batch::export_fields_xlsx(
+        let defaults = default_values.unwrap_or_default();
+        let with_sample = include_sample.unwrap_or(!defaults.is_empty());
+        crate::docx_template::batch::export_fields_xlsx_with_options(
             &manifest,
-            &default_values.unwrap_or_default(),
+            &defaults,
             &output_path,
+            with_sample,
         )
     })
     .await
@@ -226,7 +255,10 @@ pub async fn validate_batch_import(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn batch_render_from_xlsx(
+    app: tauri::AppHandle,
+    manager: State<'_, crate::operations::OperationManager>,
     template_path: String,
     xlsx_path: String,
     output_dir: String,
@@ -234,10 +266,16 @@ pub async fn batch_render_from_xlsx(
     skip_rows: Option<Vec<usize>>,
     structure_overrides: Option<HashMap<String, crate::docx_template::StructureOverride>>,
     item_separator: Option<String>,
+    operation_id: Option<String>,
 ) -> Result<crate::docx_template::batch::BatchRenderResult, String> {
-    run_blocking(move || {
+    let op_id = operation_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| format!("batch_render_from_xlsx:{}", chrono::Utc::now().timestamp_millis()));
+    let progress_app = app.clone();
+    let progress_op_id = op_id.clone();
+    run_managed(&manager, "batch_render_from_xlsx", Some(op_id), move |token| {
         let manifest = crate::docx_template::inspect_template_package(&template_path)?;
-        crate::docx_template::batch::batch_render(
+        crate::docx_template::batch::batch_render_with_progress(
             &manifest,
             &xlsx_path,
             &output_dir,
@@ -246,6 +284,26 @@ pub async fn batch_render_from_xlsx(
             &skip_rows.unwrap_or_default(),
             &structure_overrides.unwrap_or_default(),
             &item_separator.unwrap_or_else(|| "、".to_string()),
+            Some(&token),
+            |done, total| {
+                let pct = if total > 0 {
+                    ((done * 100) / total).min(100) as u8
+                } else {
+                    0
+                };
+                progress_app
+                    .state::<crate::operations::OperationManager>()
+                    .update(&progress_op_id, format!("批量生成文书 {done}/{total}"));
+                let _ = progress_app.emit(
+                    "template-batch-progress",
+                    serde_json::json!({
+                        "operationId": progress_op_id,
+                        "done": done,
+                        "total": total,
+                        "percent": pct,
+                    }),
+                );
+            },
         )
     })
     .await
@@ -269,23 +327,24 @@ pub async fn delete_template_database_entry(template_path: String) -> Result<(),
     run_blocking(move || crate::template_history::delete_database_entry(&template_path)).await
 }
 
-/// Save selected batch rows into the template history database (source "batch").
+/// Save selected batch rows into the template history database (source "batch") atomically.
 #[tauri::command]
 pub async fn save_batch_history_rows(rows: Vec<BatchHistoryRow>) -> Result<usize, String> {
     run_blocking(move || {
-        let mut saved = 0;
+        let mut manifest_cache: HashMap<String, crate::docx_template::TemplateManifest> =
+            HashMap::new();
+        let mut entries = Vec::with_capacity(rows.len());
         for row in rows {
-            let manifest = crate::docx_template::inspect_template_package(&row.template_path)?;
-            crate::template_history::record_history_run(
-                &row.template_path,
-                &manifest,
-                &row.output_path,
-                &row.values,
-                "batch",
-            )?;
-            saved += 1;
+            let manifest = if let Some(cached) = manifest_cache.get(&row.template_path) {
+                cached.clone()
+            } else {
+                let loaded = crate::docx_template::inspect_template_package(&row.template_path)?;
+                manifest_cache.insert(row.template_path.clone(), loaded.clone());
+                loaded
+            };
+            entries.push((row.template_path, manifest, row.output_path, row.values));
         }
-        Ok(saved)
+        crate::template_history::record_batch_history_runs(&entries)
     })
     .await
 }
@@ -295,6 +354,14 @@ fn import_template_file_to_dir(
     library_dir: &std::path::Path,
     overwrite: bool,
 ) -> anyhow::Result<std::path::PathBuf> {
+    if source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("docsytpl"))
+        != Some(true)
+    {
+        anyhow::bail!("仅支持导入 .docsytpl 格式的 Docsy 模板文件");
+    }
     let file_name = source
         .file_name()
         .ok_or_else(|| anyhow::anyhow!("无效文件名"))?;
@@ -309,7 +376,7 @@ fn import_template_file_to_dir(
         return Ok(dest);
     }
 
-    if dest.exists() && !overwrite {
+    if (dest.exists() || std::fs::symlink_metadata(&dest).is_ok()) && !overwrite {
         anyhow::bail!(
             "模板库中已存在同名文件：{}，请先删除已有模板或确认覆盖",
             dest.display()
@@ -330,9 +397,16 @@ fn import_template_file_to_dir(
 pub async fn import_template_to_library(source_path: String, overwrite: Option<bool>) -> Result<String, String> {
     run_blocking(move || {
         let source = std::path::Path::new(&source_path);
+        // Validate package integrity & safety before admitting to the template library.
+        let (manifest, pkg) = crate::docx_template::package::read_docsytpl_package(source)?;
+        crate::docx_template::validate_manifest_pub(&manifest)?;
+        crate::docx_template::engine::ensure_template_package_safe_pub(&pkg)?;
         let library_dir = crate::docx_template::template_library_dir();
         let dest = import_template_file_to_dir(source, &library_dir, overwrite.unwrap_or(false))?;
-        Ok(dest.display().to_string())
+        let dest_str = dest.display().to_string();
+        crate::docx_template::invalidate_manifest_cache(&dest_str);
+        let _ = crate::template_history::mark_template_trashed(&manifest.template.id, false);
+        Ok(dest_str)
     })
     .await
 }
@@ -380,18 +454,28 @@ pub async fn export_templates(
     output_dir: String,
 ) -> Result<String, String> {
     run_blocking(move || {
+        if template_paths.is_empty() {
+            anyhow::bail!("请至少选择一个模板再导出");
+        }
         let output = std::path::Path::new(&output_dir);
         let target_dir = if template_paths.len() > 1 {
-            let dir = output.join("Docsy模板");
-            std::fs::create_dir_all(&dir)?;
-            dir
+            output.join("Docsy模板")
         } else {
             output.to_path_buf()
         };
+        std::fs::create_dir_all(&target_dir)?;
         for (index, path) in template_paths.iter().enumerate() {
-            let source = std::path::Path::new(path);
-            crate::util::fs::copy_unique(source, &target_dir).map_err(|error|
-                anyhow::anyhow!("导出 {} 失败：{}；已完成 {} 个模板，保存在 {}，已有文件未覆盖。", source.display(), error, index, target_dir.display()))?;
+            let source =
+                crate::docx_template::validate_template_library_path_pub(std::path::Path::new(path))?;
+            crate::util::fs::copy_unique(&source, &target_dir).map_err(|error| {
+                anyhow::anyhow!(
+                    "导出 {} 失败：{}；已完成 {} 个模板，保存在 {}，已有文件未覆盖。",
+                    source.display(),
+                    error,
+                    index,
+                    target_dir.display()
+                )
+            })?;
         }
         Ok(target_dir.display().to_string())
     })

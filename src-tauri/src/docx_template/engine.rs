@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::docx_template::ooxml::{XmlNode, XmlTree};
 use crate::docx_template::package;
-use crate::pdf::fnv1a_hash;
 use crate::util::fs::TempPathGuard;
 
 use super::{
@@ -20,16 +19,10 @@ use super::{TemplateField, TemplateMarkRef};
 pub fn inspect_docx(path: &str) -> Result<TemplateInspection> {
     let input_path = std::path::Path::new(path);
     let mut _converted_guard = None;
-    let docx_path = if path.to_lowercase().ends_with(".doc") {
-        let converted = convert_doc_to_docx(input_path)?;
-        // 临时转换的 .docx 仅用于本次读取，函数返回后由 _converted_guard 自动删除。
-        _converted_guard = Some(TempPathGuard::new(converted.clone()));
-        converted
-    } else {
-        input_path.to_path_buf()
-    };
+    let docx_path = resolve_docx_input(input_path, &mut _converted_guard)?;
 
     let pkg = package::read_docx_package(&docx_path)?;
+    ensure_template_package_safe(&pkg)?;
     let (document_runs, marks, document_text) = scan_package_to_runs_and_marks(&pkg)?;
 
     let checkbox_like_count = marks.iter().filter(|m| m.checkbox_like).count();
@@ -49,12 +42,11 @@ pub fn inspect_docx(path: &str) -> Result<TemplateInspection> {
 /// Save a docx template using the quick-xml engine
 pub fn save_docx(args: SaveTemplateArgs) -> Result<SaveTemplateResult> {
     let mut converted_guard = None;
-    let source = if args.source_docx.to_lowercase().ends_with(".doc") {
-        let converted = convert_doc_to_docx(std::path::Path::new(&args.source_docx))?;
-        converted_guard = Some(TempPathGuard::new(converted.clone()));
-        converted
-    } else {
+    let is_existing_docsytpl = args.source_docx.to_lowercase().ends_with(".docsytpl");
+    let source = if is_existing_docsytpl {
         std::path::PathBuf::from(&args.source_docx)
+    } else {
+        resolve_docx_input(std::path::Path::new(&args.source_docx), &mut converted_guard)?
     };
     let output = if args.overwrite {
         std::path::PathBuf::from(&args.output_path)
@@ -62,25 +54,52 @@ pub fn save_docx(args: SaveTemplateArgs) -> Result<SaveTemplateResult> {
         unique_docx_output_path(std::path::Path::new(&args.output_path))?
     };
 
+    if !is_existing_docsytpl
+        && crate::util::fs::same_path(std::path::Path::new(&args.source_docx), &output)
+    {
+        anyhow::bail!("模板输出路径不能覆盖源 Word 文档，请选择其他保存位置");
+    }
+
     // Editing a library template re-saves from the docsytpl package itself
     // (its embedded word/document.xml) instead of an external Word file.
-    let pkg = if args.source_docx.to_lowercase().ends_with(".docsytpl") {
-        let (_manifest, pkg) =
-            package::read_docsytpl_package(std::path::Path::new(&args.source_docx))?;
-        pkg
+    let (existing_manifest, pkg) = if is_existing_docsytpl {
+        let (m, p) = package::read_docsytpl_package(std::path::Path::new(&args.source_docx))?;
+        (Some(m), p)
     } else {
-        package::read_docx_package(&source)?
+        (None, package::read_docx_package(&source)?)
+    };
+
+    let now = chrono::Utc::now().to_rfc3339();
+    // Preserve template.id & template.created when overwriting an existing library
+    // template so history stays attached; generate a unique non-colliding ID for
+    // new templates or "Save As" copies so deleted-then-recreated names never collide.
+    let (template_id, created) = if args.overwrite {
+        if let Some(ref existing) = existing_manifest {
+            let id = if existing.template.id.trim().is_empty() {
+                super::generate_template_id()
+            } else {
+                existing.template.id.clone()
+            };
+            let created = if existing.template.created.trim().is_empty() {
+                now.clone()
+            } else {
+                existing.template.created.clone()
+            };
+            (id, created)
+        } else {
+            (super::generate_template_id(), now.clone())
+        }
+    } else {
+        (super::generate_template_id(), now.clone())
     };
 
     let mut manifest = TemplateManifest {
-        // The application version is 0.8.x; the package schema remains v2.
-        // It is still the same manifest shape, with stable per-mark tags.
         format_version: 2,
         template: TemplateMeta {
-            id: format!("tpl_{:016x}", fnv1a_hash(&output.display().to_string())),
+            id: template_id,
             name: args.template_name,
-            created: chrono::Utc::now().to_rfc3339(),
-            updated: chrono::Utc::now().to_rfc3339(),
+            created,
+            updated: now,
         },
         fields: args.fields,
         filename_template: args.filename_template,
@@ -92,18 +111,27 @@ pub fn save_docx(args: SaveTemplateArgs) -> Result<SaveTemplateResult> {
     super::normalize_manifest_options(&mut manifest);
     super::sanitize_manifest_private_labels(&mut manifest, &marks);
     super::validate_manifest(&manifest)?;
-    let xml_parts: Vec<(String, Vec<u8>)> = pkg
+    let mut xml_parts: Vec<(String, Vec<u8>)> = pkg
         .iter()
         .filter(|(name, _)| is_word_xml_part(name))
         .map(|(name, data)| (name.clone(), data.clone()))
         .collect();
+    xml_parts.sort_by(|(a, _), (b, _)| word_preview_part_order(a).cmp(&word_preview_part_order(b)));
 
     let scan_parts: Vec<(&str, &[u8])> = xml_parts
         .iter()
         .map(|(n, d)| (n.as_str(), d.as_slice()))
         .collect();
     let index = scan::scan_package_index_to_document_index(&scan_parts)?;
-    let template_docx_parts = save::build_template_docx(&xml_parts, &manifest.fields, &index)?;
+    let template_docx_parts = save::build_template_docx_with_mode(
+        &xml_parts,
+        &manifest.fields,
+        &index,
+        is_existing_docsytpl,
+    )?;
+    // Sync post-save SDT coordinates back to manifest so subsequent edits never
+    // fail with stale pre-split start/end ranges.
+    save::sync_manifest_coords_after_save(&template_docx_parts, &mut manifest.fields)?;
 
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
@@ -125,11 +153,41 @@ pub fn save_docx(args: SaveTemplateArgs) -> Result<SaveTemplateResult> {
     prune_dangling_package_refs(&mut out_pkg);
 
     package::write_docsytpl_package(&output, &manifest, &out_pkg)?;
+    super::invalidate_manifest_cache(&output.display().to_string());
+    // Ensure a freshly saved live template is never hidden under stale trashed=1.
+    let _ = crate::template_history::mark_template_trashed(&manifest.template.id, false);
     drop(converted_guard);
     Ok(SaveTemplateResult {
         output_path: output.display().to_string(),
         manifest,
     })
+}
+
+fn resolve_docx_input(
+    input_path: &std::path::Path,
+    guard: &mut Option<TempPathGuard>,
+) -> Result<std::path::PathBuf> {
+    let is_doc_ext = input_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("doc"));
+    let needs_doc_conversion = if is_doc_ext {
+        true
+    } else if let Ok(mut f) = std::fs::File::open(input_path) {
+        let mut head = [0u8; 8];
+        use std::io::Read;
+        f.read_exact(&mut head).is_ok()
+            && head == [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
+    } else {
+        false
+    };
+    if needs_doc_conversion {
+        let converted = convert_doc_to_docx(input_path)?;
+        *guard = Some(TempPathGuard::new(converted.clone()));
+        Ok(converted)
+    } else {
+        Ok(input_path.to_path_buf())
+    }
 }
 
 /// A text field may span several Word runs when its visible text uses multiple
@@ -139,28 +197,45 @@ pub fn save_docx(args: SaveTemplateArgs) -> Result<SaveTemplateResult> {
 /// first reference.  Keep a standalone punctuation field intact, but remove
 /// accidental punctuation-only references from a multi-reference value field.
 fn prune_stray_punctuation_refs(fields: &mut [super::TemplateField], runs: &[TemplateTextRun]) {
-    let run_text: HashMap<&str, &str> = runs
+    let run_map: HashMap<&str, &TemplateTextRun> = runs
         .iter()
-        .map(|run| (run.id.as_str(), run.text.as_str()))
+        .map(|run| (run.id.as_str(), run))
         .collect();
 
     for field in fields {
-        if field.mark_refs.len() < 2 || is_structural_field_type(&field.field_type) {
+        if field.mark_refs.len() < 2
+            || field.fill_all_positions
+            || is_structural_field_type(&field.field_type)
+        {
             continue;
         }
 
-        let removable: HashSet<String> = field
-            .mark_refs
-            .iter()
-            .filter(|reference| {
-                let Some(text) = run_text.get(reference.mark_id.as_str()) else {
-                    return false;
-                };
-                reference.start.is_none() && reference.end.is_none() && is_punctuation_only(text)
-            })
-            .map(|reference| reference.mark_id.clone())
-            .collect();
-        if removable.is_empty() || removable.len() == field.mark_refs.len() {
+        // Only prune accidental UNHIGHLIGHTED punctuation runs at the leading/trailing
+        // boundary of a multi-run field. Never prune explicitly yellow-highlighted or
+        // interior punctuation (such as split case numbers `（` `2026` `）` ...).
+        let is_stray = |reference: &super::TemplateMarkRef| -> bool {
+            let Some(run) = run_map.get(reference.mark_id.as_str()) else {
+                return false;
+            };
+            reference.start.is_none()
+                && reference.end.is_none()
+                && !run.highlighted
+                && is_punctuation_only(&run.text)
+        };
+
+        let mut removable: HashSet<String> = HashSet::new();
+        let len = field.mark_refs.len();
+        let mut left = 0;
+        while left < len && is_stray(&field.mark_refs[left]) {
+            removable.insert(field.mark_refs[left].mark_id.clone());
+            left += 1;
+        }
+        let mut right = len;
+        while right > left && is_stray(&field.mark_refs[right - 1]) {
+            removable.insert(field.mark_refs[right - 1].mark_id.clone());
+            right -= 1;
+        }
+        if removable.is_empty() || removable.len() == len {
             continue;
         }
 
@@ -256,13 +331,15 @@ pub fn preview_docx(args: super::PreviewTemplateArgs) -> Result<super::DocsytplC
     })
 }
 
-fn render_template_package(
+pub(super) fn render_template_package(
     pkg: &HashMap<String, Vec<u8>>,
     manifest: &super::TemplateManifest,
     values: &HashMap<String, serde_json::Value>,
     structure_overrides: &HashMap<String, super::StructureOverride>,
     item_separator: &str,
 ) -> Result<HashMap<String, Vec<u8>>> {
+    let normalized_values =
+        super::normalize::normalize_render_values(manifest, values, item_separator);
     let xml_parts: Vec<(String, Vec<u8>)> = pkg
         .iter()
         .filter(|(name, _)| is_word_xml_part(name))
@@ -271,7 +348,7 @@ fn render_template_package(
     let rendered_parts = render::render_docx(
         &xml_parts,
         manifest,
-        values,
+        &normalized_values,
         structure_overrides,
         item_separator,
     )?;
@@ -313,7 +390,7 @@ fn prune_dangling_package_refs(pkg: &mut HashMap<String, Vec<u8>>) {
                     _ => true,
                 });
             }
-            if let Ok(xml) = tree.to_xml() {
+            if let Ok(xml) = tree.to_xml_with_decl() {
                 pkg.insert("[Content_Types].xml".to_string(), xml.into_bytes());
             }
         }
@@ -341,11 +418,15 @@ fn prune_dangling_package_refs(pkg: &mut HashMap<String, Vec<u8>>) {
                     _ => true,
                 });
             }
-            if let Ok(xml) = tree.to_xml() {
+            if let Ok(xml) = tree.to_xml_with_decl() {
                 pkg.insert("_rels/.rels".to_string(), xml.into_bytes());
             }
         }
     }
+}
+
+pub fn ensure_template_package_safe_pub(pkg: &HashMap<String, Vec<u8>>) -> Result<()> {
+    ensure_template_package_safe(pkg)
 }
 
 fn ensure_template_package_safe(pkg: &HashMap<String, Vec<u8>>) -> Result<()> {
@@ -383,35 +464,25 @@ fn doc_engine_preference() -> String {
 }
 
 fn convert_with_oxide(path: &std::path::Path) -> Result<std::path::PathBuf> {
+    // Enforce MAX_DOCX_BYTES before handing to office_oxide.
+    let _ = super::read_file_with_limit(path, super::MAX_DOCX_BYTES, "旧版 .doc 文件")?;
     let doc = office_oxide::Document::open(path.display().to_string())
         .with_context(|| format!("无法读取旧版 .doc 文件: {}", path.display()))?;
-    let output = unique_docx_output_path(
-        &std::env::temp_dir()
-            .join(format!(
-                "docsy-template-oxide-{:016x}",
-                fnv1a_hash(&path.display().to_string())
-            ))
-            .with_extension("docx"),
-    )?;
+    let output = crate::util::fs::temp_named_path("docsy-template-oxide", "docx");
+    let guard = TempPathGuard::new(output.clone());
     doc.save_as(output.display().to_string())
         .with_context(|| format!("office_oxide 转换 .doc → .docx 失败: {}", path.display()))?;
+    let _ = crate::util::fs::set_private_permissions(&output);
+    std::mem::forget(guard);
     Ok(output)
 }
 
 fn convert_with_doc2x(path: &std::path::Path) -> Result<std::path::PathBuf> {
-    let bytes = std::fs::read(path)
-        .with_context(|| format!("无法读取旧版 .doc 文件: {}", path.display()))?;
+    let bytes = super::read_file_with_limit(path, super::MAX_DOCX_BYTES, "旧版 .doc 文件")?;
     let converted = crate::doc2docx::convert_doc_to_docx(&bytes)
         .with_context(|| format!("doc2x 转换 .doc → .docx 失败: {}", path.display()))?;
-    let output = unique_docx_output_path(
-        &std::env::temp_dir()
-            .join(format!(
-                "docsy-template-doc2x-{:016x}",
-                fnv1a_hash(&path.display().to_string())
-            ))
-            .with_extension("docx"),
-    )?;
-    std::fs::write(&output, converted)
+    let output = crate::util::fs::temp_named_path("docsy-template-doc2x", "docx");
+    crate::util::fs::write_private_file(&output, &converted)
         .with_context(|| format!("无法写入转换后的 docx: {}", output.display()))?;
     Ok(output)
 }
@@ -426,38 +497,50 @@ fn count_yellow_marks(docx_path: &std::path::Path) -> usize {
 }
 
 /// Convert old `.doc` to `.docx` for template scan/save.
-///
-/// Selection:
-/// - default/`doc2x` → sidecar only (preserves yellow field marks)
-/// - `DOCSY_DOC_ENGINE=oxide|office_oxide` → oxide only
-/// - `DOCSY_DOC_ENGINE=auto` → oxide first; if it yields no yellow marks and doc2x works better, use doc2x
 fn convert_doc_to_docx(path: &std::path::Path) -> Result<std::path::PathBuf> {
     let preference = doc_engine_preference();
     match preference.as_str() {
         "oxide" | "office_oxide" => convert_with_oxide(path),
-        "doc2x" => convert_with_doc2x(path),
+        "doc2x" => match convert_with_doc2x(path) {
+            Ok(p) => Ok(p),
+            Err(doc2x_err) if crate::doc2docx::converter_path().is_none() => {
+                // If sidecar isn't bundled in this build, fall back gracefully to office_oxide.
+                log::warn!("doc2x unavailable, falling back to office_oxide: {doc2x_err:#}");
+                convert_with_oxide(path).map_err(|_| doc2x_err)
+            }
+            Err(err) => Err(err),
+        },
         _ => {
             let oxide = convert_with_oxide(path);
             match oxide {
                 Ok(candidate) => {
+                    let candidate_guard = TempPathGuard::new(candidate.clone());
                     let oxide_marks = count_yellow_marks(&candidate);
                     if oxide_marks > 0 {
+                        std::mem::forget(candidate_guard);
                         return Ok(candidate);
                     }
                     match convert_with_doc2x(path) {
                         Ok(sidecar) => {
+                            let sidecar_guard = TempPathGuard::new(sidecar.clone());
                             let sidecar_marks = count_yellow_marks(&sidecar);
                             if sidecar_marks > oxide_marks {
-                                let _ = std::fs::remove_file(&candidate);
+                                drop(candidate_guard);
+                                std::mem::forget(sidecar_guard);
                                 return Ok(sidecar);
                             }
-                            let _ = std::fs::remove_file(&sidecar);
+                            drop(sidecar_guard);
+                            std::mem::forget(candidate_guard);
                             Ok(candidate)
                         }
                         Err(sidecar_error) => {
                             if crate::doc2docx::converter_path().is_some() {
-                                log::warn!("doc2x fallback failed for {}: {sidecar_error:#}", path.display());
+                                log::warn!(
+                                    "doc2x fallback failed for {}: {sidecar_error:#}",
+                                    path.display()
+                                );
                             }
+                            std::mem::forget(candidate_guard);
                             Ok(candidate)
                         }
                     }
@@ -485,7 +568,7 @@ pub fn scan_package_to_runs_and_marks(
         .filter(|(name, _)| is_word_xml_part(name))
         .map(|(name, data)| (name.as_str(), data.as_slice()))
         .collect();
-    xml_parts.sort_by_key(|(name, _)| word_preview_part_order(name));
+    xml_parts.sort_by(|(a, _), (b, _)| word_preview_part_order(a).cmp(&word_preview_part_order(b)));
 
     let doc_index = scan::scan_package_index_to_document_index(&xml_parts)?;
 
@@ -584,17 +667,27 @@ fn infer_checkbox_option_label(
     Some(short.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-fn word_preview_part_order(name: &str) -> (u8, &str) {
+fn word_preview_part_order(name: &str) -> (u8, usize, &str) {
     let rank = if name == "word/document.xml" {
         0
     } else if name.starts_with("word/header") {
         1
     } else if name.starts_with("word/footer") {
         2
-    } else {
+    } else if name == "word/footnotes.xml" {
         3
+    } else if name == "word/endnotes.xml" {
+        4
+    } else {
+        5
     };
-    (rank, name)
+    let num = name
+        .strip_prefix("word/header")
+        .or_else(|| name.strip_prefix("word/footer"))
+        .and_then(|s| s.strip_suffix(".xml"))
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    (rank, num, name)
 }
 
 #[cfg(test)]

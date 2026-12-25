@@ -1,4 +1,8 @@
 use crate::docx_template::index::{DocumentIndex, TextIndex, TextNodeRef};
+use crate::docx_template::normalize::{
+    fldchar_type, in_field_code, is_rpr_toggle_enabled, is_yellow_rpr_mark,
+    should_skip_alternate_fallback, update_field_stack,
+};
 use crate::docx_template::ooxml::{XmlNode, XmlTree};
 use anyhow::Result;
 
@@ -9,13 +13,14 @@ pub fn scan_document_index(part_name: &str, tree: &XmlTree) -> Result<TextIndex>
     let mut index = TextIndex::new(part_name);
 
     if let XmlNode::Element { name, children, .. } = &tree.root {
+        let mut field_stack: Vec<bool> = Vec::new();
         // Handle both document fragments (root = w:p) and full documents (root = w:document > w:body)
         if name == "w:p" {
             index.add_paragraph();
             let mut run_idx = 0;
-            scan_paragraph_runs(children, &mut index, 0, &mut run_idx);
+            scan_paragraph_runs(children, &mut index, 0, &mut run_idx, &mut field_stack);
         } else {
-            scan_element_children_recursive(children, &mut index, &mut Vec::new());
+            scan_element_children_recursive(name, children, &mut index, &mut field_stack);
         }
     }
 
@@ -35,21 +40,50 @@ pub fn scan_package_index_to_document_index(parts: &[(&str, &[u8])]) -> Result<D
     Ok(doc)
 }
 
+fn is_separator_note(name: &str, attrs: &[(String, String)]) -> bool {
+    if name != "w:footnote" && name != "w:endnote" {
+        return false;
+    }
+    attrs.iter().any(|(k, v)| {
+        k == "w:type" && (v == "separator" || v == "continuationSeparator")
+    })
+}
+
 fn scan_element_children_recursive(
+    parent_name: &str,
     children: &[XmlNode],
     index: &mut TextIndex,
-    _path: &mut Vec<String>,
+    field_stack: &mut Vec<bool>,
 ) {
+    let sibling_names: Vec<&str> = children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Element { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+
     for node in children {
-        if let XmlNode::Element { name, children, .. } = node {
+        if let XmlNode::Element {
+            name,
+            attrs,
+            children: sub_children,
+        } = node
+        {
+            if should_skip_alternate_fallback(parent_name, &sibling_names, name)
+                || is_separator_note(name, attrs)
+                || name == "w:del"
+            {
+                continue;
+            }
             if name == "w:p" {
                 index.add_paragraph();
                 let p_idx = index.paragraph_count - 1;
                 let mut run_idx = 0;
-                scan_paragraph_runs(children, index, p_idx, &mut run_idx);
+                scan_paragraph_runs(sub_children, index, p_idx, &mut run_idx, field_stack);
             }
             // Always recurse into all children — w:p inside txbxContent are descendants
-            scan_element_children_recursive(children, index, _path);
+            scan_element_children_recursive(name, sub_children, index, field_stack);
         }
     }
 }
@@ -59,15 +93,8 @@ fn scan_paragraph_runs(
     index: &mut TextIndex,
     paragraph_idx: usize,
     run_idx: &mut usize,
+    field_stack: &mut Vec<bool>,
 ) {
-    // Word field depth tracking: skip field code region (begin → separate).
-    // See MDG-012 and ECMA-376 §17.16. Currently scan.rs handles fields
-    // correctly by accident (collect_direct_run_text only takes w:t, and
-    // fldChar/instrText runs don't have w:t), but explicit tracking makes
-    // the intent clear and prevents future regressions.
-    let mut field_depth: u32 = 0;
-    let mut in_field_code = false;
-
     for child in children {
         if let XmlNode::Element {
             name,
@@ -76,39 +103,34 @@ fn scan_paragraph_runs(
         } = child
         {
             if name != "w:r" {
-                // Recursively scan nested elements so coordinate counting stays
-                // identical to save (w:sdt > w:sdtContent > w:r and
-                // w:hyperlink > w:r). Skipping w:sdtContent shifts every
-                // run index after the sdt, breaking markId matching on reload.
-                if name == "w:sdt" || name == "w:sdtContent" || name == "w:hyperlink" {
-                    scan_paragraph_runs(children, index, paragraph_idx, run_idx);
+                // Recursively scan inline containers so coordinate counting stays
+                // identical to save. Skip tracked deletions (`w:del`).
+                if matches!(
+                    name.as_str(),
+                    "w:sdt"
+                        | "w:sdtContent"
+                        | "w:hyperlink"
+                        | "w:smartTag"
+                        | "w:fldSimple"
+                        | "w:ins"
+                        | "w:moveTo"
+                ) {
+                    scan_paragraph_runs(children, index, paragraph_idx, run_idx, field_stack);
                 }
                 continue;
             }
 
-            // Detect Word field boundaries (MDG-012)
+            // Detect Word field boundaries (MDG-012) using a proper nesting stack
             if let Some(fld_type) = fldchar_type(child) {
-                match fld_type {
-                    "begin" => {
-                        field_depth += 1;
-                        in_field_code = true;
-                    }
-                    "separate" => {
-                        in_field_code = false;
-                    }
-                    "end" => {
-                        field_depth = field_depth.saturating_sub(1);
-                        if field_depth == 0 {
-                            in_field_code = false;
-                        }
-                    }
-                    _ => {}
+                update_field_stack(fld_type, field_stack);
+                // Only skip if this run carries no visible w:t text
+                if collect_direct_run_text(children).is_empty() {
+                    continue;
                 }
-                continue; // fldChar runs are structural, not content
             }
 
             // Skip runs inside field code region (instrText etc.)
-            if field_depth > 0 && in_field_code {
+            if in_field_code(field_stack) {
                 continue;
             }
 
@@ -119,20 +141,17 @@ fn scan_paragraph_runs(
 
             // Check w:rPr for formatting
             for rpr_child in children.iter() {
-                if let XmlNode::Element { name, attrs: _, .. } = rpr_child {
+                if let XmlNode::Element { name, .. } = rpr_child {
                     if name == "w:rPr" {
-                        bold = has_element_in(rpr_child, "w:b");
-                        italic = has_element_in(rpr_child, "w:i");
-                        underline = has_element_in(rpr_child, "w:u");
+                        bold = is_rpr_toggle_enabled(rpr_child, "w:b");
+                        italic = is_rpr_toggle_enabled(rpr_child, "w:i");
+                        underline = is_rpr_toggle_enabled(rpr_child, "w:u");
                         highlighted = has_yellow_highlight(rpr_child);
                     }
                 }
             }
 
-            // A run is the stable coordinate shared by scan and save. A run can
-            // contain several direct w:t children, but it must still produce one
-            // selectable node; producing one node per w:t duplicates the same
-            // mark id and makes a later save ambiguous.
+            // A run is the stable coordinate shared by scan and save.
             let text = collect_direct_run_text(children);
             if !text.is_empty() {
                 let checkbox_like = is_checkbox_text(&text);
@@ -159,58 +178,14 @@ fn scan_paragraph_runs(
     }
 }
 
-/// Check if a w:r contains a w:fldChar and return its type.
-fn fldchar_type(node: &XmlNode) -> Option<&'static str> {
+fn has_yellow_highlight(node: &XmlNode) -> bool {
+    if is_yellow_rpr_mark(node) {
+        return true;
+    }
     if let XmlNode::Element { children, .. } = node {
         for child in children {
-            if let XmlNode::Element { name, attrs, .. } = child {
-                if name == "w:fldChar" {
-                    for (k, v) in attrs {
-                        if k == "w:fldCharType" {
-                            return match v.as_str() {
-                                "begin" => Some("begin"),
-                                "separate" => Some("separate"),
-                                "end" => Some("end"),
-                                _ => None,
-                            };
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn has_element_in(node: &XmlNode, name: &str) -> bool {
-    if let XmlNode::Element {
-        name: n, children, ..
-    } = node
-    {
-        if n == name {
-            return true;
-        }
-        for child in children {
-            if has_element_in(child, name) {
+            if has_yellow_highlight(child) {
                 return true;
-            }
-        }
-    }
-    false
-}
-
-fn has_yellow_highlight(node: &XmlNode) -> bool {
-    if let XmlNode::Element { name, attrs, .. } = node {
-        if name == "w:highlight" {
-            return attrs.iter().any(|(k, v)| {
-                k == "w:val" && (v == "yellow" || v == "'yellow'" || v == "\"yellow\"")
-            });
-        }
-        if let XmlNode::Element { children, .. } = node {
-            for child in children {
-                if has_yellow_highlight(child) {
-                    return true;
-                }
             }
         }
     }

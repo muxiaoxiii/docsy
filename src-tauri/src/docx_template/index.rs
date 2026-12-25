@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TextNodeRef {
@@ -46,21 +45,23 @@ impl TextIndex {
 }
 
 /// A unified text index for an entire docx (all XML parts).
-/// BTreeMap keeps part traversal in a deterministic order (document.xml first).
+/// Preserves the caller's exact logical traversal order (document -> headers -> footers -> notes).
 #[derive(Debug, Clone)]
 pub struct DocumentIndex {
-    pub parts: BTreeMap<String, TextIndex>,
+    pub parts: Vec<(String, TextIndex)>,
 }
 
 impl DocumentIndex {
     pub fn new() -> Self {
-        Self {
-            parts: BTreeMap::new(),
-        }
+        Self { parts: Vec::new() }
     }
 
     pub fn add_part(&mut self, name: String, index: TextIndex) {
-        self.parts.insert(name, index);
+        if let Some((_, existing)) = self.parts.iter_mut().find(|(n, _)| n == &name) {
+            *existing = index;
+        } else {
+            self.parts.push((name, index));
+        }
     }
 
     #[cfg(test)]

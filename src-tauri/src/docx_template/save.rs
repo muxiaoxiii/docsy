@@ -1,8 +1,12 @@
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::docx_template::index::DocumentIndex;
-use crate::docx_template::ooxml::{XmlNode, XmlTree};
+use crate::docx_template::normalize::{
+    fldchar_type, in_field_code, is_yellow_rpr_mark, should_skip_alternate_fallback,
+    strip_tracked_deletions, update_field_stack,
+};
+use crate::docx_template::ooxml::{ensure_xml_space_preserve, XmlNode, XmlTree};
 
 use super::TemplateField;
 
@@ -15,15 +19,30 @@ fn parse_mark_coords(mark_id: &str) -> Option<(String, usize, usize)> {
 }
 
 /// Wrap marked runs in <w:sdt> content controls using coordinate-based matching
+#[cfg(test)]
 pub fn build_template_docx(
     package_xml: &[(String, Vec<u8>)],
     fields: &[TemplateField],
     index: &DocumentIndex,
 ) -> Result<Vec<(String, Vec<u8>)>> {
+    build_template_docx_with_mode(package_xml, fields, index, false)
+}
+
+pub fn build_template_docx_with_mode(
+    package_xml: &[(String, Vec<u8>)],
+    fields: &[TemplateField],
+    index: &DocumentIndex,
+    is_existing_docsytpl: bool,
+) -> Result<Vec<(String, Vec<u8>)>> {
     // Do not alter authoring highlights until every selected target is proven
     // to exist in the source snapshot. A stale preview must fail safely rather
     // than produce a template containing unmarked sample text.
-    validate_coordinate_targets(fields, index)?;
+    validate_coordinate_targets(fields, index, is_existing_docsytpl)?;
+    let coord_map = build_coordinate_field_map(fields);
+    let active_tags: HashSet<String> = coord_map
+        .values()
+        .flat_map(|entries| entries.iter().filter(|e| !e.2).map(|e| e.0.clone()))
+        .collect();
     let mut results = Vec::new();
 
     for (part_name, xml_bytes) in package_xml {
@@ -35,17 +54,30 @@ pub fn build_template_docx(
         let mut tree =
             XmlTree::parse(xml_bytes).with_context(|| format!("解析 XML 失败: {part_name}"))?;
 
-        // Check for existing content controls
-        detect_existing_sdt(&tree.root, part_name)?;
+        // Check for existing built-in content controls overlapping yellow marks
+        if !is_existing_docsytpl {
+            detect_existing_sdt(&tree.root, part_name)?;
+        }
+        // Strip tracked deletions (`w:del`) so deleted client PII never leaks into templates.
+        strip_tracked_deletions(&mut tree.root);
         // Yellow is an authoring signal, never template content. Clear it from
-        // every run, including marks the user chose to keep as ordinary text.
+        // every run (including w:shd yellow shading), including kept static text.
         strip_all_yellow_highlights(&mut tree.root);
 
-        // Build a map from (part, paragraph_idx, run_idx) to field info.
-        // Repair the truncated placeholder siblings produced by older ranged
-        // re-save logic before walking coordinates, so saving an affected
-        // library template permanently heals its package.
-        let coord_map = build_coordinate_field_map(fields);
+        // Walk the tree and wrap runs at the specified coordinates BEFORE removing
+        // legacy stray placeholder fragments, so run coordinates never shift mid-save.
+        let mut field_stack: Vec<bool> = Vec::new();
+        wrap_runs_by_coordinates(
+            "",
+            &mut tree.root,
+            part_name,
+            &coord_map,
+            &active_tags,
+            is_existing_docsytpl,
+            &mut (0, 0),
+            &mut field_stack,
+        )?;
+
         super::render::remove_known_placeholder_fragments(
             &mut tree.root,
             coord_map
@@ -53,18 +85,259 @@ pub fn build_template_docx(
                 .flat_map(|entries| entries.iter().map(|entry| &entry.0)),
         );
 
-        // Walk the tree and wrap runs at the specified coordinates
-        wrap_runs_by_coordinates(&mut tree.root, part_name, &coord_map, &mut (0, 0))?;
-
         let out_xml = tree
-            .to_xml()
+            .to_xml_with_decl()
             .with_context(|| format!("序列化 XML 失败: {part_name}"))?;
         results.push((part_name.clone(), out_xml.into_bytes()));
     }
     Ok(results)
 }
 
-fn validate_coordinate_targets(fields: &[TemplateField], index: &DocumentIndex) -> Result<()> {
+/// After saving wrapped XML parts, rescan all Docsy `<w:sdt>` tags and rewrite each
+/// field's `mark_refs` / `option.marker_mark_id` to exact post-save coordinates
+/// (`start = None, end = None`) so subsequent library re-edits never suffer coordinate drift.
+pub(super) fn sync_manifest_coords_after_save(
+    saved_xml: &[(String, Vec<u8>)],
+    fields: &mut [TemplateField],
+) -> Result<()> {
+    let mut tag_coords: HashMap<String, String> = HashMap::new();
+    for (part_name, xml_bytes) in saved_xml {
+        if !super::is_word_xml_part(part_name) {
+            continue;
+        }
+        let tree = XmlTree::parse(xml_bytes)?;
+        let mut cursor = (0usize, 0usize);
+        let mut field_stack: Vec<bool> = Vec::new();
+        collect_sdt_tag_coords(
+            "",
+            &tree.root,
+            part_name,
+            &mut cursor,
+            &mut field_stack,
+            &mut tag_coords,
+        );
+    }
+
+    for field in fields.iter_mut() {
+        let field_id = field.id.clone();
+        if is_marker_field(&field.field_type) {
+            for option in &mut field.options {
+                let tag = if option.marker_tag.is_empty() {
+                    format!("{field_id}.option.{}", option.id)
+                } else {
+                    option.marker_tag.clone()
+                };
+                if let Some(coord) = tag_coords.get(&tag) {
+                    option.marker_mark_id = coord.clone();
+                }
+            }
+            continue;
+        }
+        if field.field_type == "delete_text" {
+            continue;
+        }
+        let mark_ref_len = field.mark_refs.len();
+        let mut new_marks = Vec::new();
+        for (index, mark_ref) in field.mark_refs.iter_mut().enumerate() {
+            let tag = if mark_ref.tag.is_empty() {
+                if mark_ref_len > 1 {
+                    format!("{field_id}.ref.{}", index + 1)
+                } else {
+                    field_id.clone()
+                }
+            } else {
+                mark_ref.tag.clone()
+            };
+            if let Some(coord) = tag_coords.get(&tag) {
+                mark_ref.mark_id = coord.clone();
+                mark_ref.start = None;
+                mark_ref.end = None;
+            }
+            new_marks.push(mark_ref.mark_id.clone());
+        }
+        if !new_marks.is_empty() {
+            field.marks = new_marks;
+        }
+    }
+    Ok(())
+}
+
+fn collect_sdt_tag_coords(
+    parent_name: &str,
+    node: &XmlNode,
+    part: &str,
+    cursor: &mut (usize, usize),
+    field_stack: &mut Vec<bool>,
+    out: &mut HashMap<String, String>,
+) {
+    let XmlNode::Element {
+        name,
+        attrs,
+        children,
+    } = node
+    else {
+        return;
+    };
+    if is_separator_note_elem(name, attrs) || name == "w:del" {
+        return;
+    }
+    if name == "w:p" {
+        let p_idx = cursor.0;
+        cursor.0 += 1;
+        cursor.1 = 0;
+        collect_sdt_tag_coords_in_para(children, part, p_idx, &mut cursor.1, field_stack, out);
+        collect_nested_para_sdt_coords(name, children, part, cursor, field_stack, out);
+        return;
+    }
+    let sibling_names: Vec<&str> = children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Element { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for child in children {
+        if let XmlNode::Element { name: cname, .. } = child {
+            if should_skip_alternate_fallback(name, &sibling_names, cname) {
+                continue;
+            }
+        }
+        let _ = parent_name;
+        collect_sdt_tag_coords(name, child, part, cursor, field_stack, out);
+    }
+}
+
+fn collect_nested_para_sdt_coords(
+    parent_name: &str,
+    children: &[XmlNode],
+    part: &str,
+    cursor: &mut (usize, usize),
+    field_stack: &mut Vec<bool>,
+    out: &mut HashMap<String, String>,
+) {
+    let sibling_names: Vec<&str> = children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Element { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    for child in children {
+        if let XmlNode::Element {
+            name,
+            attrs,
+            children: sub,
+        } = child
+        {
+            if should_skip_alternate_fallback(parent_name, &sibling_names, name)
+                || is_separator_note_elem(name, attrs)
+                || name == "w:del"
+            {
+                continue;
+            }
+            if name == "w:p" {
+                collect_sdt_tag_coords(parent_name, child, part, cursor, field_stack, out);
+            } else {
+                collect_nested_para_sdt_coords(name, sub, part, cursor, field_stack, out);
+            }
+        }
+    }
+}
+
+fn collect_sdt_tag_coords_in_para(
+    children: &[XmlNode],
+    part: &str,
+    p_idx: usize,
+    run_idx: &mut usize,
+    field_stack: &mut Vec<bool>,
+    out: &mut HashMap<String, String>,
+) {
+    for child in children {
+        let XmlNode::Element {
+            name,
+            children: sub,
+            ..
+        } = child
+        else {
+            continue;
+        };
+        if name == "w:sdt" {
+            let start_run = *run_idx;
+            if let Some(tag) = sdt_tag_val(sub) {
+                if text_run_count(child) > 0 {
+                    out.entry(tag)
+                        .or_insert_with(|| format!("{part}-p{p_idx}-r{start_run}"));
+                }
+            }
+            collect_sdt_tag_coords_in_para(sub, part, p_idx, run_idx, field_stack, out);
+            continue;
+        }
+        if name != "w:r" {
+            if matches!(
+                name.as_str(),
+                "w:sdtContent"
+                    | "w:hyperlink"
+                    | "w:smartTag"
+                    | "w:fldSimple"
+                    | "w:ins"
+                    | "w:moveTo"
+            ) {
+                collect_sdt_tag_coords_in_para(sub, part, p_idx, run_idx, field_stack, out);
+            }
+            continue;
+        }
+        if let Some(fld_type) = fldchar_type(child) {
+            update_field_stack(fld_type, field_stack);
+            if !run_has_text(child) {
+                continue;
+            }
+        }
+        if in_field_code(field_stack) {
+            continue;
+        }
+        if run_has_text(child) {
+            *run_idx += 1;
+        }
+    }
+}
+
+fn sdt_tag_val(sdt_children: &[XmlNode]) -> Option<String> {
+    for child in sdt_children {
+        if let XmlNode::Element { name, children, .. } = child {
+            if name == "w:sdtPr" {
+                for pr in children {
+                    if let XmlNode::Element { name, attrs, .. } = pr {
+                        if name == "w:tag" {
+                            return attrs
+                                .iter()
+                                .find(|(k, _)| k == "w:val")
+                                .map(|(_, v)| v.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_docsy_placeholder_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("{{") && trimmed.ends_with("}}") && trimmed.len() > 4
+}
+
+fn is_separator_note_elem(name: &str, attrs: &[(String, String)]) -> bool {
+    (name == "w:footnote" || name == "w:endnote")
+        && attrs
+            .iter()
+            .any(|(k, v)| k == "w:type" && (v == "separator" || v == "continuationSeparator"))
+}
+
+fn validate_coordinate_targets(
+    fields: &[TemplateField],
+    index: &DocumentIndex,
+    is_existing_docsytpl: bool,
+) -> Result<()> {
     // Pre-index (part, paragraph, run) → node so per-mark lookup is O(1).
     let mut node_index: HashMap<(String, usize, usize), &super::index::TextNodeRef> =
         HashMap::new();
@@ -109,13 +382,17 @@ fn validate_coordinate_targets(fields: &[TemplateField], index: &DocumentIndex) 
                     )
                 })?;
             let text_len = node.text.chars().count();
-            let range = match (start, end) {
-                (Some(start), Some(end)) if start < end && end <= text_len => (start, end),
-                (None, None) => (0, text_len),
-                _ => anyhow::bail!(
-                    "字段“{}”的标记范围无效。请重新读取 Word 后再保存模板",
-                    field.label
-                ),
+            let range = if is_existing_docsytpl && is_docsy_placeholder_text(&node.text) {
+                (0, text_len)
+            } else {
+                match (start, end) {
+                    (Some(start), Some(end)) if start < end && end <= text_len => (start, end),
+                    (None, None) => (0, text_len),
+                    _ => anyhow::bail!(
+                        "字段“{}”的标记范围无效。请重新读取 Word 后再保存模板",
+                        field.label
+                    ),
+                }
             };
             let key = (part, paragraph_index, run_index);
             let ranges = occupied.entry(key).or_default();
@@ -276,20 +553,10 @@ fn find_sdt_elements(node: &XmlNode, paths: &mut Vec<Vec<String>>, current: Vec<
 
 fn subtree_has_yellow(nodes: &[XmlNode]) -> bool {
     for node in nodes {
-        if let XmlNode::Element {
-            name,
-            attrs,
-            children,
-        } = node
-        {
-            if name == "w:highlight" {
-                let is_yellow = attrs.iter().any(|(k, v)| {
-                    k == "w:val" && (v == "yellow" || v == "'yellow'" || v == "\"yellow\"")
-                });
-                if is_yellow {
-                    return true;
-                }
-            }
+        if is_yellow_rpr_mark(node) {
+            return true;
+        }
+        if let XmlNode::Element { children, .. } = node {
             if subtree_has_yellow(children) {
                 return true;
             }
@@ -299,142 +566,200 @@ fn subtree_has_yellow(nodes: &[XmlNode]) -> bool {
 }
 
 /// Walk the tree and wrap runs at specified coordinates.
-/// The traversal deliberately mirrors `scan_document_index`: every paragraph
-/// is visited once in document order, including paragraphs nested in text
-/// boxes and tables. Keeping one walker prevents saved coordinates drifting
-/// from the coordinates shown during template inspection.
+/// Mirrors `scan_document_index` strictly: `cursor.0` increments immediately upon
+/// entering each `<w:p>` BEFORE recursing into nested textbox paragraphs.
+#[allow(clippy::too_many_arguments)]
 fn wrap_runs_by_coordinates(
+    parent_name: &str,
     node: &mut XmlNode,
     part: &str,
     coord_map: &HashMap<(String, usize, usize), Vec<FieldTarget>>,
+    active_tags: &HashSet<String>,
+    is_existing_docsytpl: bool,
     cursor: &mut (usize, usize),
+    field_stack: &mut Vec<bool>,
 ) -> Result<()> {
-    if let XmlNode::Element { name, children, .. } = node {
-        if name == "w:p" {
-            cursor.1 = 0;
-            wrap_paragraph_runs(children, part, cursor, coord_map)?;
-            cursor.0 += 1;
-        } else {
-            for child in children.iter_mut() {
-                wrap_runs_by_coordinates(child, part, coord_map, cursor)?;
+    let XmlNode::Element {
+        name,
+        attrs,
+        children,
+    } = node
+    else {
+        return Ok(());
+    };
+    if is_separator_note_elem(name, attrs) || name == "w:del" {
+        return Ok(());
+    }
+    if name == "w:p" {
+        let p_idx = cursor.0;
+        cursor.0 += 1;
+        cursor.1 = 0;
+        wrap_paragraph_runs(
+            children,
+            part,
+            p_idx,
+            cursor,
+            coord_map,
+            active_tags,
+            is_existing_docsytpl,
+            field_stack,
+        )?;
+    }
+    let sibling_names: Vec<String> = children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Element { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let sibling_refs: Vec<&str> = sibling_names.iter().map(String::as_str).collect();
+    for child in children.iter_mut() {
+        if let XmlNode::Element { name: cname, .. } = child {
+            if should_skip_alternate_fallback(name, &sibling_refs, cname) {
+                continue;
             }
         }
+        let _ = parent_name;
+        wrap_runs_by_coordinates(
+            name,
+            child,
+            part,
+            coord_map,
+            active_tags,
+            is_existing_docsytpl,
+            cursor,
+            field_stack,
+        )?;
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wrap_paragraph_runs(
     children: &mut Vec<XmlNode>,
     part: &str,
+    p_idx: usize,
     cursor: &mut (usize, usize),
     coord_map: &HashMap<(String, usize, usize), Vec<FieldTarget>>,
+    active_tags: &HashSet<String>,
+    is_existing_docsytpl: bool,
+    field_stack: &mut Vec<bool>,
 ) -> Result<()> {
-    let p_idx = cursor.0;
     let mut i = 0;
-    // Word field depth tracking: begin increments, end decrements.
-    // Runs inside the field code region (begin → separate) are skipped
-    // because they are structural (fldChar, instrText), not user content.
-    // See MDG-012 and ECMA-376 §17.16.
-    let mut field_depth: u32 = 0;
-    let mut in_field_code = false;
 
     while i < children.len() {
         let is_wr = matches!(&children[i], XmlNode::Element { name, .. } if name == "w:r");
         if !is_wr {
-            // 库模板“编辑再保存”时，document.xml 里已有上次保存写入的 w:sdt。
-            // 已保存模板的 run 内容已被匿名化为 {{field_id}}。不能再按原文
-            // start/end 切割这段占位符，否则会把开头的 "{{" 包成新 sdt，并把
-            // "field_id}}" 留在文档中。对单 run、单目标的已有 sdt 直接刷新标识。
-            if matches!(&children[i], XmlNode::Element { name, .. } if name == "w:sdt")
-                && sdt_hits_target(&children[i], part, p_idx, cursor.1, coord_map)
-            {
-                let run_count = text_run_count(&children[i]);
-                let key = (part.to_string(), p_idx, cursor.1);
-                if run_count == 1 {
-                    if let Some(entries) = coord_map.get(&key) {
-                        if entries.len() == 1 {
-                            let (tag, _field_type, is_delete, _start, _end) = &entries[0];
-                            if *is_delete {
-                                children[i] = XmlNode::Text(String::new());
-                            } else {
-                                refresh_existing_sdt(&mut children[i], tag);
-                                i += 1;
+            if matches!(&children[i], XmlNode::Element { name, .. } if name == "w:sdt") {
+                if sdt_hits_target(&children[i], part, p_idx, cursor.1, coord_map, field_stack) {
+                    let run_count = text_run_count(&children[i]);
+                    let key = (part.to_string(), p_idx, cursor.1);
+                    if run_count == 1 {
+                        if let Some(entries) = coord_map.get(&key) {
+                            if entries.len() == 1 {
+                                let (tag, _field_type, is_delete, start, end) = &entries[0];
+                                let already_docsy = is_existing_docsytpl
+                                    || is_docsy_placeholder_text(&collect_text_from_subtree(
+                                        &children[i],
+                                    ));
+                                if already_docsy || (start.is_none() && end.is_none()) {
+                                    if *is_delete {
+                                        children[i] = XmlNode::Text(String::new());
+                                    } else {
+                                        refresh_existing_sdt(&mut children[i], tag);
+                                        i += 1;
+                                    }
+                                    cursor.1 += 1;
+                                    continue;
+                                }
                             }
-                            cursor.1 += 1;
-                            continue;
                         }
                     }
-                }
 
-                // 复杂的旧 sdt 结构无法从匿名占位符反推原文范围，此时保留
-                // 旧行为，让后续坐标验证或渲染检查给出明确错误。
-                let sdt = std::mem::replace(&mut children[i], XmlNode::Text(String::new()));
-                let content = sdt_content_children(sdt);
-                children.splice(i..i + 1, content);
-                continue; // 不推进 i：提升上来的节点按普通兄弟节点继续处理
-            }
-            // Nested containers whose runs participate in coordinates must be
-            // traversed exactly like scan does (w:sdt, w:sdtContent, w:hyperlink).
-            if matches!(&children[i], XmlNode::Element { name, .. } if name == "w:sdt" || name == "w:sdtContent" || name == "w:hyperlink")
-            {
-                if let XmlNode::Element { children: sub, .. } = &mut children[i] {
-                    wrap_paragraph_runs(sub, part, cursor, coord_map)?;
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        // Detect Word field boundaries (MDG-012)
-        if let Some(fld_type) = fldchar_type(&children[i]) {
-            match fld_type {
-                "begin" => {
-                    field_depth += 1;
-                    in_field_code = true;
-                }
-                "separate" => {
-                    in_field_code = false;
-                }
-                "end" => {
-                    field_depth = field_depth.saturating_sub(1);
-                    if field_depth == 0 {
-                        in_field_code = false;
+                    let sdt = std::mem::replace(&mut children[i], XmlNode::Text(String::new()));
+                    let content = sdt_content_children(sdt);
+                    children.splice(i..i + 1, content);
+                    continue;
+                } else if is_existing_docsytpl {
+                    let existing_tag = if let XmlNode::Element { children: sub, .. } = &children[i] {
+                        sdt_tag_val(sub)
+                    } else {
+                        None
+                    };
+                    let subtree_text = collect_text_from_subtree(&children[i]);
+                    if existing_tag
+                        .as_deref()
+                        .is_some_and(|t| !active_tags.contains(t))
+                        && is_docsy_placeholder_text(&subtree_text)
+                    {
+                        let run_count = text_run_count(&children[i]);
+                        children[i] = XmlNode::Text(String::new());
+                        cursor.1 += run_count;
+                        i += 1;
+                        continue;
                     }
                 }
-                _ => {}
             }
-            // fldChar runs are structural — never wrap as SDT
+            if matches!(
+                &children[i],
+                XmlNode::Element { name, .. }
+                    if matches!(
+                        name.as_str(),
+                        "w:sdt"
+                            | "w:sdtContent"
+                            | "w:hyperlink"
+                            | "w:smartTag"
+                            | "w:fldSimple"
+                            | "w:ins"
+                            | "w:moveTo"
+                    )
+            ) {
+                if let XmlNode::Element { children: sub, .. } = &mut children[i] {
+                    wrap_paragraph_runs(
+                        sub,
+                        part,
+                        p_idx,
+                        cursor,
+                        coord_map,
+                        active_tags,
+                        is_existing_docsytpl,
+                        field_stack,
+                    )?;
+                }
+            }
             i += 1;
             continue;
         }
 
-        // Skip runs inside field code region (instrText etc.)
-        if field_depth > 0 && in_field_code {
+        if let Some(fld_type) = fldchar_type(&children[i]) {
+            update_field_stack(fld_type, field_stack);
+            if !run_has_text(&children[i]) {
+                i += 1;
+                continue;
+            }
+        }
+
+        if in_field_code(field_stack) {
             i += 1;
             continue;
         }
 
         let key = (part.to_string(), p_idx, cursor.1);
-        // Pre-check: record whether this run has text BEFORE modification
         let had_text = run_has_text(&children[i]);
         let mut inserted = 0u32;
 
         if let Some(field_entries) = coord_map.get(&key) {
             if !field_entries.is_empty() {
-                // Process all field entries for this run, sorted by start offset
                 let mut entries: Vec<&FieldTarget> = field_entries.iter().collect();
                 entries.sort_by_key(|e| e.3.unwrap_or(0));
 
                 if entries.len() == 1 {
-                    // Fast path: single entry
                     let (tag, _field_type, is_delete, start, end) = entries[0].clone();
                     if is_delete {
                         if let (Some(s), Some(e)) = (start, end) {
                             delete_text_range(&mut children[i], s, e)?;
                         } else if run_has_non_text_payload(&children[i]) {
-                            // 含 w:drawing/w:pict 等非文本负载的 run 不能整体
-                            // 删除——清掉 run 会把嵌入对象一起抹掉。与部分删除
-                            // （delete_text_range）的口径一致：不删，保留原样。
+                            children[i] = make_run_with_text(&children[i], "");
                         } else {
                             children[i] = XmlNode::Text(String::new());
                         }
@@ -461,16 +786,11 @@ fn wrap_paragraph_runs(
                         }
                     }
                 } else {
-                    // Multi-field: take out the run first to avoid borrow conflict
                     let mut run_node =
                         std::mem::replace(&mut children[i], XmlNode::Text(String::new()));
                     let replacements = process_multi_field_run(&mut run_node, &entries)?;
                     let count = replacements.len();
                     children.splice(i..i + 1, replacements);
-                    // The replacements are derived from one source run. Skip all of
-                    // them so only the next source run advances run_idx; otherwise a
-                    // remaining prefix/suffix run is counted again and every later
-                    // coordinate in the paragraph shifts left.
                     inserted = count as u32;
                 }
             }
@@ -481,18 +801,47 @@ fn wrap_paragraph_runs(
         } else {
             i += 1;
         }
-        // Use pre-modification check so deletion/wrapping doesn't shift coordinates
         if had_text {
             cursor.1 += 1;
         }
     }
 
-    // Recurse into children to find nested w:p (text boxes via w:drawing > w:txbxContent)
+    let sibling_names: Vec<String> = children
+        .iter()
+        .filter_map(|n| match n {
+            XmlNode::Element { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    let sibling_refs: Vec<&str> = sibling_names.iter().map(String::as_str).collect();
     for child in children.iter_mut() {
-        find_nested_paragraphs(child, part, cursor, coord_map)?;
+        if let XmlNode::Element { name: cname, .. } = child {
+            if should_skip_alternate_fallback("w:p", &sibling_refs, cname) {
+                continue;
+            }
+        }
+        find_nested_paragraphs(
+            "w:p",
+            child,
+            part,
+            cursor,
+            coord_map,
+            active_tags,
+            is_existing_docsytpl,
+            field_stack,
+        )?;
     }
 
     Ok(())
+}
+
+fn collect_text_from_subtree(node: &XmlNode) -> String {
+    match node {
+        XmlNode::Text(t) => t.clone(),
+        XmlNode::Element { children, .. } => {
+            children.iter().map(collect_text_from_subtree).collect()
+        }
+    }
 }
 
 fn text_run_count(node: &XmlNode) -> usize {
@@ -509,7 +858,36 @@ fn text_run_count(node: &XmlNode) -> usize {
 fn refresh_existing_sdt(sdt: &mut XmlNode, tag: &str) {
     let placeholder = format!("{{{{{tag}}}}}");
     let mut wrote_placeholder = false;
-    refresh_existing_sdt_node(sdt, tag, &placeholder, &mut wrote_placeholder);
+    let mut updated_tag = false;
+    refresh_existing_sdt_node(sdt, tag, &placeholder, &mut wrote_placeholder, &mut updated_tag);
+    // Ensure `<w:sdtPr><w:tag w:val="..."/>` exists even on Word built-in SDTs that lacked `<w:tag>`.
+    if !updated_tag {
+        if let XmlNode::Element { children, .. } = sdt {
+            let tag_elem = XmlNode::Element {
+                name: "w:tag".to_string(),
+                attrs: vec![("w:val".to_string(), tag.to_string())],
+                children: Vec::new(),
+            };
+            if let Some(XmlNode::Element {
+                children: pr_children,
+                ..
+            }) = children
+                .iter_mut()
+                .find(|c| matches!(c, XmlNode::Element { name, .. } if name == "w:sdtPr"))
+            {
+                pr_children.push(tag_elem);
+            } else {
+                children.insert(
+                    0,
+                    XmlNode::Element {
+                        name: "w:sdtPr".to_string(),
+                        attrs: Vec::new(),
+                        children: vec![tag_elem],
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn refresh_existing_sdt_node(
@@ -517,6 +895,7 @@ fn refresh_existing_sdt_node(
     tag: &str,
     placeholder: &str,
     wrote_placeholder: &mut bool,
+    updated_tag: &mut bool,
 ) {
     let XmlNode::Element {
         name,
@@ -533,10 +912,11 @@ fn refresh_existing_sdt_node(
         } else {
             attrs.push(("w:val".to_string(), tag.to_string()));
         }
+        *updated_tag = true;
     }
 
     if name == "w:rPr" {
-        children.retain(|child| !is_yellow_highlight_elem(child));
+        children.retain(|child| !is_yellow_rpr_mark(child));
     }
 
     if name == "w:t" {
@@ -552,25 +932,72 @@ fn refresh_existing_sdt_node(
     }
 
     for child in children {
-        refresh_existing_sdt_node(child, tag, placeholder, wrote_placeholder);
+        refresh_existing_sdt_node(child, tag, placeholder, wrote_placeholder, updated_tag);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_nested_paragraphs(
+    parent_name: &str,
     node: &mut XmlNode,
     part: &str,
     cursor: &mut (usize, usize),
     coord_map: &HashMap<(String, usize, usize), Vec<FieldTarget>>,
+    active_tags: &HashSet<String>,
+    is_existing_docsytpl: bool,
+    field_stack: &mut Vec<bool>,
 ) -> Result<()> {
-    if let XmlNode::Element { name, children, .. } = node {
-        if name == "w:p" {
-            cursor.1 = 0;
-            wrap_paragraph_runs(children, part, cursor, coord_map)?;
-            cursor.0 += 1;
-        } else {
-            for child in children.iter_mut() {
-                find_nested_paragraphs(child, part, cursor, coord_map)?;
+    let XmlNode::Element {
+        name,
+        attrs,
+        children,
+    } = node
+    else {
+        return Ok(());
+    };
+    if is_separator_note_elem(name, attrs) || name == "w:del" {
+        return Ok(());
+    }
+    if name == "w:p" {
+        let p_idx = cursor.0;
+        cursor.0 += 1;
+        cursor.1 = 0;
+        wrap_paragraph_runs(
+            children,
+            part,
+            p_idx,
+            cursor,
+            coord_map,
+            active_tags,
+            is_existing_docsytpl,
+            field_stack,
+        )?;
+    } else {
+        let sibling_names: Vec<String> = children
+            .iter()
+            .filter_map(|n| match n {
+                XmlNode::Element { name, .. } => Some(name.clone()),
+                _ => None,
+            })
+            .collect();
+        let sibling_refs: Vec<&str> = sibling_names.iter().map(String::as_str).collect();
+        for child in children.iter_mut() {
+            if let XmlNode::Element { name: cname, .. } = child {
+                if should_skip_alternate_fallback(name, &sibling_refs, cname) {
+                    continue;
+                }
             }
+            let _ = parent_name;
+            find_nested_paragraphs(
+                name,
+                child,
+                part,
+                cursor,
+                coord_map,
+                active_tags,
+                is_existing_docsytpl,
+                field_stack,
+            )?;
         }
     }
     Ok(())
@@ -598,11 +1025,21 @@ fn sdt_hits_target(
     p_idx: usize,
     run_idx: usize,
     coord_map: &HashMap<(String, usize, usize), Vec<FieldTarget>>,
+    field_stack: &[bool],
 ) -> bool {
     let mut idx = run_idx;
     let mut hit = false;
+    let mut local_stack = field_stack.to_vec();
     if let XmlNode::Element { children, .. } = sdt {
-        count_target_runs(children, part, p_idx, &mut idx, coord_map, &mut hit);
+        count_target_runs(
+            children,
+            part,
+            p_idx,
+            &mut idx,
+            coord_map,
+            &mut hit,
+            &mut local_stack,
+        );
     }
     hit
 }
@@ -614,9 +1051,8 @@ fn count_target_runs(
     idx: &mut usize,
     coord_map: &HashMap<(String, usize, usize), Vec<FieldTarget>>,
     hit: &mut bool,
+    field_stack: &mut Vec<bool>,
 ) {
-    let mut field_depth: u32 = 0;
-    let mut in_field_code = false;
     for child in children {
         let XmlNode::Element {
             name,
@@ -627,29 +1063,27 @@ fn count_target_runs(
             continue;
         };
         if name != "w:r" {
-            if name == "w:sdt" || name == "w:sdtContent" || name == "w:hyperlink" {
-                count_target_runs(sub, part, p_idx, idx, coord_map, hit);
+            if matches!(
+                name.as_str(),
+                "w:sdt"
+                    | "w:sdtContent"
+                    | "w:hyperlink"
+                    | "w:smartTag"
+                    | "w:fldSimple"
+                    | "w:ins"
+                    | "w:moveTo"
+            ) {
+                count_target_runs(sub, part, p_idx, idx, coord_map, hit, field_stack);
             }
             continue;
         }
         if let Some(fld_type) = fldchar_type(child) {
-            match fld_type {
-                "begin" => {
-                    field_depth += 1;
-                    in_field_code = true;
-                }
-                "separate" => in_field_code = false,
-                "end" => {
-                    field_depth = field_depth.saturating_sub(1);
-                    if field_depth == 0 {
-                        in_field_code = false;
-                    }
-                }
-                _ => {}
+            update_field_stack(fld_type, field_stack);
+            if !run_has_text(child) {
+                continue;
             }
-            continue;
         }
-        if field_depth > 0 && in_field_code {
+        if in_field_code(field_stack) {
             continue;
         }
         if run_has_text(child) {
@@ -671,7 +1105,7 @@ fn strip_yellow_highlight(node: &mut XmlNode) {
             } = child
             {
                 if name == "w:rPr" {
-                    rpr_children.retain(|c| !is_yellow_highlight_elem(c));
+                    rpr_children.retain(|c| !is_yellow_rpr_mark(c));
                     return;
                 }
             }
@@ -686,41 +1120,6 @@ fn strip_all_yellow_highlights(node: &mut XmlNode) {
             strip_all_yellow_highlights(child);
         }
     }
-}
-
-fn is_yellow_highlight_elem(node: &XmlNode) -> bool {
-    if let XmlNode::Element { name, attrs, .. } = node {
-        name == "w:highlight"
-            && attrs.iter().any(|(k, v)| {
-                k == "w:val" && (v == "yellow" || v == "'yellow'" || v == "\"yellow\"")
-            })
-    } else {
-        false
-    }
-}
-
-/// Check if a w:r contains a w:fldChar and return its type ("begin"/"separate"/"end").
-/// Returns None for runs without fldChar.
-fn fldchar_type(node: &XmlNode) -> Option<&'static str> {
-    if let XmlNode::Element { children, .. } = node {
-        for child in children {
-            if let XmlNode::Element { name, attrs, .. } = child {
-                if name == "w:fldChar" {
-                    for (k, v) in attrs {
-                        if k == "w:fldCharType" {
-                            return match v.as_str() {
-                                "begin" => Some("begin"),
-                                "separate" => Some("separate"),
-                                "end" => Some("end"),
-                                _ => None,
-                            };
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn wrap_as_sdt(run: XmlNode, tag: &str) -> XmlNode {
@@ -872,9 +1271,11 @@ fn make_run_with_text(run: &XmlNode, text: &str) -> XmlNode {
                         text.to_string()
                     };
                     wrote_text = true;
+                    let mut next_attrs = attrs.clone();
+                    ensure_xml_space_preserve(&mut next_attrs, &value);
                     new_children.push(XmlNode::Element {
                         name: name.clone(),
-                        attrs: attrs.clone(),
+                        attrs: next_attrs,
                         children: vec![XmlNode::Text(value)],
                     });
                 }
@@ -1090,12 +1491,23 @@ mod tests {
             )],
         );
 
-        wrap_runs_by_coordinates(&mut tree.root, "word/document.xml", &targets, &mut (0, 0))
-            .unwrap();
+        let active_tags = HashSet::new();
+        let mut field_stack = Vec::new();
+        wrap_runs_by_coordinates(
+            "",
+            &mut tree.root,
+            "word/document.xml",
+            &targets,
+            &active_tags,
+            false,
+            &mut (0, 0),
+            &mut field_stack,
+        )
+        .unwrap();
         let xml = tree.to_xml().unwrap();
         assert!(
-            xml.contains("<w:drawing") && xml.contains("删除我"),
-            "含非文本负载的 run 不删: {xml}"
+            xml.contains("<w:drawing") && !xml.contains("删除我"),
+            "含非文本负载的 run 保留非文本对象并清空待删文本: {xml}"
         );
         assert!(!xml.contains("纯文本"), "纯文本 run 正常删除: {xml}");
     }
@@ -1268,8 +1680,19 @@ mod tests {
             vec![("later".to_string(), "text".to_string(), false, None, None)],
         );
 
-        wrap_runs_by_coordinates(&mut tree.root, "word/document.xml", &targets, &mut (0, 0))
-            .unwrap();
+        let active_tags = HashSet::new();
+        let mut field_stack = Vec::new();
+        wrap_runs_by_coordinates(
+            "",
+            &mut tree.root,
+            "word/document.xml",
+            &targets,
+            &active_tags,
+            false,
+            &mut (0, 0),
+            &mut field_stack,
+        )
+        .unwrap();
 
         let xml = tree.to_xml().unwrap();
         assert!(xml.contains("w:val=\"first\""));
@@ -1277,5 +1700,86 @@ mod tests {
         assert!(xml.contains("w:val=\"later\""));
         assert!(xml.contains("{{later}}"));
         assert!(!xml.contains(">后续字段<"));
+    }
+
+    #[test]
+    fn textbox_nested_paragraphs_and_mc_fallback_keep_coordinates_aligned() {
+        let xml = r#"<w:document><w:body>
+            <w:p>
+                <w:r><w:t>外层前置</w:t></w:r>
+                <mc:AlternateContent>
+                    <mc:Choice Requires="wps">
+                        <w:r><w:drawing><wps:txbx><w:txbxContent><w:p>
+                            <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>框内字段</w:t></w:r>
+                        </w:p></w:txbxContent></wps:txbx></w:drawing></w:r>
+                    </mc:Choice>
+                    <mc:Fallback>
+                        <w:r><w:pict><v:textbox><w:txbxContent><w:p>
+                            <w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>框内字段</w:t></w:r>
+                        </w:p></w:txbxContent></v:textbox></w:pict></w:r>
+                    </mc:Fallback>
+                </mc:AlternateContent>
+                <w:r><w:rPr><w:shd w:val="clear" w:fill="FFFF00"/></w:rPr><w:t>外层字段</w:t></w:r>
+            </w:p>
+        </w:body></w:document>"#;
+
+        let parts = vec![("word/document.xml".to_string(), xml.as_bytes().to_vec())];
+        let pkg: HashMap<String, Vec<u8>> = parts.iter().cloned().collect();
+        let (_, marks, _) = crate::docx_template::engine::scan_package_to_runs_and_marks(&pkg).unwrap();
+        let scan_parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        assert_eq!(marks.len(), 2, "mc:Fallback must not duplicate textbox mark; yellow w:shd must be detected: {marks:?}");
+        // p0 (outer paragraph) precedes p1 (nested textbox paragraph) in DocumentIndex order
+        assert_eq!(marks[0].text, "外层字段");
+        assert_eq!(marks[1].text, "框内字段");
+
+        let fields = vec![
+            TemplateField {
+                id: "outer".into(),
+                name: "外层".into(),
+                label: "外层".into(),
+                field_type: "text".into(),
+                marks: vec![marks[0].id.clone()],
+                ..Default::default()
+            },
+            TemplateField {
+                id: "inner".into(),
+                name: "框内".into(),
+                label: "框内".into(),
+                field_type: "text".into(),
+                marks: vec![marks[1].id.clone()],
+                ..Default::default()
+            },
+        ];
+        let index = crate::docx_template::scan::scan_package_index_to_document_index(&scan_parts).unwrap();
+        let saved = build_template_docx_with_mode(&parts, &fields, &index, false).unwrap();
+        let saved_xml = String::from_utf8(saved[0].1.clone()).unwrap();
+        assert!(saved_xml.contains("{{inner}}"), "textbox mark wrapped accurately: {saved_xml}");
+        assert!(saved_xml.contains("{{outer}}"), "outer yellow w:shd mark wrapped accurately: {saved_xml}");
+        assert!(!saved_xml.contains("FFFF00"), "yellow w:shd highlight must be stripped on save: {saved_xml}");
+    }
+
+    #[test]
+    fn resave_docsytpl_clears_orphaned_sdt_and_strips_tracked_deletions() {
+        let xml = r#"<w:document><w:body><w:p>
+            <w:del w:id="1"><w:r><w:delText>已删旧字</w:delText></w:r></w:del>
+            <w:sdt><w:sdtPr><w:tag w:val="keep"/></w:sdtPr><w:sdtContent><w:r><w:t>{{keep}}</w:t></w:r></w:sdtContent></w:sdt>
+            <w:sdt><w:sdtPr><w:tag w:val="removed"/></w:sdtPr><w:sdtContent><w:r><w:t>{{removed}}</w:t></w:r></w:sdtContent></w:sdt>
+        </w:p></w:body></w:document>"#;
+        let parts = vec![("word/document.xml".to_string(), xml.as_bytes().to_vec())];
+        let scan_parts: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+        let index = crate::docx_template::scan::scan_package_index_to_document_index(&scan_parts).unwrap();
+        let fields = vec![TemplateField {
+            id: "keep".into(),
+            name: "保留".into(),
+            label: "保留".into(),
+            field_type: "text".into(),
+            marks: vec!["word/document.xml-p0-r0".into()],
+            ..Default::default()
+        }];
+        let saved = build_template_docx_with_mode(&parts, &fields, &index, true).unwrap();
+        let saved_xml = String::from_utf8(saved[0].1.clone()).unwrap();
+        assert!(!saved_xml.contains("已删旧字"), "w:del must be stripped: {saved_xml}");
+        assert!(saved_xml.contains("{{keep}}"), "active field preserved: {saved_xml}");
+        assert!(!saved_xml.contains("{{removed}}"), "orphaned SDT placeholder must be cleared: {saved_xml}");
     }
 }

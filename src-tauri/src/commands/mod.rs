@@ -182,6 +182,8 @@ pub fn build_handler() -> impl Fn(tauri::ipc::Invoke) -> bool {
         template::preview_docx_template,
         template::render_docx_template,
         template::get_template_history_context,
+        template::get_template_history_settings,
+        template::save_template_history_settings,
         template::list_template_generation_runs,
         template::delete_template_generation_run,
         template::seed_template_history,
