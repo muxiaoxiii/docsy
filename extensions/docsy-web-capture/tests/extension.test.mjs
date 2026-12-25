@@ -174,6 +174,21 @@ test('embedDocsyPdfMetadata leaves /Type /XRef PDFs untouched instead of corrupt
   assert.equal(out, fakeXrefStreamPdf)
 })
 
+test('embedDocsyPdfMetadata parses trailer containing nested dictionaries and literal strings', () => {
+  const base = Buffer.from(buildMinimalValidPdf()).toString('latin1')
+  const withNested = base.replace(
+    'trailer\n<< /Size 4 /Root 1 0 R >>',
+    'trailer\n<< /Extra << /Note (hello >> world) >> /Size 4 /Root 1 0 R >>',
+  )
+  const input = new TextEncoder().encode(withNested)
+  const out = embedDocsyPdfMetadata(input, { title: 'Nested Trailer', url: 'https://example.test/nested' })
+  assert.ok(out.length > input.length)
+  const text = Buffer.from(out).toString('latin1')
+  assert.ok(text.includes('/Size 5'))
+  assert.ok(text.includes('/Root 1 0 R'))
+  assert.ok(text.includes('/Info 4 0 R'))
+})
+
 test('sanitizeDownloadFilename strips illegal path chars and falls back cleanly', () => {
   assert.equal(sanitizeDownloadFilename('A/B:C*D?', 'https://example.com'), 'A_B_C_D_.pdf')
   assert.equal(sanitizeDownloadFilename('', 'https://docs.example.org/post'), 'docs.example.org.pdf')
@@ -203,6 +218,9 @@ test('capture entry points save locally and only explicit handoff contacts Docsy
   const noListener = { addListener() {}, removeListener() {} }
   const optionalBridge = context.mock.method(globalThis, 'fetch', async (url, init) => {
     requests.push({ url, init })
+    if (String(url).includes('/api/health')) {
+      return new Response(JSON.stringify({ ok: true, app: 'Docsy', version: '1.5.2' }))
+    }
     return new Response(JSON.stringify({ ok: true, filename: 'Article.pdf' }))
   })
   const setRealTimeout = globalThis.setTimeout
@@ -248,8 +266,13 @@ test('capture entry points save locally and only explicit handoff contacts Docsy
   assert.equal(batch.results[0].deliveredVia, 'download')
   await handlers.command('capture-to-docsy')
   await handlers.contextMenu({ menuItemId: 'docsy-capture-page' }, tab)
-  await send({ type: 'DOCSY_ANNOTATOR_TRIGGER_CAPTURE' })
-  await new Promise(setImmediate)
+  const annotatorReturn = await new Promise((resolve) => {
+    const keepAlive = handlers.message({ type: 'DOCSY_ANNOTATOR_TRIGGER_CAPTURE' }, { tab }, (res) =>
+      resolve({ keepAlive, res }),
+    )
+  })
+  assert.equal(annotatorReturn.keepAlive, true)
+  assert.equal(annotatorReturn.res.deliveredVia, 'download')
   assert.equal(downloads.length, 5)
   assert.equal(optionalBridge.mock.callCount(), 0)
 
@@ -260,32 +283,35 @@ test('capture entry points save locally and only explicit handoff contacts Docsy
   assert.equal(JSON.parse(Buffer.from(metadata, 'base64').toString('utf8')).action, 'crop')
   assert.equal(downloads.length, 5)
 
-  // DEF-004: remote image downsampling must block loopback/private hosts and never send credentials
-  const blockedLoopback = await send({
-    type: 'DOCSY_DOWNSAMPLE_IMAGE',
-    url: 'http://127.0.0.1:8080/internal.png',
-    targetWidth: 200,
-    targetHeight: 200,
-    quality: 0.5,
-  })
-  assert.equal(blockedLoopback.ok, false)
-  const blockedPrivate = await send({
-    type: 'DOCSY_DOWNSAMPLE_IMAGE',
-    url: 'http://192.168.1.10/intranet.png',
-    targetWidth: 200,
-    targetHeight: 200,
-    quality: 0.5,
-  })
-  assert.equal(blockedPrivate.ok, false)
+  // DEF-004 & SSRF hardening: remote image downsampling must block loopback/private/single-label/IPv6-mapped hosts,
+  // allow public domains starting with fc/fd, and disallow redirects & credentials.
+  for (const blockedUrl of [
+    'http://127.0.0.1:8080/internal.png',
+    'http://192.168.1.10/intranet.png',
+    'http://[::1]:8080/loopback.png',
+    'http://[::ffff:127.0.0.1]/mapped.png',
+    'http://intranet/logo.png',
+    'http://nas.local/logo.png',
+  ]) {
+    const res = await send({
+      type: 'DOCSY_DOWNSAMPLE_IMAGE',
+      url: blockedUrl,
+      targetWidth: 200,
+      targetHeight: 200,
+      quality: 0.5,
+    })
+    assert.equal(res.ok, false, `expected ${blockedUrl} to be blocked`)
+  }
   assert.equal(optionalBridge.mock.callCount(), 2)
   const publicReqBefore = requests.length
   await send({
     type: 'DOCSY_DOWNSAMPLE_IMAGE',
-    url: 'https://cdn.example.test/public.png',
+    url: 'https://fcdn.example.test/public.png',
     targetWidth: 200,
     targetHeight: 200,
     quality: 0.5,
   })
   assert.equal(requests.length, publicReqBefore + 1)
   assert.equal(requests[requests.length - 1].init?.credentials, 'omit')
+  assert.equal(requests[requests.length - 1].init?.redirect, 'error')
 })

@@ -50,16 +50,6 @@ function copyTreeFiltered(srcDir, dstDir, excludedNames) {
 
 function createZipArchive(stageParent, folderName, outZipPath) {
   fs.rmSync(outZipPath, { force: true })
-  if (process.platform === 'win32') {
-    const srcGlob = path.join(stageParent, folderName, '*')
-    execFileSync(
-      'powershell',
-      ['-NoProfile', '-Command', `Compress-Archive -Path '${srcGlob}' -DestinationPath '${outZipPath}' -Force`],
-      { stdio: 'inherit' },
-    )
-    return
-  }
-
   const pyScript = [
     'import os, sys, zipfile',
     'root_dir, folder_name, out_zip = sys.argv[1:4]',
@@ -68,10 +58,11 @@ function createZipArchive(stageParent, folderName, outZipPath) {
     '    for cur, _, files in os.walk(src_root):',
     '        for fn in sorted(files):',
     '            full = os.path.join(cur, fn)',
-    '            rel = os.path.relpath(full, root_dir)',
+    '            rel = os.path.relpath(full, root_dir).replace(os.sep, "/")',
     '            zf.write(full, rel)',
   ].join('\n')
-  execFileSync('python3', ['-c', pyScript, stageParent, folderName, outZipPath], { stdio: 'inherit' })
+  const pyBin = process.platform === 'win32' ? 'python' : 'python3'
+  execFileSync(pyBin, ['-c', pyScript, stageParent, folderName, outZipPath], { stdio: 'inherit' })
 }
 
 function createTarGzArchive(stageParent, folderName, outTarPath) {
@@ -83,7 +74,7 @@ function createTarGzArchive(stageParent, folderName, outTarPath) {
 }
 
 function packageCliBundle(opts, tmpRoot) {
-  const isWindows = opts.platform.startsWith('windows') || process.platform === 'win32'
+  const isWindows = opts.platform.startsWith('windows')
   const binName = isWindows ? 'docsy-cli.exe' : 'docsy-cli'
   const cliBin = opts.cliBin || path.join(ROOT, 'src-tauri', 'target', 'release', binName)
 

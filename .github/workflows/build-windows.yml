@@ -6,6 +6,9 @@ on:
     tags:
       - "win-*"
 
+permissions:
+  contents: read
+
 jobs:
   build-windows:
     name: Build Windows ${{ matrix.arch }}
@@ -109,6 +112,10 @@ jobs:
               "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
             ) `
             -Executables @("ffmpeg.exe", "ffprobe.exe")
+
+      - name: Prepare doc2x sidecar
+        shell: bash
+        run: node scripts/prepare-doc2x.mjs --target "${{ matrix.rust-target }}"
 
       - name: Run frontend tests
         run: npm run test -- --run

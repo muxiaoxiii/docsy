@@ -306,11 +306,13 @@ def sync_static_download(index_path: Path, releases: list) -> None:
     release_url = f"{GITHUB_RELEASES_URL}/tag/{latest['tag']}"
     replacements = [
         (r'id="dl-version-static">v[^<]+<', f'id="dl-version-static">v{version}<'),
-        (r'id="dl-mac-name">[^<]+<', f'id="dl-mac-name">{assets["macos"]["name"]}<'),
-        (r'id="dl-win-name">[^<]+<', f'id="dl-win-name">{assets["windows"]["name"]}<'),
         (r'id="dl-win-x86" href="[^"]+"', f'id="dl-win-x86" href="{release_url}"'),
         (r'id="dl-release-page" href="[^"]+"', f'id="dl-release-page" href="{release_url}"'),
     ]
+    if "macos" in assets:
+        replacements.append((r'id="dl-mac-name">[^<]+<', f'id="dl-mac-name">{assets["macos"]["name"]}<'))
+    if "windows" in assets:
+        replacements.append((r'id="dl-win-name">[^<]+<', f'id="dl-win-name">{assets["windows"]["name"]}<'))
     source = index_path.read_text(encoding="utf-8")
     for pattern, replacement in replacements:
         source, count = re.subn(pattern, lambda _: replacement, source, count=1)

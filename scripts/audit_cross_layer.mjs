@@ -383,7 +383,7 @@ async function checkEventParity() {
     }
   }
 
-  const listenRe = /\b(?:listen|once)\(\s*['"]([a-z0-9_:-]+)['"]/g
+  const listenRe = /\b(?:listen|listenDesktop|once)\(\s*['"]([a-z0-9_:-]+)['"]/g
   for (const file of jsFiles) {
     const rel = relative(ROOT, file)
     const text = await readFile(file, 'utf8')
@@ -589,7 +589,7 @@ async function checkLifecycleLeaks() {
     if (intervals > 0 && clears === 0) {
       issues.push({ kind: 'unmatched-setInterval', file: rel, intervals, clears })
     }
-    const listens = (src.match(/\blisten\(\s*['"]/g) || []).length
+    const listens = (src.match(/\b(?:listen|listenDesktop)\(\s*['"]/g) || []).length
     const hasUnmount = /\bon(?:BeforeUnmount|Unmounted|ScopeDispose)\b/.test(src)
     if (listens > 0 && !hasUnmount && !rel.startsWith('src/stores/') && !rel.startsWith('src/core/')) {
       issues.push({ kind: 'tauri-listen-without-unmount', file: rel, listens })

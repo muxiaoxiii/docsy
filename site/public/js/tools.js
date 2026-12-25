@@ -207,6 +207,24 @@
     initReveal();
   }
 
+  function legacyCopy(text) {
+    if (!document.body || typeof document.createElement !== 'function') return false;
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try {
+      ok = Boolean(typeof document.execCommand === 'function' && document.execCommand('copy'));
+    } catch (e) {
+      ok = false;
+    }
+    document.body.removeChild(area);
+    return ok;
+  }
+
   function initCopyButtons(scope) {
     scope.querySelectorAll('.copy-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -221,8 +239,10 @@
           }, 1600);
         };
         if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(done).catch(done);
-        } else {
+          navigator.clipboard.writeText(text).then(done).catch(function () {
+            if (legacyCopy(text)) done();
+          });
+        } else if (legacyCopy(text)) {
           done();
         }
       });

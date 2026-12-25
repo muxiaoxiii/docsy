@@ -103,3 +103,35 @@ test('external tools page defaults Windows downloads to private supports mirror 
   assert.ok(listEl.innerHTML.includes('https://dl.muxiaoxi.top/docsy/supports/ffmpeg-master-latest-win64-gpl.zip'))
   assert.ok(listEl.innerHTML.includes('GitHub 官方源'))
 })
+
+test('external tools copy button does not report success when clipboard fails', async () => {
+  let clickHandler = null
+  const btn = {
+    innerHTML: 'copy-icon',
+    classList: {
+      classes: new Set(),
+      add(c) { this.classes.add(c) },
+      remove(c) { this.classes.delete(c) },
+    },
+    getAttribute(k) { return k === 'data-copy-text' ? 'brew install qpdf' : '' },
+    addEventListener(ev, fn) { if (ev === 'click') clickHandler = fn },
+  }
+  const listEl = { innerHTML: '', querySelectorAll: () => [btn] }
+  vm.runInNewContext(toolsSource, {
+    document: {
+      getElementById: (id) => (id === 'tool-list' ? listEl : null),
+      querySelectorAll: () => [],
+      body: null,
+    },
+    window: { scrollY: 0, addEventListener: () => {} },
+    navigator: { clipboard: { writeText: async () => { throw new Error('denied') } } },
+    fetch: async () => ({ ok: false, status: 500 }),
+    setTimeout,
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(typeof clickHandler, 'function')
+  clickHandler()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(btn.classList.classes.has('is-copied'), false)
+  assert.equal(btn.innerHTML, 'copy-icon')
+})

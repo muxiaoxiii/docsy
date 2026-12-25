@@ -143,7 +143,7 @@ jobs:
 
       - name: Prepare doc2x sidecar
         shell: bash
-        run: node scripts/prepare-doc2x.mjs
+        run: node scripts/prepare-doc2x.mjs --target "${{ matrix.rust-target }}"
 
       - name: Build frontend
         shell: bash
@@ -166,7 +166,7 @@ jobs:
 
       - name: Run Rust tests
         if: runner.os != 'Windows'
-        run: cargo test
+        run: cargo test --locked
         working-directory: src-tauri
 
       - name: Run Rust regressions on Windows

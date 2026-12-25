@@ -66,22 +66,23 @@ test('resolveTargetSpec handles macOS and Windows architectures accurately', () 
 
 test('buildUploadCurlArgs passes merge_manifest=1 only when requested', () => {
   const plain = buildUploadCurlArgs({
-    uploadUrl: 'https://rel4.muxiaoxi.top:44/api/upload',
+    uploadUrl: 'https://upload.example.test/api/upload',
     channel: 'docsy-test',
     filePath: '/tmp/Docsy_1.5.0_x64-setup.exe',
     mergeManifest: false,
   })
   assert.ok(!plain.includes('merge_manifest=1'))
   assert.ok(plain.includes('channel=docsy-test'))
+  assert.ok(plain.includes('--max-time'))
 
   const merged = buildUploadCurlArgs({
-    uploadUrl: 'https://rel4.muxiaoxi.top:44/api/upload',
+    uploadUrl: 'https://upload.example.test/api/upload',
     channel: 'docsy-test',
     filePath: '/tmp/latest.json',
     mergeManifest: true,
   })
   assert.ok(merged.includes('merge_manifest=1'))
-  assert.ok(merged.includes('file=@/tmp/latest.json'))
+  assert.ok(merged.includes('file=@"/tmp/latest.json"'))
 })
 
 test('findWindowsNsisInstaller locates target-specific NSIS setup exe', () => {
@@ -124,13 +125,13 @@ test('buildPlatformManifest produces assets + platforms compatible with updater 
     buildId: '20261221-133500',
     notes: 'Windows test build',
     publishedAt: '2026-12-21T05:35:00.000Z',
-    publicBase: 'https://dl.muxiaoxi.top',
+    publicBase: 'https://dl.example.test',
     primaryAsset: asset,
     assets: [asset],
     platformKey: 'windows-x86_64',
   })
   assert.equal(manifest.version, '1.5.0')
-  assert.equal(manifest.releaseUrl, 'https://dl.muxiaoxi.top/docsy-test/Docsy_1.5.0_x64-setup.exe')
+  assert.equal(manifest.releaseUrl, 'https://dl.example.test/docsy-test/Docsy_1.5.0_x64-setup.exe')
   assert.equal(manifest.assets.length, 1)
   assert.equal(manifest.platforms['windows-x86_64'].sha256, 'abc123')
 })

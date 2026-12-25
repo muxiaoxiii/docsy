@@ -149,8 +149,16 @@ function runInherited(bin, args, { cwd = ROOT, env = process.env, useShellOnWin 
 }
 
 export function buildUploadCurlArgs({ uploadUrl, channel, filePath, mergeManifest = false }) {
+  if (/[\r\n]/.test(String(filePath || ''))) {
+    throw new Error(`上传文件路径包含非法换行符: ${filePath}`)
+  }
+  const quotedPath = String(filePath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   const args = [
     '-sS',
+    '--connect-timeout',
+    '15',
+    '--max-time',
+    '600',
     '--config',
     '-',
     '-w',
@@ -161,11 +169,14 @@ export function buildUploadCurlArgs({ uploadUrl, channel, filePath, mergeManifes
   if (mergeManifest) {
     args.push('-F', 'merge_manifest=1')
   }
-  args.push('-F', `file=@${filePath}`, uploadUrl)
+  args.push('-F', `file=@"${quotedPath}"`, uploadUrl)
   return args
 }
 
 function curlUploadFile({ uploadUrl, adminKey, channel, filePath, mergeManifest = false }) {
+  if (/[\r\n]/.test(String(adminKey || ''))) {
+    throw new Error('DOCSY_RELEASE_ADMIN_KEY 包含非法换行符')
+  }
   const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl'
   const escapedHeader = `header = "X-Admin-Key: ${adminKey.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"\n`
   const res = spawnSync(
@@ -267,14 +278,23 @@ export function buildPlatformManifest({
 }
 
 function buildMacArtifacts({ flags, version, target, outDir }) {
+  const hostTarget = resolveTargetSpec(process.platform, process.arch)
+  const crossTarget = Boolean(flags.arch && target.rustTarget !== hostTarget.rustTarget)
   if (!flags.skipBuild) {
-    console.log('[release:local] 开始编译 macOS Release 包 (--bundles app)...')
-    runInherited('npm', ['run', 'tauri', 'build', '--', '--bundles', 'app'], { useShellOnWin: true })
+    runInherited(process.execPath, ['scripts/prepare-doc2x.mjs', '--target', target.rustTarget])
+    console.log(`[release:local] 开始编译 macOS (${target.archToken}) Release 包 (--bundles app)...`)
+    const buildArgs = ['run', 'tauri', 'build', '--', '--bundles', 'app']
+    if (crossTarget) buildArgs.push('--target', target.rustTarget)
+    runInherited('npm', buildArgs, { useShellOnWin: true })
   }
 
+  const targetSpecificApp = path.join(ROOT, 'src-tauri/target', target.rustTarget, 'release/bundle/macos/Docsy.app')
+  const defaultApp = path.join(ROOT, 'src-tauri/target/release/bundle/macos/Docsy.app')
   const builtAppPath = flags.installer
     ? path.resolve(ROOT, flags.installer)
-    : path.join(ROOT, 'src-tauri/target/release/bundle/macos/Docsy.app')
+    : crossTarget || fs.existsSync(targetSpecificApp)
+      ? targetSpecificApp
+      : defaultApp
   const hasInfo = fs.existsSync(path.join(builtAppPath, 'Contents/Info.plist'))
   const hasBin =
     fs.existsSync(path.join(builtAppPath, 'Contents/MacOS/docsy')) ||
@@ -372,6 +392,7 @@ function buildMacArtifacts({ flags, version, target, outDir }) {
 
 function buildWindowsArtifacts({ flags, version, target, outDir }) {
   if (!flags.skipBuild) {
+    runInherited(process.execPath, ['scripts/prepare-doc2x.mjs', '--target', target.rustTarget])
     console.log(`[release:local] 开始编译 Windows (${target.archToken}) NSIS 安装包 (${target.npmBuildScript})...`)
     runInherited('npm', ['run', target.npmBuildScript], { useShellOnWin: true })
   }
@@ -446,24 +467,30 @@ export function main() {
           '--locked',
           '--manifest-path',
           'src-tauri/Cargo.toml',
+          '--target',
+          target.rustTarget,
           '--features',
           'cli-bin',
           '--bin',
           'docsy-cli',
         ])
       }
-      const cliBin = path.join(ROOT, 'src-tauri/target/release', target.cliBinName)
+      const targetCliBin = path.join(ROOT, 'src-tauri/target', target.rustTarget, 'release', target.cliBinName)
+      const defaultCliBin = path.join(ROOT, 'src-tauri/target/release', target.cliBinName)
+      const cliBin = fs.existsSync(targetCliBin) ? targetCliBin : defaultCliBin
       const packArgs = ['scripts/package-extensions.mjs', '--platform', target.extPlatform, '--out-dir', outDir]
+      const expectedExtFiles = [`docsy-web-capture_${version}.zip`]
       if (fs.existsSync(cliBin)) {
         packArgs.push('--cli-bin', cliBin)
+        const cliExt = target.extPlatform.startsWith('windows') ? 'zip' : 'tar.gz'
+        expectedExtFiles.unshift(`docsy-cli_${version}_${target.extPlatform}.${cliExt}`)
       } else {
         packArgs.push('--skip-cli')
       }
       runInherited(process.execPath, packArgs)
-      for (const name of fs.readdirSync(outDir)) {
-        if (name.startsWith('docsy-cli_') || name.startsWith('docsy-web-capture_')) {
-          supportFiles.push(path.join(outDir, name))
-        }
+      for (const name of expectedExtFiles) {
+        const full = path.join(outDir, name)
+        if (fs.existsSync(full)) supportFiles.push(full)
       }
     }
 
@@ -546,7 +573,10 @@ export function main() {
     })
     uploadedRemote = true
   } else if (!flags.noUpload) {
-    console.log('[release:local] 未配置 DOCSY_RELEASE_ADMIN_KEY，仅生成本地 dist-release 产物（跳过远端上传）。')
+    const missing = []
+    if (!uploadUrl) missing.push('DOCSY_RELEASE_UPLOAD_URL')
+    if (!adminKey) missing.push('DOCSY_RELEASE_ADMIN_KEY')
+    console.log(`[release:local] 未配置 ${missing.join(' / ')}，仅生成本地 dist-release 产物（跳过远端上传）。`)
   }
 
   console.log('')

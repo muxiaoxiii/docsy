@@ -53,6 +53,57 @@ function formatPdfValue(str) {
   return encodePdfUtf16BeHex(s)
 }
 
+function extractLastTrailerBody(text) {
+  let lastBody = null
+  const re = /\btrailer\s*<</g
+  let match
+  while ((match = re.exec(text)) !== null) {
+    const start = match.index + match[0].length
+    let depth = 1
+    let inString = false
+    let parenDepth = 0
+    let i = start
+    while (i < text.length && depth > 0) {
+      const ch = text[i]
+      if (inString) {
+        if (ch === '\\') {
+          i += 2
+          continue
+        }
+        if (ch === '(') parenDepth += 1
+        else if (ch === ')') {
+          parenDepth -= 1
+          if (parenDepth === 0) inString = false
+        }
+        i += 1
+        continue
+      }
+      if (ch === '(') {
+        inString = true
+        parenDepth = 1
+        i += 1
+        continue
+      }
+      if (ch === '<' && text[i + 1] === '<') {
+        depth += 1
+        i += 2
+        continue
+      }
+      if (ch === '>' && text[i + 1] === '>') {
+        depth -= 1
+        if (depth === 0) {
+          lastBody = text.slice(start, i)
+          break
+        }
+        i += 2
+        continue
+      }
+      i += 1
+    }
+  }
+  return lastBody
+}
+
 /**
  * 为经典 xref 结构的 PDF 追加增量更新（新增 /Info 对象与 /DocsyMeta 载荷）。
  * 若检测到 PDF 1.5+ `/Type /XRef` 压缩交叉引用流或非标准尾部，则安全原样返回字节数组，避免破坏文件结构。
@@ -90,11 +141,10 @@ export function embedDocsyPdfMetadata(pdfBytes, meta = {}) {
   }
 
   const beforeStartxref = tailText.slice(0, lastStartxref.index)
-  const trailerMatches = [...beforeStartxref.matchAll(/trailer\s*<<([\s\S]*?)>>/g)]
-  if (!trailerMatches.length) {
+  const lastTrailerBody = extractLastTrailerBody(beforeStartxref)
+  if (lastTrailerBody === null) {
     return pdfBytes
   }
-  const lastTrailerBody = trailerMatches[trailerMatches.length - 1][1]
   const sizeMatch = lastTrailerBody.match(/\/Size\s+(\d+)/)
   const rootMatch = lastTrailerBody.match(/\/Root\s+(\d+\s+\d+\s+R)/)
   if (!sizeMatch || !rootMatch) {

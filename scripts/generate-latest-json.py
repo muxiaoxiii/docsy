@@ -50,7 +50,7 @@ def build_latest_manifest(
 
     for artifact in sorted(artifacts, key=lambda p: p.name):
         if not artifact.is_file():
-            continue
+            raise FileNotFoundError(f"Release artifact not found: {artifact}")
         classified = classify_artifact(artifact.name)
         if not classified:
             continue
@@ -65,6 +65,9 @@ def build_latest_manifest(
                 "sha256": sha256_file(artifact),
             }
         )
+
+    if not assets:
+        raise ValueError("No recognized desktop release artifacts found for latest.json")
 
     return {
         "version": clean_version,
@@ -89,8 +92,9 @@ def main() -> None:
     notes = ""
     if args.notes_file:
         notes_path = Path(args.notes_file)
-        if notes_path.is_file():
-            notes = notes_path.read_text(encoding="utf-8")
+        if not notes_path.is_file():
+            raise FileNotFoundError(f"Release notes file not found: {notes_path}")
+        notes = notes_path.read_text(encoding="utf-8")
 
     manifest = build_latest_manifest(
         version=args.version,

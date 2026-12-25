@@ -19,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - uses: actions/setup-python@v5
@@ -40,6 +40,7 @@ jobs:
 
       - name: Run release & site Python tests
         run: |
+          node --test scripts/publish-local-release.test.mjs
           python3 -m unittest scripts/test_generate_latest_json.py
           python3 -m unittest discover -s site/scripts -p 'test_*.py'
 
@@ -48,7 +49,8 @@ jobs:
 
       - name: Run comment-stripper self-check, external dep sync, and code integrity audit
         run: |
-          node scripts/strip_comments_for_audit.mjs
+          node scripts/strip_comments_for_audit.mjs --out "$RUNNER_TEMP/docsy-stripped"
+          rm -rf "$RUNNER_TEMP/docsy-stripped"
           node scripts/check-external-deps.mjs
           node scripts/audit_code_integrity.mjs
 
@@ -84,12 +86,14 @@ jobs:
           $toolsRoot = Join-Path $env:RUNNER_TEMP "docsy-ci-tools"
           New-Item -ItemType Directory -Force $toolsRoot | Out-Null
           foreach ($item in @(
-            @{ Name = "qpdf"; Url = "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"; Exes = @("qpdf.exe") },
-            @{ Name = "poppler"; Url = "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip"; Exes = @("pdftoppm.exe", "pdftotext.exe") }
+            @{ Name = "qpdf"; Url = "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip"; Sha256 = "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d"; Exes = @("qpdf.exe") },
+            @{ Name = "poppler"; Url = "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip"; Sha256 = "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0"; Exes = @("pdftoppm.exe", "pdftotext.exe") }
           )) {
             $zipPath = Join-Path $toolsRoot "$($item.Name).zip"
             $dest = Join-Path $toolsRoot $item.Name
             Invoke-WebRequest -Uri $item.Url -OutFile $zipPath
+            $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $item.Sha256) { throw "$($item.Name) SHA256 mismatch: expected $($item.Sha256), got $actual" }
             Expand-Archive -Path $zipPath -DestinationPath $dest -Force
             foreach ($exe in $item.Exes) {
               $match = Get-ChildItem -Path $dest -Recurse -Filter $exe | Select-Object -First 1

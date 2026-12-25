@@ -37,7 +37,7 @@ done
 
 if [[ ! -f "$BIN_SRC" ]]; then
   echo "Error: docsy-cli binary not found at $BIN_SRC" >&2
-  echo "Build it first with: cargo build --release --manifest-path src-tauri/Cargo.toml --locked --bin docsy-cli" >&2
+  echo "Build it first with: cargo build --release --manifest-path src-tauri/Cargo.toml --locked --features cli-bin --bin docsy-cli" >&2
   exit 1
 fi
 

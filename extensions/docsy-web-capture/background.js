@@ -106,7 +106,7 @@ async function probeDocsyBridge(force = false) {
       clearTimeout(timer)
       if (resp.ok) {
         const data = await resp.json()
-        if (data?.ok) {
+        if (data?.ok === true && data?.app === 'Docsy') {
           const info = { online: true, port, url: `http://127.0.0.1:${port}`, version: data.version || '' }
           cachedBridge = { checkedAt: Date.now(), info }
           return info
@@ -151,14 +151,57 @@ async function ensureOffscreenDocument() {
   }
 }
 
-async function downloadPdfBytes(pdfBytes, filename, saveAs = false) {
-  const b64 = uint8ArrayToBase64(pdfBytes)
-  await ensureOffscreenDocument()
-  const blobRes = await chrome.runtime.sendMessage({
-    type: 'DOCSY_OFFSCREEN_CREATE_BLOB_URL',
-    base64: b64,
-    mimeType: 'application/pdf',
+const STREAM_BLOB_THRESHOLD_BYTES = 24 * 1024 * 1024
+const STREAM_CHUNK_BYTES = 4 * 1024 * 1024
+
+function createOffscreenBlobUrlStream(pdfBytes, mimeType) {
+  return new Promise((resolve, reject) => {
+    const port = chrome.runtime.connect({ name: 'docsy-blob-stream' })
+    let settled = false
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      try {
+        port.disconnect()
+      } catch {
+        // ignore
+      }
+      fn(value)
+    }
+    port.onMessage.addListener((res) => {
+      if (res?.ok && res.url) finish(resolve, res)
+      else finish(reject, new Error(res?.error || '创建 PDF 下载链接失败'))
+    })
+    port.onDisconnect.addListener(() => {
+      const err = chrome.runtime.lastError
+      finish(reject, new Error(err?.message || 'Offscreen 通道提前断开'))
+    })
+    try {
+      port.postMessage({ type: 'start', mimeType })
+      for (let offset = 0; offset < pdfBytes.length; offset += STREAM_CHUNK_BYTES) {
+        const slice = pdfBytes.subarray(offset, Math.min(pdfBytes.length, offset + STREAM_CHUNK_BYTES))
+        port.postMessage({ type: 'chunk', data: uint8ArrayToBase64(slice) })
+      }
+      port.postMessage({ type: 'end' })
+    } catch (err) {
+      finish(reject, err)
+    }
   })
+}
+
+async function downloadPdfBytes(pdfBytes, filename, saveAs = false) {
+  await ensureOffscreenDocument()
+  let blobRes
+  if (pdfBytes.length > STREAM_BLOB_THRESHOLD_BYTES && typeof chrome.runtime.connect === 'function') {
+    blobRes = await createOffscreenBlobUrlStream(pdfBytes, 'application/pdf')
+  } else {
+    const b64 = uint8ArrayToBase64(pdfBytes)
+    blobRes = await chrome.runtime.sendMessage({
+      type: 'DOCSY_OFFSCREEN_CREATE_BLOB_URL',
+      base64: b64,
+      mimeType: 'application/pdf',
+    })
+  }
   if (!blobRes?.ok || !blobRes.url) {
     throw new Error(blobRes?.error || '创建 PDF 下载链接失败')
   }
@@ -199,24 +242,38 @@ async function downloadPdfBytes(pdfBytes, filename, saveAs = false) {
   return downloadId
 }
 
+const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+
 function isDisallowedPrivateHost(hostname) {
-  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host) return true
+  if (host.includes(':')) {
+    if (
+      host === '::' ||
+      host === '::1' ||
+      /^0*(?::0*){6}:0*[01]$/.test(host) ||
+      host.startsWith('::ffff:') ||
+      /^0*(?::0*){4}:ffff:/.test(host) ||
+      /^fe[89ab][0-9a-f]:/.test(host) ||
+      /^f[cd][0-9a-f]{2}:/.test(host)
+    ) {
+      return true
+    }
+    return false
+  }
   if (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
-    host === '::1' ||
-    host === '0:0:0:0:0:0:0:1' ||
-    host.startsWith('fe80:') ||
-    host.startsWith('fc') ||
-    host.startsWith('fd')
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    !host.includes('.')
   ) {
     return true
   }
   const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
   if (m) {
     const [a, b] = [Number(m[1]), Number(m[2])]
-    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true
     if (a === 169 && b === 254) return true
     if (a === 192 && b === 168) return true
     if (a === 172 && b >= 16 && b <= 31) return true
@@ -243,12 +300,23 @@ async function downsampleRemoteImage(url, targetWidth, targetHeight, quality) {
   const timer = setTimeout(() => controller.abort(), 2500)
   let bitmap = null
   try {
-    // Never send user cookies/credentials when fetching cross-origin images that
-    // will be written back into the host page DOM (prevents SOP pixel leakage).
-    const resp = await fetch(parsed.href, { signal: controller.signal, credentials: 'omit' })
+    // Never send user cookies/credentials and disallow redirects when fetching cross-origin
+    // images that will be written back into the host page DOM (prevents SOP leakage & redirect SSRF).
+    const resp = await fetch(parsed.href, {
+      signal: controller.signal,
+      credentials: 'omit',
+      redirect: 'error',
+    })
     clearTimeout(timer)
     if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` }
+    const contentLength = Number.parseInt(resp.headers?.get?.('content-length') || '', 10)
+    if (Number.isFinite(contentLength) && contentLength > MAX_REMOTE_IMAGE_BYTES) {
+      return { ok: false, error: '图片体积超过 20 MB 限制' }
+    }
     const blob = await resp.blob()
+    if (blob.size > MAX_REMOTE_IMAGE_BYTES) {
+      return { ok: false, error: '图片体积超过 20 MB 限制' }
+    }
     bitmap = await createImageBitmap(blob)
     const w = Math.max(16, Math.min(bitmap.width || targetWidth, Math.round(targetWidth || 240)))
     const h = Math.max(16, Math.min(bitmap.height || targetHeight, Math.round(targetHeight || 240)))
@@ -283,24 +351,32 @@ async function ensureCaptureEngineInjected(tabId) {
 }
 
 async function sendToDocsyBridge(port, pdfBytes, meta, docsyAction = 'long-slice') {
-  const filename = sanitizeDownloadFilename(meta.title, meta.url, '.pdf')
+  const filename = sanitizeDownloadFilename(meta.title, meta.url, '.pdf').slice(0, 180)
   const metaPayload = {
-    title: meta.title || '',
-    url: meta.url || '',
+    title: String(meta.title || '').slice(0, 300),
+    url: String(meta.url || '').slice(0, 2048),
     capturedAt: meta.capturedAt || new Date().toISOString(),
     filename,
     action: ['crop', 'merge'].includes(docsyAction) ? docsyAction : 'long-slice',
     headingsCount: Array.isArray(meta.headings) ? meta.headings.length : 0,
   }
-  const resp = await fetch(`http://127.0.0.1:${port}/api/capture`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/pdf',
-      'X-Docsy-Capture': '1',
-      'X-Docsy-Meta': encodeUtf8ToBase64(JSON.stringify(metaPayload)),
-    },
-    body: pdfBytes,
-  })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30000)
+  let resp
+  try {
+    resp = await fetch(`http://127.0.0.1:${port}/api/capture`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'X-Docsy-Capture': '1',
+        'X-Docsy-Meta': encodeUtf8ToBase64(JSON.stringify(metaPayload)),
+      },
+      body: pdfBytes,
+    })
+  } finally {
+    clearTimeout(timer)
+  }
   const text = await resp.text()
   let parsed = null
   try {
@@ -326,6 +402,24 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'download') {
   const target = { tabId }
   let attached = false
   let preparationStarted = false
+  let cleanedUp = false
+  const cleanupPage = async () => {
+    if (cleanedUp) return
+    cleanedUp = true
+    if (preparationStarted) {
+      await chrome.tabs.sendMessage(tabId, { type: 'DOCSY_RESTORE_CAPTURE' }).catch(() => {})
+    }
+    if (attached) {
+      try {
+        await sendDebuggerCommand(target, 'Emulation.setEmulatedMedia', { media: '' })
+      } catch {
+        // ignore
+      }
+      await detachDebugger(target)
+      attached = false
+    }
+  }
+
   try {
     await attachDebugger(target)
     attached = true
@@ -367,6 +461,10 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'download') {
       }
     }
 
+    // Restore DOM & detach debugger immediately after printing so save dialogs or upload latency
+    // never leave the page modified or the Chrome debugging banner stuck open.
+    await cleanupPage()
+
     if (!pdfResult?.data) {
       throw new Error('Chromium 未返回 PDF 数据')
     }
@@ -385,15 +483,31 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'download') {
     if (delivery === 'docsy') {
       const bridge = await probeDocsyBridge(true)
       if (bridge.online) {
-        const uploaded = await sendToDocsyBridge(bridge.port, finalBytes, meta, options.docsyAction)
-        return {
-          ok: true,
-          deliveredVia: 'docsy',
-          filename: uploaded.filename,
-          path: uploaded.path,
-          sizeBytes: finalBytes.length,
-          dualPpiStats: prep.dualPpiStats,
-          layoutMeta,
+        try {
+          const uploaded = await sendToDocsyBridge(bridge.port, finalBytes, meta, options.docsyAction)
+          return {
+            ok: true,
+            deliveredVia: 'docsy',
+            filename: uploaded.filename,
+            path: uploaded.path,
+            sizeBytes: finalBytes.length,
+            dualPpiStats: prep.dualPpiStats,
+            layoutMeta,
+          }
+        } catch (bridgeErr) {
+          if (options.fallbackDownload === false) {
+            throw bridgeErr
+          }
+          await downloadPdfBytes(finalBytes, filename, false)
+          return {
+            ok: true,
+            deliveredVia: 'download-fallback',
+            bridgeError: bridgeErr?.message || String(bridgeErr),
+            filename,
+            sizeBytes: finalBytes.length,
+            dualPpiStats: prep.dualPpiStats,
+            layoutMeta,
+          }
         }
       }
       if (options.fallbackDownload === false) {
@@ -420,17 +534,7 @@ async function captureTab(tabId, rawOptions = {}, delivery = 'download') {
       layoutMeta,
     }
   } finally {
-    if (preparationStarted) {
-      await chrome.tabs.sendMessage(tabId, { type: 'DOCSY_RESTORE_CAPTURE' }).catch(() => {})
-    }
-    if (attached) {
-      try {
-        await sendDebuggerCommand(target, 'Emulation.setEmulatedMedia', { media: '' })
-      } catch {
-        // ignore
-      }
-      await detachDebugger(target)
-    }
+    await cleanupPage()
   }
 }
 
@@ -587,12 +691,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'DOCSY_ANNOTATOR_TRIGGER_CAPTURE') {
     const tabId = sender?.tab?.id
-    if (!tabId) return false
+    if (!tabId) {
+      sendResponse({ ok: false, error: '未找到发起标签页' })
+      return false
+    }
     loadSavedOptions()
       .then((opts) => captureTab(tabId, opts))
-      .catch((err) => console.warn('[Docsy Capture] annotator trigger failed:', err))
-    sendResponse({ ok: true })
-    return false
+      .then((res) => sendResponse(res))
+      .catch((err) => {
+        console.warn('[Docsy Capture] annotator trigger failed:', err)
+        sendResponse({ ok: false, error: err?.message || String(err) })
+      })
+    return true
   }
 
   if (msg.type === 'DOCSY_BATCH_CAPTURE') {

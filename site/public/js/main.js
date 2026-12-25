@@ -230,6 +230,46 @@
 
   var FALLBACK_CHANGELOG = [
     {
+      "version": "1.5.2",
+      "date": "2026-12-24",
+      "sections": [
+        {
+          "title": "图片格式扩展、镜像加速与文件选择体验修复",
+          "items": [
+            "**GIF / SVG / HEIC(HEIF) 全链路图片支持**：在图片排版、证据 PDF、PDF 合并、长图切片与图片预览中统一新增 `gif`、`svg`、`heic`、`heif` 支持；动图自动提示提取首帧转静态，离线渲染 SVG，缺失 FFmpeg 时引导下载并实时显示进度。",
+            "**视频抽帧与文件/文件夹选择器修复**：修复视频抽帧清空结果后无法切回选视频的问题，支持结果页直接切换与拖拽替换，并补齐目录选择器标题及扩展名筛选。",
+            "**外部工具与官网默认走高速私有镜像**：官网下载与内置外部工具（`qpdf`、`Poppler`、`FFmpeg`）默认优先使用私有高速镜像通道并保留官方直链回退。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.5.1",
+      "date": "2026-12-22",
+      "sections": [
+        {
+          "title": "PDF 水印深度识别移除与安装包瘦身",
+          "items": [
+            "**PDF 水印识别与无损移除**：新增「PDF 去水印」工作台，支持「标准检测」与基于页面 Content Stream 的「深度检测」，可精准区分并按项移除文字与图片水印，保留正文可搜索性、排版、书签与超链接。",
+            "**桌面安装包瘦身优化**：将 `docsy-cli` 解耦为独立扩展构建并开启 Release LTO/Strip，大幅缩减桌面安装包体积。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "1.5.0",
+      "date": "2026-12-20",
+      "sections": [
+        {
+          "title": "安全加固、PDF 内容完整性与工程质量升级",
+          "items": [
+            "**PDF 引擎与内容完整性修复**：修复 A4 旋转矩阵、`pdfcraft` 资源裁剪、打印压平继承资源、压缩 CTM/SMask 与批注清理等多个底层问题。",
+            "**原件安全、隐私与权限收敛**：全面强化同路径保护与原子写入，收紧桌面权限，全链路强制 SHA-256 与压缩包安全校验。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.4.3",
       "date": "2026-12-14",
       "sections": [
@@ -467,9 +507,9 @@
       privateAssetMap.windows = win.name;
     }
 
-    setText('dl-mac-mirror', '高速下载 · v' + latest.version);
+    setButtonLabel('dl-mac-mirror', '高速下载 · v' + latest.version);
     setText('dl-mac-intel-mirror', '高速下载 · Intel 版 v' + latest.version);
-    setText('dl-win-mirror', '高速下载 · v' + latest.version);
+    setButtonLabel('dl-win-mirror', '高速下载 · v' + latest.version);
     setText('dl-win-x86-mirror', '高速下载 · 32位版 v' + latest.version);
 
     if (intel) privateAssetMap['macos-intel'] = intel.name;
@@ -578,6 +618,14 @@
   function setText(id, value) {
     var el = document.getElementById(id);
     if (el) el.textContent = value;
+  }
+
+  function setButtonLabel(id, value) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    var label = typeof el.querySelector === 'function' ? el.querySelector('.btn-label') : null;
+    if (label) label.textContent = value;
+    else el.textContent = value;
   }
 
   function setAttr(id, attr, value) {

@@ -9,7 +9,7 @@
  * - Fails loudly on any parse/lex error (never silently skips).
  */
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { dirname, extname, join, relative, resolve } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,8 +27,8 @@ function parseArgs(argv) {
   if (!opts.outDir) {
     throw new Error('Missing required --out <output-dir> (must be outside repo source tree)')
   }
-  if (opts.outDir === ROOT || opts.outDir.startsWith(join(ROOT, 'src'))) {
-    throw new Error(`Refusing to write stripped copies into source directory: ${opts.outDir}`)
+  if (opts.outDir === ROOT || opts.outDir.startsWith(ROOT + sep)) {
+    throw new Error(`Refusing to write stripped copies inside repository tree: ${opts.outDir}`)
   }
   return opts
 }

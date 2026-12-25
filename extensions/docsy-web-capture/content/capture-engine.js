@@ -98,10 +98,14 @@
     return Boolean(el.closest(`#${ANNOTATOR_HOST_ID}`) || el.id === WATERMARK_ID)
   }
 
-  function isVisibleElement(el) {
+  function isDisplayableElement(el) {
     if (!el || !(el instanceof Element)) return false
     const style = window.getComputedStyle(el)
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0'
+  }
+
+  function isVisibleElement(el) {
+    if (!isDisplayableElement(el)) return false
     const rect = el.getBoundingClientRect()
     return rect.width > 0 && rect.height > 0
   }
@@ -477,7 +481,7 @@
   async function promoteAndLoadLazyImages() {
     const imgs = Array.from(document.querySelectorAll('img'))
     for (const img of imgs) {
-      if (isExtensionUiElement(img) || !isVisibleElement(img)) continue
+      if (isExtensionUiElement(img) || !isDisplayableElement(img)) continue
       const lazySrc =
         img.getAttribute('data-src') ||
         img.getAttribute('data-original') ||
@@ -485,9 +489,11 @@
         img.getAttribute('data-actualsrc') ||
         img.getAttribute('data-url') ||
         img.getAttribute('data-echo')
+      const lazySrcset = img.getAttribute('data-srcset') || img.getAttribute('data-lazy-srcset')
       const missingSource =
         (!img.currentSrc && !img.getAttribute('src') && !img.getAttribute('srcset')) ||
         (img.complete && img.naturalWidth <= 1 && img.naturalHeight <= 1)
+      let promoted = false
       if (missingSource && lazySrc && !/^data:/i.test(lazySrc) && img.getAttribute('src') !== lazySrc) {
         const prevSrc = img.getAttribute('src')
         const prevLoading = img.getAttribute('loading')
@@ -499,7 +505,22 @@
         })
         img.setAttribute('loading', 'eager')
         img.setAttribute('src', lazySrc)
-      } else if (img.getAttribute('loading') === 'lazy') {
+        promoted = true
+      }
+      if (missingSource && lazySrcset && img.getAttribute('srcset') !== lazySrcset) {
+        const prevSrcset = img.getAttribute('srcset')
+        const prevLoading = img.getAttribute('loading')
+        pushRestorer(() => {
+          if (prevLoading === null) img.removeAttribute('loading')
+          else img.setAttribute('loading', prevLoading)
+          if (prevSrcset === null) img.removeAttribute('srcset')
+          else img.setAttribute('srcset', prevSrcset)
+        })
+        img.setAttribute('loading', 'eager')
+        img.setAttribute('srcset', lazySrcset)
+        promoted = true
+      }
+      if (!promoted && img.getAttribute('loading') === 'lazy') {
         img.setAttribute('loading', 'eager')
         pushRestorer(() => img.setAttribute('loading', 'lazy'))
       }
@@ -528,7 +549,11 @@
     }
 
     const pending = Array.from(document.querySelectorAll('img')).filter(
-      (img) => !isExtensionUiElement(img) && img.getAttribute('src') && !img.complete && isVisibleElement(img),
+      (img) =>
+        !isExtensionUiElement(img) &&
+        (img.getAttribute('src') || img.getAttribute('srcset')) &&
+        !img.complete &&
+        isDisplayableElement(img),
     )
     if (pending.length) {
       await Promise.race([

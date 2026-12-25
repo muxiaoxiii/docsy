@@ -66,6 +66,29 @@ class GenerateLatestJsonTests(unittest.TestCase):
             )
             self.assertEqual(manifest["releaseNotes"], "## 修复\n- 测试说明")
 
+    def test_build_latest_manifest_fails_loudly_on_missing_or_empty_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "Docsy_aarch64.app.tar.gz"
+            with self.assertRaises(FileNotFoundError):
+                MOD.build_latest_manifest(
+                    version="1.5.2",
+                    tag="v1.5.2",
+                    repo="muxiaoxiii/docsy",
+                    notes="",
+                    artifacts=[missing],
+                )
+            ignored = root / "SHA256SUMS.txt"
+            ignored.write_text("abc", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                MOD.build_latest_manifest(
+                    version="1.5.2",
+                    tag="v1.5.2",
+                    repo="muxiaoxiii/docsy",
+                    notes="",
+                    artifacts=[ignored],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,10 +41,14 @@ const packages = {
 }
 
 const targetArgIdx = process.argv.indexOf('--target')
-const requestedTarget =
-  targetArgIdx >= 0 && process.argv[targetArgIdx + 1]
-    ? process.argv[targetArgIdx + 1].trim().toLowerCase()
-    : ''
+let requestedTarget = ''
+if (targetArgIdx >= 0) {
+  const rawVal = process.argv[targetArgIdx + 1]
+  if (!rawVal || rawVal.startsWith('--') || !rawVal.trim()) {
+    throw new Error('prepare-doc2x.mjs: --target requires a non-empty target triple (e.g. x86_64-pc-windows-msvc)')
+  }
+  requestedTarget = rawVal.trim().toLowerCase()
+}
 
 const targetAliasMap = {
   'aarch64-apple-darwin': 'darwin-arm64',
@@ -100,7 +104,12 @@ try {
   if (process.platform === 'win32') {
     execFileSync(
       'python',
-      ['-c', 'import sys,tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2])', archive, temporary],
+      [
+        '-c',
+        'import sys,tarfile; kw={"filter":"data"} if sys.version_info>=(3,12) else {}; tarfile.open(sys.argv[1]).extractall(sys.argv[2], **kw)',
+        archive,
+        temporary,
+      ],
       { stdio: 'inherit' },
     )
   } else {
@@ -108,7 +117,7 @@ try {
   }
   await copyFile(join(temporary, 'package', 'bin', exe), targetExe)
   if (process.platform !== 'win32') await chmod(targetExe, 0o755)
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' && !isWindowsTarget) {
     execFileSync('codesign', ['--force', '--sign', '-', targetExe])
   }
   await copyFile(join(temporary, 'package', 'LICENSE'), licenseDestination)

@@ -52,6 +52,28 @@ class ReleaseDataTests(unittest.TestCase):
         self.assertNotIn("example.com/old", synced)
         self.assertEqual(synced.count("/tag/v1.1.4"), 2)
 
+    def test_static_download_handles_partial_platform_release(self):
+        html = '''<strong id="dl-version-static">v1.0.0</strong>
+<code id="dl-mac-name">Docsy_1.0.0_aarch64.dmg</code>
+<code id="dl-win-name">Docsy_1.0.0_x64-setup.exe</code>
+<a id="dl-win-x86" href="https://example.com/old"></a>
+<a id="dl-release-page" href="https://example.com/old"></a>'''
+        releases = [{
+            "version": "1.5.2",
+            "tag": "v1.5.2",
+            "assets": [
+                {"platform": "macos", "name": "Docsy_1.5.2_aarch64.dmg"},
+            ],
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "index.html"
+            index.write_text(html, encoding="utf-8")
+            build_data.sync_static_download(index, releases)
+            synced = index.read_text(encoding="utf-8")
+        self.assertIn('id="dl-version-static">v1.5.2<', synced)
+        self.assertIn('id="dl-mac-name">Docsy_1.5.2_aarch64.dmg<', synced)
+        self.assertIn('id="dl-win-name">Docsy_1.0.0_x64-setup.exe<', synced)
+
     def test_cli_and_web_extension_assets_are_classified_cleanly(self):
         self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_macos-aarch64.tar.gz"), "cli-macos")
         self.assertEqual(build_data.platform_of("docsy-cli_1.3.0_macos-x64.tar.gz"), "cli-macos-intel")
