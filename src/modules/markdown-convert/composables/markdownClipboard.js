@@ -141,10 +141,15 @@ function styleHtml(html) {
       '<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%;margin:8px 0;font-size:13px;">',
     )
     .replace(
-      /<th>/g,
-      '<th style="border:1px solid #d8d2c7;padding:5px 8px;background:#f5efe5;text-align:left;font-weight:600;">',
+      /<th(?:\s+align="(left|center|right)")?>/g,
+      (_, align) =>
+        `<th style="border:1px solid #d8d2c7;padding:5px 8px;background:#f5efe5;text-align:${align || 'left'};font-weight:600;">`,
     )
-    .replace(/<td>/g, '<td style="border:1px solid #d8d2c7;padding:5px 8px;vertical-align:top;">')
+    .replace(
+      /<td(?:\s+align="(left|center|right)")?>/g,
+      (_, align) =>
+        `<td style="border:1px solid #d8d2c7;padding:5px 8px;vertical-align:top;${align ? `text-align:${align};` : ''}">`,
+    )
     .replace(
       /<pre>/g,
       '<pre style="margin:8px 0;padding:10px 12px;background:#f5efe5;border-radius:4px;white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:12px;">',
@@ -191,17 +196,40 @@ export function markdownToClipboardPayload(markdown) {
 
 export function decodeMarkdownBytes(bytes, encoding = 'auto') {
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || [])
-  let label = encoding || 'auto'
-  if (label === 'auto') {
-    if (data[0] === 0xff && data[1] === 0xfe) label = 'utf-16le'
-    else if (data[0] === 0xfe && data[1] === 0xff) label = 'utf-16be'
-    else label = 'utf-8'
+  if (
+    (data.length >= 4 && data[0] === 0xff && data[1] === 0xfe && data[2] === 0x00 && data[3] === 0x00) ||
+    (data.length >= 4 && data[0] === 0x00 && data[1] === 0x00 && data[2] === 0xfe && data[3] === 0xff)
+  ) {
+    throw new Error('暂不支持 UTF-32，请将 Markdown 另存为 UTF-8')
   }
+  const selected = String(encoding || 'auto').toLowerCase()
+  let bomLabel = null
+  let offset = 0
+  if (data.length >= 3 && data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {
+    bomLabel = 'utf-8'
+    offset = 3
+  } else if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
+    bomLabel = 'utf-16le'
+    offset = 2
+  } else if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
+    bomLabel = 'utf-16be'
+    offset = 2
+  }
+  if (bomLabel && selected !== 'auto' && selected !== bomLabel) {
+    throw new Error(`文件 BOM 与所选编码不一致，请选择自动识别或 ${bomLabel.toUpperCase()}`)
+  }
+  const label = bomLabel || (selected === 'auto' ? 'utf-8' : selected)
+  const slice = offset > 0 ? data.subarray(offset) : data
+  let text
   try {
-    return new globalThis.TextDecoder(label, { fatal: false }).decode(data).replace(/^\uFEFF/, '')
+    text = new globalThis.TextDecoder(label, { fatal: true }).decode(slice)
   } catch {
-    return new globalThis.TextDecoder('utf-8', { fatal: false }).decode(data).replace(/^\uFEFF/, '')
+    throw new Error('Markdown 文件编码不匹配，请切换正确编码或另存为 UTF-8')
   }
+  if (text.includes('\u0000')) {
+    throw new Error('Markdown 含空字符，可能是无 BOM 的 UTF-16 文件，请选择 UTF-16 LE / BE 或另存为 UTF-8')
+  }
+  return text
 }
 
 export async function copyMarkdownContent(markdown, mode = 'rich') {

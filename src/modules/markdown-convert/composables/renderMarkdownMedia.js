@@ -74,7 +74,16 @@ async function renderDiagram(source) {
     flowchart: { htmlLabels: false, useMaxWidth: false },
     fontFamily: 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif',
     suppressErrorRendering: true,
-    secure: ['securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'htmlLabels', 'flowchart'],
+    secure: [
+      'securityLevel',
+      'startOnLoad',
+      'maxTextSize',
+      'maxEdges',
+      'themeCSS',
+      'suppressErrorRendering',
+      'htmlLabels',
+      'flowchart',
+    ],
   })
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-20000px;top:0;width:1200px;visibility:hidden;pointer-events:none'
@@ -134,7 +143,7 @@ export function renderMarkdownMedia(preparation, onProgress = () => {}) {
     const items = []
     const context = {}
     for (const [index, request] of preparation.items.entries()) {
-      onProgress(index + 1, preparation.items.length)
+      onProgress(index + 1, preparation.items.length, false)
       try {
         const rendered =
           request.kind === 'math'

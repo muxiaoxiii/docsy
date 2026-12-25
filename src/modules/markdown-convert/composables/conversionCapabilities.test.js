@@ -10,11 +10,45 @@ import {
   migrateMarkdownPreferences,
 } from './conversionCapabilities.js'
 
-describe('Markdown 导出能力与原生实现一致', () => {
+/** Extract a brace-balanced Rust `impl <Type>` block so formatting/reordering does not break the contract check. */
+function extractImplBlock(source, typeName) {
+  const marker = `impl ${typeName} {`
+  const start = source.indexOf(marker)
+  if (start < 0) throw new Error(`Missing ${marker}`)
+  let depth = 0
+  for (let i = start + marker.length - 1; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1
+    else if (source[i] === '}') {
+      depth -= 1
+      if (depth === 0) return source.slice(start, i + 1)
+    }
+  }
+  throw new Error(`Unbalanced braces in ${marker}`)
+}
+
+function extractParseMatchArms(implBlock) {
+  const fnIdx = implBlock.search(/\bfn\s+parse\s*\(/)
+  if (fnIdx < 0) throw new Error('Missing fn parse(...)')
+  const braceIdx = implBlock.indexOf('{', fnIdx)
+  let depth = 0
+  let fnBody = ''
+  for (let i = braceIdx; i < implBlock.length; i += 1) {
+    if (implBlock[i] === '{') depth += 1
+    else if (implBlock[i] === '}') {
+      depth -= 1
+      if (depth === 0) {
+        fnBody = implBlock.slice(braceIdx, i + 1)
+        break
+      }
+    }
+  }
+  return [...fnBody.matchAll(/"([a-z0-9]+)"\s*=>\s*Ok\(Self::/g)].map((match) => match[1])
+}
+
+describe('Markdown 导出能力与原生实现一致（静态契约 + 行为校验）', () => {
   it('界面只提供原生解析器实际接受的输出格式', () => {
     const source = readFileSync(new URL('../../../../src-tauri/src/markdown/mod.rs', import.meta.url), 'utf8')
-    const parser = source.split('impl OfficeOutputFormat {')[1].split('fn extension')[0]
-    const accepted = [...parser.matchAll(/"([a-z0-9]+)"\s*=>\s*Ok\(Self::/g)].map((match) => match[1])
+    const accepted = extractParseMatchArms(extractImplBlock(source, 'OfficeOutputFormat'))
     expect(accepted.length).toBeGreaterThan(0)
     expect(MARKDOWN_OUTPUT_FORMATS.map((option) => option.value).sort()).toEqual(accepted.sort())
     for (const format of accepted) expect(markdownOutputError(format)).toBe('')
@@ -24,8 +58,7 @@ describe('Markdown 导出能力与原生实现一致', () => {
 
   it('Word 版式预设与后端 DocxStylePreset::parse 一致，默认仿宋法律文书，其余使用宋体', () => {
     const source = readFileSync(new URL('../../../../src-tauri/src/markdown/md_to_docx.rs', import.meta.url), 'utf8')
-    const parser = source.split('impl DocxStylePreset {')[1].split('fn body_size')[0]
-    const accepted = [...parser.matchAll(/"([a-z0-9]+)"\s*=>\s*Ok\(Self::/g)].map((match) => match[1])
+    const accepted = extractParseMatchArms(extractImplBlock(source, 'DocxStylePreset'))
     expect(DEFAULT_DOCX_STYLE).toBe('legal')
     expect(accepted).toHaveLength(6)
     expect(DOCX_STYLE_PRESETS.map((p) => p.value)).toEqual(accepted)

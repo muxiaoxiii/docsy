@@ -15,7 +15,9 @@
       />
       <template #toolbar>
         <el-button :disabled="converting" @click="selectFiles"> 添加文件 </el-button>
-        <el-button v-if="converting" type="danger" plain @click="stopQueue"> 停止转换 </el-button>
+        <el-button v-if="converting" type="danger" plain :disabled="queueCancellation.cancelled.value" @click="stopQueue">
+          {{ queueCancellation.cancelled.value ? '正在停止…' : '停止转换' }}
+        </el-button>
         <el-button type="primary" :loading="converting" :disabled="!hasPendingFiles" @click="runQueue">
           开始转换
         </el-button>
@@ -68,7 +70,7 @@
 
             <div v-if="fileOfficeFormat === 'docx'" class="style-group">
               <span class="field-label">版式</span>
-              <el-select v-model="docxStyle" :disabled="converting" class="style-select" size="small">
+              <el-select v-model="docxStyle" :disabled="converting || pasteConverting" class="style-select" size="small">
                 <el-option
                   v-for="preset in DOCX_STYLE_PRESETS"
                   :key="preset.value"
@@ -123,9 +125,9 @@
 
           <!-- Active Queue Scene Banner (visible while files are queued & converting/celebrating) -->
           <div
-            v-if="files.length && (converting || celebrating)"
+            v-if="files.length && (converting || queueCelebrating)"
             class="queue-scene-banner"
-            :class="{ 'is-converting': converting, 'is-celebrating': celebrating && !converting }"
+            :class="{ 'is-converting': converting, 'is-celebrating': queueCelebrating && !converting }"
             role="status"
           >
             <DocletSprite
@@ -140,7 +142,16 @@
                 converting ? '正在按所选格式生成或提取文档…' : '可打开生成文件、所在文件夹或继续流转至其他工具'
               }}</span>
             </div>
-            <el-button v-if="converting" size="small" type="danger" plain @click="stopQueue">停止</el-button>
+            <el-button
+              v-if="converting"
+              size="small"
+              type="danger"
+              plain
+              :disabled="queueCancellation.cancelled.value"
+              @click="stopQueue"
+            >
+              {{ queueCancellation.cancelled.value ? '正在停止…' : '停止' }}
+            </el-button>
           </div>
 
           <!-- Main File Queue with Lively Empty Scene -->
@@ -150,7 +161,7 @@
               <MdConvertScene
                 :converting="converting"
                 :dragging="dragging"
-                :celebrating="celebrating"
+                :celebrating="queueCelebrating"
                 :progress-text="activeConvertingStatus"
                 :target-format="fileOfficeFormat"
                 @select-files="selectFiles"
@@ -195,7 +206,7 @@
                 link
                 type="primary"
                 size="small"
-                :loading="copyingPath === item.path"
+                :loading="copyingId === item.id"
                 :disabled="converting"
                 title="同时复制富文本和纯文本，粘贴效果取决于目标软件。"
                 @click="copyMarkdownFile(item)"
@@ -435,8 +446,15 @@
               >
                 {{ pasteConverting ? pasteProgress || '转换中…' : '生成文件' }}
               </el-button>
-              <el-button v-if="pasteConverting" type="danger" plain size="default" @click="cancelPasteConvert">
-                取消
+              <el-button
+                v-if="pasteConverting"
+                type="danger"
+                plain
+                size="default"
+                :disabled="pasteCancelled"
+                @click="cancelPasteConvert"
+              >
+                {{ pasteCancelled ? '正在取消…' : '取消' }}
               </el-button>
             </div>
 
@@ -487,18 +505,13 @@ import {
   markdownMediaHint,
   migrateMarkdownPreferences,
 } from '../composables/conversionCapabilities.js'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { readFile } from '@tauri-apps/plugin-fs'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { ArrowDown, Compass, CopyDocument } from '@element-plus/icons-vue'
 import { useQueueCancellation } from '../../../core/composables/useQueueCancellation.js'
 import { open } from '@tauri-apps/plugin-dialog'
 import { ElMessage, ElNotification } from 'element-plus'
 import { convertWithMedia } from '../composables/convertWithMedia.js'
-import {
-  copyMarkdownContent,
-  decodeMarkdownBytes,
-  markdownToClipboardPayload,
-} from '../composables/markdownClipboard.js'
+import { copyMarkdownContent, markdownToClipboardPayload } from '../composables/markdownClipboard.js'
 import ToolWorkspaceShell from '../../../shared/components/ToolWorkspaceShell.vue'
 import FileQueuePanel from '../../../shared/components/FileQueuePanel.vue'
 import MdConvertScene from '../components/MdConvertScene.vue'
@@ -512,7 +525,7 @@ import { useWorkspacePreferences } from '../../../core/composables/useWorkspaceP
 
 const files = ref([])
 const converting = ref(false)
-const celebrating = ref(false)
+const queueCelebrating = ref(false)
 const summary = ref('')
 const dragging = ref(false)
 const pasteText = ref('')
@@ -525,36 +538,45 @@ const pasteCancelled = ref(false)
 const pasteOutputPath = ref('')
 const pasteWarning = ref('')
 const pasteProgress = ref('')
-const copyingPath = ref('')
+const copyingId = ref(null)
 const copyingPaste = ref(false)
 const fileOfficeFormat = ref('docx')
 const inputEncoding = ref('auto')
 const docxStyle = ref(DEFAULT_DOCX_STYLE)
 const docxStyleV2 = ref(true)
 const isResizing = ref(false)
-const triggerCelebration = createCelebrationTrigger(celebrating, 2400)
+const triggerQueueCelebration = createCelebrationTrigger(queueCelebrating, 2400)
+let nextQueueItemId = 1
+let nextOperationSeq = 1
+let unmounted = false
 
 const docxStyleHint = computed(() => docxStyleHintText(docxStyle.value))
 
-function handlePastePreviewClick(event) {
+async function handlePastePreviewClick(event) {
   const anchor = event.target?.closest?.('a[href]')
   if (!anchor) return
   event.preventDefault()
   const href = String(anchor.getAttribute('href') || '').trim()
   if (/^(https?:\/\/|mailto:)/i.test(href)) {
-    void tauriCallQuiet('open_external_url', { url: href })
+    const res = await tauriCallSafe('open_document_link', { url: href })
+    if (!res.ok) {
+      ElMessage.warning(userFacingError(res.error, '无法打开链接'))
+    }
   }
 }
 
 const pdfStartPage = ref(null)
 const pdfEndPage = ref(null)
-const activeBackendOperationId = ref('')
+const activeQueueOperationId = ref('')
+const activePasteOperationId = ref('')
 const pastePanelRatio = ref(0.48)
 const convertWorkspaceRef = ref(null)
 let stopConvertResize = null
 
 const queueCancellation = useQueueCancellation()
-const PDF_CONVERT_OPERATION_ID = 'convert_pdf_text_layer:auto'
+function nextOperationId(prefix) {
+  return `${prefix}:${Date.now()}:${nextOperationSeq++}`
+}
 
 const preference = useWorkspacePreferences(
   'markdown-convert.workspace',
@@ -636,10 +658,11 @@ function setPastePanelRatio(value) {
 function startConvertResize(event) {
   if (event.button !== 0 || !convertWorkspaceRef.value) return
   event.preventDefault()
+  stopConvertResize?.()
   isResizing.value = true
 
   const resizerEl = event.currentTarget
-  if (resizerEl?.setPointerCapture) {
+  if (resizerEl?.setPointerCapture && event.pointerId != null) {
     try {
       resizerEl.setPointerCapture(event.pointerId)
     } catch {
@@ -656,7 +679,7 @@ function startConvertResize(event) {
 
   const finish = (pointerEvent) => {
     isResizing.value = false
-    if (resizerEl?.releasePointerCapture && pointerEvent?.pointerId) {
+    if (resizerEl?.releasePointerCapture && pointerEvent?.pointerId != null) {
       try {
         resizerEl.releasePointerCapture(pointerEvent.pointerId)
       } catch {
@@ -670,7 +693,6 @@ function startConvertResize(event) {
     void preference.save()
   }
 
-  stopConvertResize?.()
   stopConvertResize = () => finish(event)
   window.addEventListener('pointermove', update)
   window.addEventListener('pointerup', finish, { once: true })
@@ -680,12 +702,10 @@ function startConvertResize(event) {
 const pdfExtensions = ['pdf']
 
 function extensionOf(path) {
-  return (
-    String(path || '')
-      .split('.')
-      .pop()
-      ?.toLowerCase() || ''
-  )
+  const base = String(path || '').split(/[\\/]/).pop() || ''
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0 || dot === base.length - 1) return ''
+  return base.slice(dot + 1).toLowerCase()
 }
 
 function isMarkdownPath(path) {
@@ -736,23 +756,41 @@ async function loadFiles(paths) {
     files.value.filter((item) => ['pending', 'processing'].includes(item.status)).map((item) => item.path),
   )
   const candidates = [...new Set(paths)].filter((path) => isConvertiblePath(path) && !busy.has(path))
-  const accepted = candidates
-
-  const items = accepted.map((path) => ({
-    path,
-    name: fileName(path),
-    directionTag: directionTag(path, fileOfficeFormat.value),
-    docEngine: null,
-    outputFormat: isMarkdownPath(path) ? fileOfficeFormat.value : null,
-    docxStyle: isMarkdownPath(path) ? docxStyle.value : null,
-    status: 'pending',
-    statusText: '等待中',
-    statusType: 'info',
-    inputSize: 0,
-    outputSize: 0,
-  }))
-  if (!items.length) return
-  files.value.push(...items)
+  let changed = 0
+  const items = []
+  for (const path of candidates) {
+    const existingRetryable = files.value.find(
+      (item) => item.path === path && ['failed', 'cancelled'].includes(item.status),
+    )
+    if (existingRetryable) {
+      existingRetryable.status = 'pending'
+      existingRetryable.statusText = '等待中'
+      existingRetryable.statusType = 'info'
+      existingRetryable.warning = ''
+      existingRetryable.outputFormat = isMarkdownPath(path) ? fileOfficeFormat.value : null
+      existingRetryable.docxStyle = isMarkdownPath(path) ? docxStyle.value : null
+      existingRetryable.directionTag = directionTag(path, fileOfficeFormat.value)
+      changed += 1
+      continue
+    }
+    items.push({
+      id: nextQueueItemId++,
+      path,
+      name: fileName(path),
+      directionTag: directionTag(path, fileOfficeFormat.value),
+      docEngine: null,
+      outputFormat: isMarkdownPath(path) ? fileOfficeFormat.value : null,
+      docxStyle: isMarkdownPath(path) ? docxStyle.value : null,
+      status: 'pending',
+      statusText: '等待中',
+      statusType: 'info',
+      warning: '',
+      inputSize: 0,
+      outputSize: 0,
+    })
+  }
+  if (!items.length && !changed) return
+  if (items.length) files.value.push(...items)
   summary.value = ''
   ElMessage.info('已加入转换列表。确认转换设置后，点击“开始转换”。')
 }
@@ -783,8 +821,8 @@ watch([fileOfficeFormat, docxStyle], syncQueuedOptions)
 function stopQueue() {
   if (!converting.value) return
   queueCancellation.cancel()
-  if (activeBackendOperationId.value) {
-    void tauriCallQuiet('cancel_operation', { operationId: activeBackendOperationId.value })
+  if (activeQueueOperationId.value) {
+    void tauriCallQuiet('cancel_operation', { operationId: activeQueueOperationId.value })
   }
 }
 
@@ -798,9 +836,16 @@ async function runQueue() {
     return
   }
   for (const item of files.value) {
-    if (['failed', 'cancelled'].includes(item.status)) item.status = 'pending'
+    if (['failed', 'cancelled'].includes(item.status)) {
+      item.status = 'pending'
+      item.statusText = '等待中'
+      item.statusType = 'info'
+      item.warning = ''
+    }
   }
   syncQueuedOptions()
+  const plannedCount = files.value.filter((item) => item.status === 'pending').length
+  if (!plannedCount) return
   converting.value = true
   queueCancellation.reset()
   const processed = []
@@ -811,8 +856,10 @@ async function runQueue() {
       item.status = 'processing'
       item.statusText = '转换中'
       item.statusType = 'warning'
+      item.warning = ''
       const isPdf = extensionOf(item.path) === 'pdf'
-      activeBackendOperationId.value = isPdf ? PDF_CONVERT_OPERATION_ID : ''
+      const operationId = nextOperationId(isPdf ? 'convert_pdf_text_layer' : 'convert_markdown')
+      activeQueueOperationId.value = operationId
       let result
       try {
         result = await withMinimumDuration(async () => {
@@ -822,6 +869,7 @@ async function runQueue() {
                 outputDir: null,
                 startPage: startPage || null,
                 endPage: endPage || null,
+                operationId,
               })
             : await (isMarkdownPath(item.path) ? convertWithMedia : tauriCallSafe)(
                 'convert_markdown',
@@ -832,15 +880,16 @@ async function runQueue() {
                   docEngine: item.docEngine || null,
                   outputFormat: item.outputFormat,
                   docxStyle: item.docxStyle,
+                  operationId,
                 },
-                (current, total) => {
+                (current, total, done) => {
                   if (queueCancellation.cancelled.value) throw new Error('操作已取消')
-                  item.statusText = total && current < total ? `正在渲染公式与图表 ${current}/${total}` : '转换中'
+                  item.statusText = !done && total > 0 && current > 0 ? `正在渲染公式与图表 ${current}/${total}` : '转换中'
                 },
               )
         }, 550)
       } finally {
-        activeBackendOperationId.value = ''
+        activeQueueOperationId.value = ''
       }
       if (result.ok) {
         item.status = 'done'
@@ -868,15 +917,15 @@ async function runQueue() {
   } finally {
     converting.value = false
   }
-  if (!processed.length) return
+  if (!processed.length || unmounted) return
   const done = processed.filter((item) => item.status === 'done')
   const failed = processed.filter((item) => item.status === 'failed')
   const cancelled = queueCancellation.cancelled.value || processed.some((item) => item.status === 'cancelled')
-  summary.value = `${cancelled ? '转换已停止，已完成' : '转换完成'} ${done.length}/${processed.length}`
+  summary.value = `${cancelled ? '转换已停止，已完成' : '转换完成'} ${done.length}/${plannedCount}`
   if (failed.length) summary.value += `；失败：${failed.map((item) => item.name).join('、')}`
 
   if (done.length > 0) {
-    triggerCelebration()
+    triggerQueueCelebration()
   }
 
   ElNotification({
@@ -892,38 +941,50 @@ async function copyPastedMarkdown(mode) {
   copyingPaste.value = true
   try {
     await copyMarkdownContent(text, mode)
-    triggerCelebration()
-    ElMessage.success(mode === 'plain' ? '已复制纯文本' : '已复制富文本，粘贴效果取决于目标软件')
+    if (!unmounted) {
+      ElMessage.success(mode === 'plain' ? '已复制纯文本' : '已复制富文本，粘贴效果取决于目标软件')
+    }
   } catch (err) {
-    ElMessage.error(userFacingError(err, '复制失败，请检查剪贴板权限'))
+    if (!unmounted) ElMessage.error(userFacingError(err, '复制失败，请检查剪贴板权限'))
   } finally {
     copyingPaste.value = false
   }
 }
 
 async function copyMarkdownFile(item) {
-  if (!item?.path || copyingPath.value) return
-  copyingPath.value = item.path
+  if (!item?.path || copyingId.value != null) return
+  copyingId.value = item.id
   try {
-    const bytes = await readFile(item.path)
-    const text = decodeMarkdownBytes(bytes, inputEncoding.value)
+    const res = await tauriCallSafe('read_markdown_for_copy', {
+      input: item.path,
+      inputEncoding: inputEncoding.value,
+    })
+    if (!res.ok) {
+      if (!unmounted) ElMessage.error(userFacingError(res.error, '读取 Markdown 文件失败，请检查文件编码'))
+      return
+    }
+    const text = String(res.data || '')
     if (!text.trim()) {
-      ElMessage.warning('这个 Markdown 文件没有可复制的内容')
+      if (!unmounted) ElMessage.warning('这个 Markdown 文件没有可复制的内容')
       return
     }
     await copyMarkdownContent(text, 'rich')
-    triggerCelebration()
-    ElMessage.success('已复制富文本与纯文本，粘贴格式由目标软件决定')
+    if (!unmounted) {
+      ElMessage.success('已复制富文本与纯文本，粘贴格式由目标软件决定')
+    }
   } catch (err) {
-    ElMessage.error(userFacingError(err, '复制失败，请检查文件编码或剪贴板权限'))
+    if (!unmounted) ElMessage.error(userFacingError(err, '复制失败，请检查文件编码或剪贴板权限'))
   } finally {
-    copyingPath.value = ''
+    copyingId.value = null
   }
 }
 
 function cancelPasteConvert() {
   if (!pasteConverting.value) return
   pasteCancelled.value = true
+  if (activePasteOperationId.value) {
+    void tauriCallQuiet('cancel_operation', { operationId: activePasteOperationId.value })
+  }
 }
 
 async function convertPastedText() {
@@ -933,6 +994,8 @@ async function convertPastedText() {
   pasteOutputPath.value = ''
   pasteWarning.value = ''
   pasteProgress.value = '正在转换'
+  const operationId = nextOperationId('convert_markdown_text')
+  activePasteOperationId.value = operationId
   try {
     const result = await withMinimumDuration(async () => {
       return await convertWithMedia(
@@ -943,25 +1006,33 @@ async function convertPastedText() {
           outputDir: pasteOutputDir.value || null,
           fileStem: pasteFileName.value.trim() || null,
           docxStyle: pasteFormat.value === 'docx' ? docxStyle.value : null,
+          operationId,
         },
-        (current, total) => {
+        (current, total, done) => {
           if (pasteCancelled.value) throw new Error('操作已取消')
-          pasteProgress.value = total && current < total ? `正在渲染公式与图表 ${current}/${total}` : '正在排版生成…'
+          pasteProgress.value =
+            !done && total > 0 && current > 0 ? `正在渲染公式与图表 ${current}/${total}` : '正在排版生成…'
         },
       )
     }, 700)
-    if (pasteCancelled.value || (!result.ok && /操作已取消/.test(userFacingError(result.error, '')))) {
-      ElMessage.info('已取消文本转换')
-    } else if (result.ok) {
+    if (unmounted) return
+    if (result.ok) {
       pasteOutputPath.value = String(result.data?.output_path || '')
       pasteWarning.value = String(result.data?.warning || '')
-      triggerCelebration()
-      ElMessage.success(`转换完成：${pasteOutputPath.value}`)
+      if (pasteCancelled.value) {
+        ElMessage.warning(`文件在取消前已生成：${pasteOutputPath.value}`)
+      } else {
+        ElMessage.success(`转换完成：${pasteOutputPath.value}`)
+      }
+    } else if (pasteCancelled.value || /操作已取消/.test(userFacingError(result.error, ''))) {
+      ElMessage.info('已取消文本转换')
     } else {
       ElMessage.error(userFacingError(result.error, '转换失败'))
     }
   } finally {
+    activePasteOperationId.value = ''
     pasteConverting.value = false
+    pasteCancelled.value = false
   }
 }
 
@@ -1010,22 +1081,39 @@ const incoming = useIncomingFiles(
   },
   { ready: () => incomingReady.value, busy: () => converting.value || pasteConverting.value },
 )
-onMounted(
-  () =>
-    void preference.start().finally(() => {
-      incomingReady.value = true
-    }),
-)
-onBeforeUnmount(() => {
-  pasteCancelled.value = true
+function handleGlobalCancelRequest() {
+  cancelPasteConvert()
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('docsy-cancel-requested', handleGlobalCancelRequest)
+  }
+  void preference.start().finally(() => {
+    incomingReady.value = true
+  })
+})
+onDeactivated(() => {
   stopConvertResize?.()
-  triggerCelebration.cancel?.()
+  triggerQueueCelebration.cancel?.()
+})
+onBeforeUnmount(() => {
+  unmounted = true
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('docsy-cancel-requested', handleGlobalCancelRequest)
+  }
+  stopQueue()
+  cancelPasteConvert()
+  stopConvertResize?.()
+  triggerQueueCelebration.cancel?.()
   void preference.stop()
 })
 
 defineExpose({
   files,
   converting,
+  queueCelebrating,
+  summary,
   hasPendingFiles,
   fileOfficeFormat,
   docxStyle,
@@ -1035,6 +1123,7 @@ defineExpose({
   pasteViewMode,
   pastePreviewHtml,
   pasteOutputDir,
+  pasteOutputPath,
   pasteConverting,
   loadFiles,
   runQueue,
@@ -1045,6 +1134,9 @@ defineExpose({
   openPasteOutput,
   convertPastedText,
   cancelPasteConvert,
+  copyMarkdownFile,
+  copyPastedMarkdown,
+  handlePastePreviewClick,
 })
 </script>
 

@@ -54,12 +54,30 @@ describe('Markdown 剪贴板内容', () => {
     expect(text).toBe('字段：案号；值：A-1')
   })
 
-  it('按 BOM 与指定编码解码 Markdown 文件', () => {
+  it('按 BOM 与指定编码严格解码 Markdown 文件，拒绝非法字节与 UTF-32', () => {
     const utf8 = new globalThis.TextEncoder().encode('# 中文')
     expect(decodeMarkdownBytes(utf8, 'auto')).toBe('# 中文')
     const utf16 = new Uint8Array([
       0xff, 0xfe, 0x23, 0x00, 0x20, 0x00, 0x2d, 0x00, 0x2d, 0x00, 0x20, 0x00, 0x2d, 0x00, 0x2d, 0x00,
     ])
     expect(decodeMarkdownBytes(utf16, 'auto')).toBe('# -- --')
+    // UTF-32LE BOM rejected
+    expect(() => decodeMarkdownBytes(new Uint8Array([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]), 'auto')).toThrow(
+      /UTF-32/,
+    )
+    // BOM mismatch rejected
+    expect(() => decodeMarkdownBytes(utf16, 'utf-8')).toThrow(/BOM/)
+    // Invalid UTF-8 rejected strictly without mojibake fallback
+    expect(() => decodeMarkdownBytes(new Uint8Array([0xff, 0x80, 0x81]), 'utf-8')).toThrow(/编码不匹配/)
+    // NUL bytes rejected (BOM-less UTF-16)
+    expect(() => decodeMarkdownBytes(new Uint8Array([0x41, 0x00, 0x42, 0x00]), 'auto')).toThrow(/空字符/)
+  })
+
+  it('对齐表格列在富文本 HTML 中保留边框与对齐样式', () => {
+    const { html } = markdownToClipboardPayload('| 左 | 中 | 右 |\n| :--- | :---: | ---: |\n| a | b | c |')
+    expect(html).toContain('text-align:center')
+    expect(html).toContain('text-align:right')
+    expect(html).not.toMatch(/<t[hd]\s+align=/)
+    expect(html).toContain('border:1px solid #d8d2c7')
   })
 })

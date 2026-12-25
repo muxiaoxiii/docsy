@@ -14,13 +14,13 @@ export async function convertWithMedia(command, args, onProgress = () => {}) {
   if (!prepared.ok) return prepared
   try {
     const total = prepared.data?.items?.length || 0
-    onProgress(0, total)
+    onProgress(0, total, false)
     let renderedMedia
     if (prepared.data?.items?.length) {
       const { renderMarkdownMedia } = await import('./renderMarkdownMedia.js')
       renderedMedia = await renderMarkdownMedia(prepared.data, onProgress)
     }
-    onProgress(total, total)
+    onProgress(total, total, true)
     return await tauriCallSafe(command, renderedMedia ? { ...args, renderedMedia } : args)
   } catch (error) {
     return { ok: false, error: String(error.message || error) }
