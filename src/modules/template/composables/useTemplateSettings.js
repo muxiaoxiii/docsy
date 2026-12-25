@@ -1,7 +1,7 @@
 /**
  * Composable for template settings: separator, trash, clear history, template database.
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { useWorkspacePreferences } from '../../../core/composables/useWorkspacePreferences.js'
@@ -13,6 +13,9 @@ export function useTemplateSettings(loadHistoryContext, loadTemplateHistoryRuns)
   const clearingHistory = ref(false)
   const templateDatabase = ref([])
   const templateDatabaseLoading = ref(false)
+  const historySettings = ref({ enabled: true, maxRuns: 500, retentionDays: 0 })
+  const historySettingsLoading = ref(false)
+  const historySettingsSaving = ref(false)
   const preference = useWorkspacePreferences('template.workspace', { itemSeparatorSetting })
 
   async function saveItemSeparatorSetting() {
@@ -22,8 +25,53 @@ export function useTemplateSettings(loadHistoryContext, loadTemplateHistoryRuns)
     else ElMessage.error('设置保存失败，请稍后重试')
   }
 
-  onMounted(() => void preference.start())
-  onBeforeUnmount(() => void preference.stop())
+  async function loadHistorySettings() {
+    historySettingsLoading.value = true
+    const result = await tauriCallSafe('get_template_history_settings')
+    historySettingsLoading.value = false
+    if (result.ok && result.data) {
+      historySettings.value = {
+        enabled: result.data.enabled !== false,
+        maxRuns: Number(result.data.maxRuns) || 500,
+        retentionDays: Number(result.data.retentionDays) || 0,
+      }
+    }
+  }
+
+  async function saveHistorySettings(next = historySettings.value) {
+    historySettingsSaving.value = true
+    const result = await tauriCallSafe('save_template_history_settings', {
+      settings: {
+        enabled: Boolean(next.enabled),
+        maxRuns: Math.max(20, Math.min(5000, Number(next.maxRuns) || 500)),
+        retentionDays: Math.max(0, Math.min(3650, Number(next.retentionDays) || 0)),
+      },
+    })
+    historySettingsSaving.value = false
+    if (!result.ok) {
+      ElMessage.error(userFacingError(result.error, '保存历史记录策略失败'))
+      return false
+    }
+    if (result.data) {
+      historySettings.value = {
+        enabled: result.data.enabled !== false,
+        maxRuns: Number(result.data.maxRuns) || 500,
+        retentionDays: Number(result.data.retentionDays) || 0,
+      }
+    }
+    ElMessage.success('已保存填写历史隐私与清理策略')
+    await loadTemplateDatabase()
+    if (loadTemplateHistoryRuns) await loadTemplateHistoryRuns()
+    return true
+  }
+
+  if (getCurrentInstance()) {
+    onMounted(() => {
+      void preference.start()
+      void loadHistorySettings()
+    })
+    onBeforeUnmount(() => void preference.stop())
+  }
 
   async function loadTemplateTrash() {
     templateTrashLoading.value = true
@@ -73,6 +121,8 @@ export function useTemplateSettings(loadHistoryContext, loadTemplateHistoryRuns)
     }
     ElMessage.success(migrateToCommon ? '模板已删除，数据已迁移为模板通用数据' : '模板和内部数据已删除')
     await loadTemplateTrash()
+    await loadTemplateDatabase()
+    if (loadTemplateHistoryRuns) await loadTemplateHistoryRuns()
     window.dispatchEvent(new CustomEvent('docsy-template-library-changed'))
   }
 
@@ -93,6 +143,7 @@ export function useTemplateSettings(loadHistoryContext, loadTemplateHistoryRuns)
       return
     }
     ElMessage.success(`已清空 ${result.data ?? 0} 条填写记录`)
+    await loadTemplateDatabase()
     if (loadHistoryContext) await loadHistoryContext(true)
     if (loadTemplateHistoryRuns) await loadTemplateHistoryRuns()
   }
@@ -135,7 +186,12 @@ export function useTemplateSettings(loadHistoryContext, loadTemplateHistoryRuns)
     clearingHistory,
     templateDatabase,
     templateDatabaseLoading,
+    historySettings,
+    historySettingsLoading,
+    historySettingsSaving,
     saveItemSeparatorSetting,
+    loadHistorySettings,
+    saveHistorySettings,
     loadTemplateTrash,
     restoreTemplate,
     permanentlyDeleteTemplate,

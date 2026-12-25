@@ -408,3 +408,110 @@ describe('模板生成结果入口', () => {
     expect(state.filteredGroupedHistoryRuns.value).toEqual([])
   })
 })
+
+describe('Phase 1-3 缺陷回归验证 (F-01 ~ F-08)', () => {
+  it('F-01: onSaveFieldReference 传递真实的 sourceField / sourceIndex 并支持清除', async () => {
+    const state = useTemplateState()
+    await openTpl(state, '/t/ref.docsytpl', [partyField, autoRefField])
+    const refField = state.renderableTemplateFields.value.find((f) => f.id === 'fld_reference_auto')
+
+    await state.onSaveFieldReference(refField, 'field::当事人::1')
+    expect(tauriCallSafe).toHaveBeenCalledWith(
+      'save_template_field_settings',
+      expect.objectContaining({
+        templatePath: '/t/ref.docsytpl',
+        fieldId: 'fld_reference_auto',
+        clearReference: false,
+        reference: expect.objectContaining({
+          sourceMode: 'field',
+          sourceField: '当事人',
+          sourceIndex: 1,
+        }),
+      }),
+    )
+
+    tauriCallSafe.mockClear()
+    await state.onSaveFieldReference(refField, '')
+    expect(tauriCallSafe).toHaveBeenCalledWith(
+      'save_template_field_settings',
+      expect.objectContaining({
+        templatePath: '/t/ref.docsytpl',
+        fieldId: 'fld_reference_auto',
+        reference: null,
+        clearReference: true,
+      }),
+    )
+  })
+
+  it('F-02: editTemplateFromLibrary 清空旧 sourceDocx，且 delete_ 开头的普通字段不被误判为删除字段', async () => {
+    const normalDeleteNamed = makeField({ id: 'fld_text_del', name: 'delete_reason', label: '删除原因', type: 'text' })
+    const realDelete = makeField({ id: 'fld_del_1', name: 'delete_r1', label: '多余文字', type: 'delete_text' })
+    hoisted.manifests['/t/lib.docsytpl'] = makeManifest([normalDeleteNamed, realDelete])
+
+    const state = useTemplateState()
+    state.sourceDocx.value = '/stale/old.docx'
+    state.marks.value = [{ id: 'stale-m1', text: '旧标黄' }]
+    await state.editTemplateFromLibrary({ path: '/t/lib.docsytpl', name: '库模板' })
+
+    expect(state.sourceDocx.value).toBe('')
+    expect(state.marks.value).toEqual([])
+    expect(state.fieldRows.value.find((r) => r.name === 'delete_reason')?.type).toBe('text')
+    expect(state.fieldRows.value.find((r) => r.name === 'delete_r1')?.type).toBe('delete_text')
+  })
+
+  it('F-03: normalizeStructureOverrides 不硬编码覆盖全局连接符', async () => {
+    const state = useTemplateState()
+    await openTpl(state, '/t/sep.docsytpl', [partyField])
+    state.itemSeparatorSetting.value = '；'
+    const overrides = state.normalizeStructureOverrides()
+    expect(overrides[partyField.id].itemSeparator).toBeUndefined()
+  })
+
+  it('F-04: applySplitDialog 片段找不到时不污染 undoStack，多 run 拆分保留精确范围', () => {
+    const state = useTemplateState()
+    state.fieldRows.value = [
+      {
+        rowId: 'r_split',
+        markId: 'word/document.xml-p0-r0',
+        markRefs: [
+          { markId: 'word/document.xml-p0-r0', start: null, end: null },
+          { markId: 'word/document.xml-p0-r1', start: null, end: null },
+        ],
+        markSegments: [
+          { markId: 'word/document.xml-p0-r0', text: '张三' },
+          { markId: 'word/document.xml-p0-r1', text: '律师' },
+        ],
+        text: '张三律师',
+        name: '律师',
+        label: '律师',
+        type: 'text',
+        optionId: 'opt1',
+        enabled: true,
+      },
+    ]
+
+    state.openSplitDialog(state.fieldRows.value[0])
+    state.splitDialog.partsText = '不存在|片段'
+    state.applySplitDialog()
+    expect(state.undoStack.value).toHaveLength(0)
+
+    state.splitDialog.partsText = '张三|律师'
+    state.applySplitDialog()
+    expect(state.undoStack.value).toHaveLength(1)
+    expect(state.fieldRows.value).toHaveLength(2)
+    expect(state.fieldRows.value[0].markRefs).toEqual([{ markId: 'word/document.xml-p0-r0', start: 0, end: 2 }])
+    expect(state.fieldRows.value[1].markRefs).toEqual([{ markId: 'word/document.xml-p0-r1', start: 0, end: 2 }])
+  })
+
+  it('F-07: batchSaving 正常导出，切换模板清空 typeOverrides 和 fieldSearch', async () => {
+    const state = useTemplateState()
+    expect(state.batchSaving.value).toBe(false)
+    await openTpl(state, '/t/one.docsytpl', [caseField])
+    state.typeOverrides[caseField.id] = 'date'
+    state.fieldSearch.value = '案号'
+
+    await openTpl(state, '/t/two.docsytpl', [caseField])
+    expect(state.typeOverrides).toEqual({})
+    expect(state.fieldSearch.value).toBe('')
+  })
+})

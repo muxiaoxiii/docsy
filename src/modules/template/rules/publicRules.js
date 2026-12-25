@@ -190,8 +190,9 @@ export function inferTemplateField({ text, context = '', checkboxLike = false, i
   if (looksLikeCourtName(value)) return buildInference('text', '法院', '法院')
   if (looksLikeCaseNumber(value)) return buildInference('text', '案号', '案号')
   if (looksLikeCauseAction(value)) {
-    const allCauses = PUBLIC_CAUSE_ACTIONS.map((c) => ({ label: c, checkedText: c }))
-    return buildInference('select', '案由', '案由', '案由', allCauses)
+    // 案由走文本字段 + 公共案由词库自动补全（publicDataRegistry），
+    // 不把 ~980 条案由硬编码塞进每个模板的 manifest.json options 里。
+    return buildInference('text', '案由', '案由', '案由')
   }
   if (looksLikeLitigationStage(value)) {
     const stageOpts = PUBLIC_LITIGATION_STAGES.map((s) => ({ label: s, checkedText: s }))
@@ -210,7 +211,9 @@ export function inferTemplateField({ text, context = '', checkboxLike = false, i
   }
 
   const partyRole = inferPartyRole(value, context)
-  if (partyRole) return buildInference('party_list', partyRole.name, partyRole.label, partyRole.semanticKey)
+  if (partyRole) {
+    return buildInference(partyRole.targetType || 'party_list', partyRole.name, partyRole.label, partyRole.semanticKey)
+  }
 
   const contextRole = inferContextRole(value, context)
   if (contextRole) return buildInference(contextRole.type, contextRole.name, contextRole.label)
@@ -241,6 +244,7 @@ function inferPartyRole(value, context) {
       role: item.text,
       name: item.targetName,
       label: item.targetLabel,
+      targetType: item.targetType || 'party_list',
       semanticKey: item.targetSemanticKey || item.targetName,
     })),
   ]
@@ -268,11 +272,11 @@ function inferSuffixIdentityRole(value, context) {
       }
     }
   }
-  if (/指派|出庭|承办/.test(normalizedContext)) {
+  if (/指派|出庭|承办(?!法官)/.test(normalizedContext)) {
     const valueIndex = normalizedContext.indexOf(value)
     if (valueIndex > 0) {
       const before = normalizedContext.slice(Math.max(0, valueIndex - 10), valueIndex)
-      if (/指派|出庭|承办/.test(before)) {
+      if (/指派|出庭|承办(?!法官)/.test(before)) {
         return { type: 'party_list', name: '律师', label: '律师', semanticKey: '律师' }
       }
     }
@@ -289,7 +293,7 @@ function inferContextRole(value, context) {
   if (/案由/.test(all) && isReasonableShortValue(value)) {
     return { type: 'text', name: '案由', label: '案由' }
   }
-  if ((/[致送呈报至][:：]?$/.test(before) || /^[:：]?/.test(after)) && /法院/.test(value + after.slice(0, 8))) {
+  if ((/[致送呈报至][:：]?$/.test(before) || /^[:：]/.test(after)) && /法院/.test(value + after.slice(0, 8))) {
     return { type: 'text', name: '法院', label: '法院' }
   }
   if (/住所|地址|送达地址|联系地址/.test(all) && value.length >= 2) {

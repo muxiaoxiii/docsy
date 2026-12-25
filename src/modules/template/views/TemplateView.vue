@@ -25,7 +25,9 @@
             :template-preview="templatePreview"
             :editing-library-template-path="editingLibraryTemplatePath"
             v-model:filename-tokens="filenameTokens"
+            :filename-sample-values="filenameSampleValues"
             @select-source-docx="selectSourceDocx"
+            @exit-library-edit="exitLibraryEditMode"
             @group-selected-rows="groupSelectedRows"
             @set-selected-rows-usage="setSelectedRowsUsage"
             @clear-selected-rows="clearSelectedRows"
@@ -56,12 +58,14 @@
           <TemplateRenderTab
             :template-path="templatePath"
             :template-manifest="templateManifest"
-            :template-library="templateLibrary"
+            :template-library="sortedTemplateLibrary"
             :template-library-loading="templateLibraryLoading"
+            v-model:template-library-search="templateLibrarySearch"
             :form-values="formValues"
             :reference-selections="referenceSelections"
             :structure-overrides="structureOverrides"
             :type-overrides="typeOverrides"
+            v-model:active-fill-field-key="activeFillFieldKey"
             :history-context="historyContext"
             :rendering="rendering"
             :rendered-output-path="renderedOutputPath"
@@ -70,6 +74,7 @@
             v-model:only-unfilled-required="onlyUnfilledRequired"
             :unfilled-required-count="unfilledRequiredCount"
             :renderable-template-fields="renderableTemplateFields"
+            :all-fill-position-entries="fillPositionEntries"
             :fill-position-entries="filteredFillPositionEntries"
             :filtered-renderable-fields="filteredRenderableFields"
             :fill-preview-visible="fillPreviewVisible"
@@ -84,6 +89,8 @@
             @open-template-from-library="openTemplateFromLibrary"
             @edit-template="editTemplateFromLibrary"
             @delete-template="deleteTemplate"
+            @toggle-pin-template="togglePinTemplate"
+            @apply-all-associations="applyAllAssociationSuggestions"
             @render-template="renderTemplate"
             @reset-form="resetCurrentForm"
             @open-output="openPath(renderedOutputPath)"
@@ -128,6 +135,8 @@
         <ToolWorkspaceShell title="模板设置" description="管理模板导入导出、填写数据与回收站。">
           <TemplateSettingsTab
             v-model:item-separator-setting="itemSeparatorSetting"
+            :history-settings="historySettings"
+            :history-settings-saving="historySettingsSaving"
             :template-trash="templateTrash"
             :template-trash-loading="templateTrashLoading"
             :clearing-history="clearingHistory"
@@ -138,6 +147,7 @@
             v-model:export-selected-paths="exportSelectedPaths"
             :export-result="exportResult"
             @save-separator="saveItemSeparatorSetting"
+            @save-history-settings="saveHistorySettings"
             @restore-template="restoreTemplate"
             @permanently-delete-template="permanentlyDeleteTemplate"
             @clear-all-history="clearAllHistory"
@@ -153,14 +163,32 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="splitDialog.visible" title="拆分标黄片段" width="520px">
-      <p class="dialog-tip">用竖线或换行分隔，例如：张三|李四。保存模板时会按字符范围拆开。</p>
-      <el-input v-model="splitDialog.partsText" type="textarea" :rows="5" />
-      <template #footer>
-        <el-button @click="splitDialog.visible = false">取消</el-button>
-        <el-button type="primary" @click="applySplitDialog">应用拆分</el-button>
-      </template>
-    </el-dialog>
+    <BuildSplitDialog
+      v-model:visible="splitDialog.visible"
+      :source-text="splitDialog.sourceText"
+      v-model:parts-text="splitDialog.partsText"
+      @apply="applySplitDialog"
+    />
+
+    <BatchFillWizardDialog
+      v-model:visible="batchWizardVisible"
+      v-model:step="batchWizardStep"
+      v-model:include-sample="batchIncludeSample"
+      v-model:name-pattern="batchNamePattern"
+      :xlsx-path="batchXlsxPath"
+      :validating="batchValidating"
+      :validation="batchValidation"
+      :processing="batchProcessing"
+      :progress="batchProgress"
+      :complete-result="batchCompleteResult"
+      :complete-data-saved="batchCompleteDataSaved"
+      @export="exportBatchTemplate"
+      @pick-and-validate="pickAndValidateBatchXlsx"
+      @run-render="runBatchRenderFromWizard"
+      @cancel-render="cancelBatchRender"
+      @open-output-dir="openBatchOutputDir"
+      @open-save-history="openBatchSaveFromCompletion"
+    />
 
     <el-dialog
       v-model="batchCompleteVisible"
@@ -256,6 +284,8 @@ import TemplateBuildTab from '../components/TemplateBuildTab.vue'
 import TemplateRenderTab from '../components/TemplateRenderTab.vue'
 import TemplateHistoryTab from '../components/TemplateHistoryTab.vue'
 import TemplateSettingsTab from '../components/TemplateSettingsTab.vue'
+import BuildSplitDialog from '../components/BuildSplitDialog.vue'
+import BatchFillWizardDialog from '../components/BatchFillWizardDialog.vue'
 import { useTemplateState } from '../composables/useTemplateState.js'
 
 const tabPosition = useResponsiveTabs()
@@ -291,12 +321,16 @@ const {
   // Fill/Render tab state
   templatePath,
   templateManifest,
-  templateLibrary,
+  sortedTemplateLibrary,
   templateLibraryLoading,
+  templateLibrarySearch,
+  togglePinTemplate,
   formValues,
   referenceSelections,
   structureOverrides,
   typeOverrides,
+  activeFillFieldKey,
+  applyAllAssociationSuggestions,
   historyContext,
   rendering,
   renderedOutputPath,
@@ -304,8 +338,10 @@ const {
   onlyUnfilledRequired,
   unfilledRequiredCount,
   renderableTemplateFields,
+  fillPositionEntries,
   filteredFillPositionEntries,
   filteredRenderableFields,
+  filenameSampleValues,
   fillPreviewVisible,
   fillPreviewLoading,
   fillPreviewError,
@@ -322,6 +358,9 @@ const {
 
   // Settings state
   itemSeparatorSetting,
+  historySettings,
+  historySettingsSaving,
+  saveHistorySettings,
   templateTrash,
   templateTrashLoading,
   clearingHistory,
@@ -341,9 +380,22 @@ const {
   batchCompleteVisible,
   batchCompleteResult,
   batchCompleteDataSaved,
+  batchWizardVisible,
+  batchWizardStep,
+  batchIncludeSample,
+  batchXlsxPath,
+  batchValidating,
+  batchValidation,
+  batchNamePattern,
+  batchProgress,
+  exportBatchTemplate,
+  pickAndValidateBatchXlsx,
+  runBatchRenderFromWizard,
+  cancelBatchRender,
 
   // Build tab events
   selectSourceDocx,
+  exitLibraryEditMode,
   groupSelectedRows,
   setSelectedRowsUsage,
   clearSelectedRows,

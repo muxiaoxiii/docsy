@@ -165,18 +165,24 @@ watch(
   { immediate: true },
 )
 
-function commitText() {
+function parseTokensFromText(rawText) {
   const tokens = []
   const re = /\[\[([^\]]+)\]\]|\[([^\]]+)\]|([^[\]]+)/g
   let m
-  while ((m = re.exec(textValue.value))) {
+  while ((m = re.exec(String(rawText || '')))) {
     if (m[1]) tokens.push({ id: crypto.randomUUID(), type: 'field', value: m[1] })
     else if (m[2]) tokens.push({ id: crypto.randomUUID(), type: 'preset', value: m[2] })
     else if (m[3]) tokens.push({ id: crypto.randomUUID(), type: 'literal', value: m[3] })
   }
+  return tokens
+}
+
+function commitText() {
+  const tokens = parseTokensFromText(textValue.value)
   emit('update:modelValue', tokens)
   showAc.value = false
   inputFocused.value = false
+  return tokens
 }
 
 // ── Autocomplete ─────────────────────────────────────────
@@ -184,9 +190,11 @@ function commitText() {
 const acFields = computed(() => {
   if (!showAc.value) return []
   const val = textValue.value
-  const lastBracket = val.lastIndexOf('[[')
+  const cursor = inputRef.value?.selectionStart ?? val.length
+  const prefix = val.slice(0, cursor)
+  const lastBracket = prefix.lastIndexOf('[[')
   if (lastBracket < 0) return []
-  const query = val.slice(lastBracket + 2).toLowerCase()
+  const query = prefix.slice(lastBracket + 2).toLowerCase()
   return props.availableFields
     .filter((f) => !query || f.name.toLowerCase().includes(query) || (f.label || '').toLowerCase().includes(query))
     .slice(0, 8)
@@ -197,14 +205,19 @@ watch(textValue, (val) => {
     showAc.value = false
     return
   }
-  const cursor = inputRef.value?.selectionStart || val.length
-  showAc.value = val.slice(Math.max(0, cursor - 2), cursor) === '[['
+  const cursor = inputRef.value?.selectionStart ?? val.length
+  const beforeCursor = val.slice(0, cursor)
+  // Keep autocomplete open while typing filter chars after `[[` until closed by `]` or `[`.
+  showAc.value = /\[\[[^[\]]*$/.test(beforeCursor)
 })
 
 function insertField(f) {
   const val = textValue.value
-  const lastBracket = val.lastIndexOf('[[')
-  textValue.value = val.slice(0, lastBracket) + `[[${f.name}]]`
+  const cursor = inputRef.value?.selectionStart ?? val.length
+  const prefix = val.slice(0, cursor)
+  const lastBracket = prefix.lastIndexOf('[[')
+  if (lastBracket < 0) return
+  textValue.value = val.slice(0, lastBracket) + `[[${f.name}]]` + val.slice(cursor)
   showAc.value = false
 }
 
@@ -218,13 +231,13 @@ function removeToken(idx) {
 }
 
 function addPreset(type, value) {
-  commitText()
-  emit('update:modelValue', [...props.modelValue, { id: crypto.randomUUID(), type, value }])
+  const base = commitText()
+  emit('update:modelValue', [...base, { id: crypto.randomUUID(), type, value }])
 }
 
 function addField(name) {
-  commitText()
-  emit('update:modelValue', [...props.modelValue, { id: crypto.randomUUID(), type: 'field', value: name }])
+  const base = commitText()
+  emit('update:modelValue', [...base, { id: crypto.randomUUID(), type: 'field', value: name }])
 }
 
 function toggleSeqPopover() {
@@ -244,18 +257,27 @@ function addAndClose(type, value, which) {
 
 // ── Preview ──────────────────────────────────────────────
 
+function formatSampleItem(item) {
+  if (item && typeof item === 'object') {
+    const core = item.name || item.label || item.text || ''
+    return `${item.prefix || ''}${core}${item.suffix || ''}`
+  }
+  return String(item ?? '')
+}
+
 function previewToken(token) {
   if (token.type === 'field') {
     const v = props.sampleValues[token.value]
     if (v != null && v !== '' && v !== false) {
-      if (Array.isArray(v))
-        return v
-          .map((i) => (typeof i === 'object' ? i.text : i))
-          .filter(Boolean)
-          .join('、')
-      return String(v)
+      if (Array.isArray(v)) {
+        const joined = v.map(formatSampleItem).filter(Boolean).join('、')
+        if (joined) return joined
+      } else {
+        const text = formatSampleItem(v)
+        if (text) return text
+      }
     }
-    return '___'
+    return `[${token.value}]`
   }
   if (token.type === 'preset') {
     if (token.value === '模板名') return props.templateName || '模板'

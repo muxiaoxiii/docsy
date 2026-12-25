@@ -127,4 +127,23 @@ describe('template public rules', () => {
     expect(inferTemplateField({ text: '吕晗', context: '本所指派吕晗出庭' }).name).toBe('律师')
     expect(inferTemplateField({ text: '一审', context: '委托吕晗律师为一审阶段的诉讼代理人' }).name).toBe('诉讼阶段')
   })
+
+  it('keeps non-party legal roles as plain text and avoids bloating cause-of-action options', () => {
+    const rep = inferTemplateField({ text: '王五', context: '法定代表人：王五' })
+    expect(rep.name).toBe('法定代表人')
+    expect(rep.type).toBe('text')
+
+    const judge = inferTemplateField({ text: '赵法官', context: '承办法官：赵法官' })
+    expect(judge.name).toBe('承办法官')
+    expect(judge.type).toBe('text')
+
+    const addr = inferTemplateField({ text: '北京市海淀区中关村大街1号', context: '住所地：北京市海淀区中关村大街1号' })
+    expect(addr.name).toBe('地址')
+    expect(addr.type).toBe('text')
+
+    const cause = inferTemplateField({ text: '侵害发明专利权纠纷' })
+    expect(cause.type).toBe('text')
+    expect(cause.semanticKey).toBe('案由')
+    expect(cause.options).toEqual([])
+  })
 })

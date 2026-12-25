@@ -37,10 +37,12 @@ describe('parseDateParts 容错', () => {
     expect(parseDateParts('二零二六年八月五日')).toBeNull()
   })
 
-  it('formatDateValue 对不可解析值保留原字符串', () => {
+  it('formatDateValue 对不可解析值保留原字符串，并按标准格式输出', () => {
     expect(formatDateValue('二零二六年八月五日', 'cn_full')).toBe('二零二六年八月五日')
+    expect(formatDateValue('待定', 'cn')).toBe('待定')
     expect(formatDateValue('2026-08-05', 'cn_full')).toBe('二零二六年八月五日')
-    expect(formatDateValue('2026-08-05', 'iso')).toBe('2026-8-5')
+    expect(formatDateValue('2026-10-25', 'cn_full')).toBe('二零二六年十月二十五日')
+    expect(formatDateValue('2026-08-05', 'iso')).toBe('2026-08-05')
   })
 })
 
@@ -145,8 +147,9 @@ describe('formatDateValue iso 留空', () => {
     expect(formatDateValue('留空', 'blank')).toBe('    年  月  日')
   })
 
-  it('iso 正常值不受影响', () => {
-    expect(formatDateValue('2026-08-05', 'iso')).toBe('2026-8-5')
+  it('iso 正常值输出标准零填充格式', () => {
+    expect(formatDateValue('2026-08-05', 'iso')).toBe('2026-08-05')
+    expect(formatDateValue('2026年8月5日', 'iso')).toBe('2026-08-05')
   })
 })
 

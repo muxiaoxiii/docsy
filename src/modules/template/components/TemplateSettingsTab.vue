@@ -33,6 +33,48 @@
       </div>
     </div>
 
+    <!-- 填写历史隐私与清理策略 -->
+    <div class="panel">
+      <div class="panel-header">
+        <div>
+          <h3>填写历史隐私与清理策略</h3>
+          <p>控制是否在本机记录文书填写历史及自动保留上限；清空或删除时会自动覆写并回收磁盘空间。</p>
+        </div>
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          :loading="historySettingsSaving"
+          @click="$emit('save-history-settings', localHistorySettings)"
+        >
+          保存策略
+        </el-button>
+      </div>
+      <div class="privacy-settings-grid">
+        <div class="privacy-item">
+          <div class="privacy-item-label">
+            <strong>自动记录填写历史</strong>
+            <span>关闭后生成 Word 不再写入本地填写历史与自动补全库</span>
+          </div>
+          <el-switch v-model="localHistorySettings.enabled" />
+        </div>
+        <div class="privacy-item">
+          <div class="privacy-item-label">
+            <strong>最多保留历史条数</strong>
+            <span>超出上限时自动清理最旧记录（20–5000 条）</span>
+          </div>
+          <el-input-number v-model="localHistorySettings.maxRuns" size="small" :min="20" :max="5000" :step="50" />
+        </div>
+        <div class="privacy-item">
+          <div class="privacy-item-label">
+            <strong>按天数自动过期清理</strong>
+            <span>0 表示不按天数限制；例如设为 90 仅保留近 90 天记录</span>
+          </div>
+          <el-input-number v-model="localHistorySettings.retentionDays" size="small" :min="0" :max="3650" :step="30" />
+        </div>
+      </div>
+    </div>
+
     <!-- 模板管理 -->
     <div class="panel">
       <div class="panel-header">
@@ -182,10 +224,15 @@ import { InfoFilled } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { tauriCallSafe, userFacingError } from '../../../core/tauriBridge.js'
 import { shortDateTime } from '../composables/fieldRowUtils.js'
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 
 const props = defineProps({
   itemSeparatorSetting: { type: String, default: '、' },
+  historySettings: {
+    type: Object,
+    default: () => ({ enabled: true, maxRuns: 500, retentionDays: 0 }),
+  },
+  historySettingsSaving: { type: Boolean, default: false },
   templateTrash: { type: Array, default: () => [] },
   templateTrashLoading: { type: Boolean, default: false },
   templateDatabase: { type: Array, default: () => [] },
@@ -201,6 +248,7 @@ const props = defineProps({
 const emit = defineEmits([
   'update:itemSeparatorSetting',
   'save-separator',
+  'save-history-settings',
   'restore-template',
   'permanently-delete-template',
   'clear-all-history',
@@ -215,6 +263,23 @@ const emit = defineEmits([
   'update:exportDialogVisible',
   'update:exportSelectedPaths',
 ])
+
+const localHistorySettings = reactive({
+  enabled: props.historySettings?.enabled !== false,
+  maxRuns: Number(props.historySettings?.maxRuns) || 500,
+  retentionDays: Number(props.historySettings?.retentionDays) || 0,
+})
+
+watch(
+  () => props.historySettings,
+  (val) => {
+    if (!val) return
+    localHistorySettings.enabled = val.enabled !== false
+    localHistorySettings.maxRuns = Number(val.maxRuns) || 500
+    localHistorySettings.retentionDays = Number(val.retentionDays) || 0
+  },
+  { deep: true },
+)
 
 function handleExportSelectionChange(selection) {
   emit(
@@ -364,5 +429,37 @@ p {
   align-items: flex-start;
   gap: 8px;
   margin-top: 12px;
+}
+
+.privacy-settings-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.privacy-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border-radius: var(--docsy-radius);
+  border: 1px solid var(--docsy-border-subtle);
+  background: var(--docsy-surface-subtle);
+}
+
+.privacy-item-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.privacy-item-label strong {
+  font-size: 13px;
+  color: var(--docsy-text-strong);
+}
+
+.privacy-item-label span {
+  font-size: 12px;
+  color: var(--docsy-text-muted);
 }
 </style>

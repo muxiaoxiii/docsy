@@ -10,7 +10,6 @@ import {
   isConnectorRow,
   charLength,
   markRefsForTextRange,
-  refsForRowTextRange,
   markSegmentsFromRefs,
   makeRangeRow,
   dedupeRangeRows,
@@ -56,7 +55,8 @@ function normalizeLegacyMultipleRow(row) {
     row.groupName ||= row.semanticKey || row.name || ''
   }
   row.multiple = Boolean(row.multiple)
-  row.itemSeparator ||= '、'
+  // Keep empty string when uncustomized so global `itemSeparatorSetting` applies at fill/render time.
+  row.itemSeparator = typeof row.itemSeparator === 'string' ? row.itemSeparator : ''
   row.repeatPrefix = Boolean(row.repeatPrefix)
   row.repeatSuffix = Boolean(row.repeatSuffix)
   row.groupName ||= ''
@@ -159,7 +159,7 @@ function splitLeadingConnectorRow(row, rows) {
   const fieldName = !row.name || isGeneratedFieldName(row.name) ? inferred.name : row.name
   const fieldLabel =
     !row.label || row.label === row.text || isGeneratedFieldName(row.label) ? inferred.label : row.label
-  const fieldRefs = refsForRowTextRange(row, connectorLength, textLength)
+  const fieldRefs = markRefsForTextRange(row, connectorLength, textLength)
   const fieldText = info.restText
   return [
     {
@@ -400,7 +400,7 @@ export function markToRow(mark, index) {
     semanticKey: inferred.semanticKey,
     groupName: multiple ? inferred.semanticKey || inferred.name : '',
     multiple,
-    itemSeparator: '、',
+    itemSeparator: '',
     repeatPrefix: false,
     repeatSuffix: false,
     required: false,
@@ -534,7 +534,7 @@ export function buildFields(fieldRows) {
         options: [],
         fillAllPositions: false,
         multiple,
-        itemSeparator: String(row.itemSeparator || '、'),
+        itemSeparator: String(row.itemSeparator || ''),
         repeatPrefix: Boolean(row.repeatPrefix),
         repeatSuffix: Boolean(row.repeatSuffix),
         dateFormat: type === 'date' ? row.dateFormat || 'iso' : '',

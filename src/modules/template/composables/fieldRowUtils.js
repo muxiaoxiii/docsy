@@ -9,6 +9,7 @@ import {
   prefixStructureInfo,
   suffixTargetRule,
 } from '../rules/publicRules.js'
+import { toChineseNumber } from '../../../core/numberFormat.js'
 
 // ── Type / usage helpers ─────────────────────────────────────────────────────
 
@@ -17,8 +18,9 @@ import {
 // (checkbox/radio_group/…), so the backend/scan/render logic is untouched.
 export const FIELD_TYPE_GROUPS = [
   { value: 'text', label: '文本', description: '普通可替换文字，如法院、案号、律所名称。' },
+  { value: 'textarea', label: '多行文本', description: '支持换行与多段文字，如案情摘要、诉讼请求、详细地址。' },
   { value: 'date', label: '日期', description: '日期字段，填写时用日期选择器；可设输出格式或留空手写。' },
-  { value: 'select', label: '下拉选择', description: '从预设选项中选择或手动输入，如案由、诉讼阶段。' },
+  { value: 'select', label: '下拉选择', description: '从预设选项中选择或手动输入，如诉讼阶段、程序类型。' },
   { value: 'reference', label: '引用', description: '复用前面字段的值；来源由填写时选择或在设置里指定。' },
   {
     value: 'check',
@@ -80,6 +82,7 @@ export function typeActualOf(group, sub) {
 
 export const previewLegendItems = [
   { className: 'preview-text', label: '文本', type: 'text' },
+  { className: 'preview-text', label: '多行文本', type: 'textarea' },
   { className: 'preview-text', label: '下拉选择', type: 'select' },
   { className: 'preview-date', label: '日期', type: 'date' },
   { className: 'preview-reference', label: '引用', type: 'reference' },
@@ -353,30 +356,9 @@ export function markRefsForTextRange(row, start, end) {
 }
 
 export function refsForRowTextRange(row, start, end) {
-  const refs = row.markRefs?.length
-    ? row.markRefs
-    : [{ markId: row.markId, start: row.charStart || 0, end: row.charEnd }]
-  const result = []
-  let cursor = 0
-  for (const ref of refs) {
-    const refStart = ref.start ?? 0
-    const refEnd = ref.end ?? refStart
-    const length = Math.max(0, refEnd - refStart)
-    const segmentStart = cursor
-    const segmentEnd = cursor + length
-    const overlapStart = Math.max(start, segmentStart)
-    const overlapEnd = Math.min(end, segmentEnd)
-    if (overlapEnd > overlapStart && ref.markId) {
-      result.push({
-        markId: ref.markId,
-        start: refStart + overlapStart - segmentStart,
-        end: refStart + overlapEnd - segmentStart,
-      })
-    }
-    cursor = segmentEnd
-  }
-  if (!result.length && row.markId) result.push({ markId: row.markId, start, end })
-  return result
+  // Always delegate to markRefsForTextRange so multi-run rows with `start: null`
+  // or previously sliced runs never collapse to 0-length spans.
+  return markRefsForTextRange(row, start, end)
 }
 
 export function markSegmentsFromRefs(refs, text) {
@@ -463,14 +445,21 @@ export function bindStructureRowToTarget(row, target) {
   row.name = target.name || row.name || ''
 }
 
+export function allowsSameNameMerge(row) {
+  return Boolean(row?._nameManuallySet || row?._allowSameNameMerge)
+}
+
 export function sameFieldRows(row, rows) {
+  const canMergeRow = isMarkerType(row?.type) || fieldIsMultiple(row) || allowsSameNameMerge(row)
+  if (!canMergeRow) return row ? [row] : []
   return rows.filter(
     (item) =>
       item.enabled &&
       rowUsage(item) === 'field' &&
       item.name.trim() &&
       item.name.trim() === row.name.trim() &&
-      item.type === row.type,
+      item.type === row.type &&
+      (isMarkerType(item.type) || fieldIsMultiple(item) || allowsSameNameMerge(item)),
   )
 }
 
@@ -562,15 +551,31 @@ export function fieldRowClassName({ row }, rows) {
 
 // ── Table builder ────────────────────────────────────────────────────────────
 
+// Pure metadata builder so callers/computed never mutate reactive fieldRows in place.
+export function buildFieldGroupMeta(rows) {
+  const meta = new Map()
+  for (let index = 0; index < (rows || []).length; index += 1) {
+    const row = rows[index]
+    const group = consecutivePartyRows(rows, index)
+    if (group.length > 1) {
+      const partyGroupKey = groupedRowKey(row)
+      for (const [itemIndex, child] of group.entries()) {
+        meta.set(child.rowId, {
+          partyGroupChild: true,
+          partyItemIndex: itemIndex,
+          partyItemCount: group.length,
+          partyGroupKey,
+        })
+      }
+      index += group.length - 1
+    }
+  }
+  return meta
+}
+
 export function buildFieldTableRows(rows) {
   const result = []
-  for (const row of rows) {
-    row.partyGroupChild = false
-    row.partyItemIndex = null
-    row.partyItemCount = null
-    row.partyGroupKey = ''
-  }
-  for (let index = 0; index < rows.length; index += 1) {
+  for (let index = 0; index < (rows || []).length; index += 1) {
     const row = rows[index]
     const group = consecutivePartyRows(rows, index)
     if (group.length > 1) {
@@ -586,11 +591,7 @@ export function buildFieldTableRows(rows) {
         partyItemCount: group.length,
         partyGroupKey,
       })
-      for (const [itemIndex, child] of group.entries()) {
-        child.partyGroupChild = true
-        child.partyItemIndex = itemIndex
-        child.partyItemCount = group.length
-        child.partyGroupKey = partyGroupKey
+      for (const child of group) {
         result.push(child)
       }
       index += group.length - 1
@@ -744,43 +745,54 @@ const EN_MONTHS = [
 const EN_MONTHS_SHORT = ['Jan.', 'Feb.', 'Mar.', 'Apr.', 'May', 'Jun.', 'Jul.', 'Aug.', 'Sep.', 'Oct.', 'Nov.', 'Dec.']
 
 // Parse an entered date value into {y, m, d}; a zero part means "leave blank".
-// Accepts 20260805, 2026-08-05, 2026年8月5日, "留空", etc.
+// Accepts 20260805, 2026-08-05, 2026年8月5日, "留空", etc. Matches Rust normalize.rs.
 export function parseDateParts(value) {
   const s = String(value ?? '').trim()
   if (!s) return null
   if (s === '留空') return { y: 0, m: 0, d: 0 }
-  let y = 0
-  let m = 0
-  let d = 0
   const compact = s.replace(/\s+/g, '')
+  let y
+  let m
+  let d
   if (/^\d{8}$/.test(compact)) {
     y = Number(compact.slice(0, 4))
     m = Number(compact.slice(4, 6))
     d = Number(compact.slice(6, 8))
   } else {
     const parts = compact.split(/[-/年月日.]+/).filter(Boolean)
-    if (parts.length >= 3) {
-      y = Number(parts[0])
-      m = Number(parts[1])
-      d = Number(parts[2])
-      // Non-numeric parts (e.g. rendered Chinese dates like 二零二六年八月五日
-      // coming back from history) are unparseable — bail out so callers keep
-      // the original string instead of a blank {0,0,0} date.
-      if (Number.isNaN(y) || Number.isNaN(m) || Number.isNaN(d)) return null
-    } else if (parts.length === 1 && /^\d+$/.test(compact)) {
-      // bare digits without separators are ambiguous; treat as y-m-d only when 8 wide
+    if (parts.length !== 3 || !parts.every((p) => /^\d+$/.test(p))) {
+      return null
+    }
+    y = Number(parts[0])
+    m = Number(parts[1])
+    d = Number(parts[2])
+  }
+  if ((y > 0 && (y < 1000 || y > 9999)) || m > 12 || d > 31) return null
+  if (y > 0 && m > 0 && d > 0) {
+    const check = new Date(y, m - 1, d)
+    if (check.getFullYear() !== y || check.getMonth() !== m - 1 || check.getDate() !== d) {
       return null
     }
   }
-  return { y: y || 0, m: m || 0, d: d || 0 }
+  return { y, m, d }
 }
 
-function cnNumber(n) {
-  if (!n) return ''
-  return String(n)
+function cnYear(y) {
+  if (!y) return ''
+  return String(y)
     .split('')
     .map((c) => CN_DIGITS[Number(c)] ?? c)
     .join('')
+}
+
+function cnMonthOrDay(n) {
+  if (!n) return ''
+  if (n < 10) return CN_DIGITS[n]
+  if (n === 10) return '十'
+  if (n < 20) return `十${CN_DIGITS[n % 10]}`
+  const tens = Math.floor(n / 10)
+  const ones = n % 10
+  return ones === 0 ? `${CN_DIGITS[tens]}十` : `${CN_DIGITS[tens]}十${CN_DIGITS[ones]}`
 }
 
 function ordinal(n) {
@@ -793,8 +805,7 @@ function ordinal(n) {
   return `${n}th`
 }
 
-// Render a date value in the requested format. Zero parts become blanks
-// (no limit: 0000 year / 00 month / 00 day are all "leave blank").
+// Render a date value in the requested format. Mirrors Rust `normalize::format_date_value`.
 export function formatDateValue(value, format) {
   const parts = parseDateParts(value)
   if (!parts) return String(value ?? '')
@@ -804,31 +815,31 @@ export function formatDateValue(value, format) {
   const mStr = m ? String(m) : '  '
   const dStr = d ? String(d) : '  '
   if (fmt === 'cn' || fmt === 'blank') {
-    // blank is the same form with all parts empty (供打印后手写)
     return `${yStr}年${mStr}月${dStr}日`
   }
   if (fmt === 'cn_full') {
-    return `${cnNumber(y)}年${m ? cnNumber(m) : '  '}月${d ? cnNumber(d) : '  '}日`
+    return `${y ? cnYear(y) : '    '}年${m ? cnMonthOrDay(m) : '  '}月${d ? cnMonthOrDay(d) : '  '}日`
   }
-  const monthLong = m >= 1 && m <= 12 ? EN_MONTHS[m - 1] : ' '
-  const monthShort = m >= 1 && m <= 12 ? EN_MONTHS_SHORT[m - 1] : ' '
-  if (fmt === 'en_long') return `${monthLong} ${dStr}, ${yStr}`.replace(/\s+/g, ' ').trim()
-  if (fmt === 'en_short') return `${monthShort} ${dStr}, ${yStr}`.replace(/\s+/g, ' ').trim()
-  if (fmt === 'en_dmy') return `${dStr} ${monthLong} ${yStr}`.replace(/\s+/g, ' ').trim()
+  if (!y && !m && !d) return ''
+  const monthLong = m >= 1 && m <= 12 ? EN_MONTHS[m - 1] : ''
+  const monthShort = m >= 1 && m <= 12 ? EN_MONTHS_SHORT[m - 1] : ''
+  if (fmt === 'en_long') return `${monthLong} ${d || ''}, ${y || ''}`.replace(/\s+/g, ' ').replace(/\s+,/, ',').trim()
+  if (fmt === 'en_short') return `${monthShort} ${d || ''}, ${y || ''}`.replace(/\s+/g, ' ').replace(/\s+,/, ',').trim()
+  if (fmt === 'en_dmy') return `${d || ''} ${monthLong} ${y || ''}`.replace(/\s+/g, ' ').trim()
   if (fmt === 'en_ordinal') {
     const dOrd = d ? ordinal(d) : ''
-    return `${yStr} ${monthLong} ${dOrd}`.replace(/\s+/g, ' ').trim()
+    return `${y || ''} ${monthLong} ${dOrd}`.replace(/\s+/g, ' ').trim()
   }
-  // iso default: 2026-08-05 (zero parts stay blank segments)
-  // 全部留空时 iso 没有「年月日」这类骨架字符，输出 "-  -" 既难看也与其它
-  // 字段的空值表现不一致；返回空串（需要手写占位请用 blank 格式）。
-  if (!y && !m && !d) return ''
-  return `${yStr}-${mStr}-${dStr}`.trim()
+  // iso default: zero-padded 2026-08-05 matching Rust normalize.rs and UI label
+  const yIso = y ? String(y).padStart(4, '0') : '    '
+  const mIso = m ? String(m).padStart(2, '0') : '  '
+  const dIso = d ? String(d).padStart(2, '0') : '  '
+  return `${yIso}-${mIso}-${dIso}`.trim()
 }
 
 export function previewTokenClass(row, segment = {}) {
   return {
-    'preview-text': rowUsage(row) === 'field' && ['text', 'select', 'party_list'].includes(row.type),
+    'preview-text': rowUsage(row) === 'field' && ['text', 'textarea', 'select', 'party_list'].includes(row.type),
     'preview-reference': rowUsage(row) === 'field' && row.type === 'reference',
     'preview-date': rowUsage(row) === 'field' && row.type === 'date',
     'preview-checkbox': rowUsage(row) === 'field' && row.type === 'checkbox',
@@ -956,31 +967,46 @@ export function createPartyTempRowStore(commit) {
   }
 }
 
-// 输出文件名预览：与后端 generate_filename 的 token 解析保持一致——field
-// token 的值是字段名，先按名找到字段再取填写值，取不到时显示占位符。
-export function filenamePreviewText(tokens, { formValues = {}, fields = [], manifestName = '' } = {}) {
+// 输出文件名预览：与后端 normalize::render_filename 保持 100% 一致（全部 8 种预设 + 非法字符清洗）。
+export function filenamePreviewText(tokens, { formValues = {}, fields = [], manifestName = '', index = 1 } = {}) {
   if (!tokens?.length) return ''
+  const now = new Date()
+  const yyyy = String(now.getFullYear())
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const dd = String(now.getDate()).padStart(2, '0')
+  const seq = Math.max(1, Number(index) || 1)
   const parts = tokens.map((token) => {
     if (token.type === 'literal') return token.value
     if (token.type === 'field') {
-      const field = fields.find((f) => f.name === token.value)
+      const field = fields.find((f) => f.name === token.value || f.label === token.value || f.id === token.value)
       const value = field ? formValues[fieldFormKey(field)] : formValues[token.value]
       const text = displayValue(value).trim()
       return text || `[${token.value}]`
     }
     if (token.type === 'preset') {
-      if (token.value === '日期') {
-        const d = new Date()
-        return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`
-      }
+      if (token.value === '日期') return `${yyyy}${mm}${dd}`
+      if (token.value === '日期-') return `${yyyy}-${mm}-${dd}`
+      if (token.value === '日期短') return `${mm}${dd}`
       if (token.value === '模板名') return manifestName || '模板'
-      if (token.value === '序号') return '1'
+      if (token.value === '序号') return String(seq)
+      if (token.value === '序号01') return String(seq).padStart(2, '0')
+      if (token.value === '序号001') return String(seq).padStart(3, '0')
+      if (token.value === '中文序号') return toChineseNumber(seq)
       return token.value
     }
     return token.value || ''
   })
-  const filename = parts.join('').replaceAll(/[\\/:*?"<>|]/g, '_')
-  return `${filename}.docx`
+  const rawName = parts.join('')
+  const withoutControl = [...rawName]
+    .filter((ch) => {
+      const code = ch.charCodeAt(0)
+      return code >= 0x20 && code !== 0x7f
+    })
+    .join('')
+  const filename = withoutControl
+    .replaceAll(/[\\/:*?"<>|]/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+  return filename ? `${filename}.docx` : ''
 }
 
 export function parsePartyItem(value) {

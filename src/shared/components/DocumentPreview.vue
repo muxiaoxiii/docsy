@@ -6,6 +6,7 @@
         :key="segment.id"
         :class="segmentClasses(segment)"
         :data-run-id="segment.runId"
+        :data-field-key="segment.overlay?.fieldKey || ''"
         :data-start="segment.start"
         :data-end="segment.end"
         @click="onOverlayClick(segment.overlay)"
@@ -37,6 +38,7 @@ function segmentClasses(segment) {
     overlay ? `overlay-${overlay.type || 'text'}` : '',
     {
       filled: Boolean(overlay?.filled),
+      'is-active': Boolean(overlay?.active),
       'fmt-bold': segment.bold,
       'fmt-italic': segment.italic,
       'fmt-underline': segment.underline,
@@ -131,6 +133,12 @@ function onOverlayClick(overlay) {
 .preview-overlay.filled {
   background: color-mix(in srgb, var(--docsy-success) 18%, transparent);
   color: var(--docsy-success);
+}
+
+.preview-overlay.is-active {
+  outline: 2px solid var(--docsy-primary);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--docsy-primary) 16%, transparent);
 }
 
 .fmt-bold {
