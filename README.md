@@ -3,7 +3,7 @@
 > 一个专为法律人、行政党、文字工作者打造的本地文档处理效率工具 ✨  
 > 文档处理在本地电脑完成，**不上传文档文件**；所需组件安装完成后可离线使用。组件下载与版本检查需要联网。🔒
 
-[![Version](https://img.shields.io/badge/version-1.5.2-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
+[![Version](https://img.shields.io/badge/version-1.6.0-blue.svg)](https://github.com/muxiaoxiii/docsy/releases)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)](https://github.com/muxiaoxiii/docsy/releases)
 
@@ -17,7 +17,7 @@
 
 还有一只超可爱的桌宠 **Doclet** 🐾，在遇到大批文件处理或外部工具调用时，它会在界面一角安静地陪你等待～
 
-当前源码版本为 **v1.5.2**。新增 GIF（动图确认后提取首帧）、SVG（纯 Rust 矢量渲染）与 HEIC/HEIF（FFmpeg 转码 + 缺失引导高速下载并实时显示进度）图片全链路支持，优化官网及内置外部工具默认走私有高速镜像，并修复视频抽帧切换死路、空态占位按钮与 macOS 文件/文件夹选择器体验问题。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
+当前源码版本为 **v1.6.0**。完成全仓 Batch 0–6 零信任审计与安全加固，重塑文书模板引擎与工作台，兼容 macOS 第三方访达（QSpace Pro / Path Finder / ForkLift 等 `NSFileViewer`），并支持 GIF/SVG/HEIC 图片全链路与原生 GUI/CLI 体验优化。安装包、浏览器扩展和 `docsy-cli` 见 [GitHub Releases](https://github.com/muxiaoxiii/docsy/releases)。
 
 ![Docsy 主页界面](site/public/assets/screenshots/home.png)
 

@@ -372,6 +372,7 @@ pub fn extract_sha256_digest(digest: Option<&str>) -> String {
     }
 }
 
+#[cfg(any(debug_assertions, test))]
 fn is_loopback_host(host: Option<&str>) -> bool {
     matches!(host, Some("127.0.0.1" | "localhost" | "::1" | "[::1]"))
 }

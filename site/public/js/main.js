@@ -230,6 +230,20 @@
 
   var FALLBACK_CHANGELOG = [
     {
+      "version": "1.6.0",
+      "date": "2026-12-26",
+      "sections": [
+        {
+          "title": "全仓零信任审计加固、文书模板重构与第三方访达兼容",
+          "items": [
+            "**文书模板引擎与工作台重构**：修复非标黄复选框误识别，补齐 OOXML 多级拆分/合并/表格字段回填、Excel 批量校验生成与 4 页签工作台拆解。",
+            "**全仓核心引擎与安全底线加固**：加固证据整理、PDF 工具箱、Markdown / `docsy-anydoc`、图片排版、视频抽帧、更新器、网页采集扩展与 `docsy-cli`，并修复顶栏标题与 MD 转换空态裁切问题。",
+            "**macOS 第三方文件管理器兼容**：所有打开文件夹与定位文件操作自动识别 `NSFileViewer`（兼容 QSpace Pro、Path Finder、ForkLift 等）并自动回退原生 Finder。"
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.5.2",
       "date": "2026-12-24",
       "sections": [

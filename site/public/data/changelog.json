@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.6.0",
+    "date": "2026-12-26",
+    "sections": [
+      {
+        "title": "全仓零信任审计加固、文书模板重构与第三方访达兼容",
+        "items": [
+          "**文书模板引擎与工作台重构**：修复非标黄复选框误识别（仅标记真实黄色高亮文本，精准提取段落上下文与顺序），补齐 OOXML 多级拆分/合并/表格字段回填、Excel 批量校验生成、历史脱敏搜索与 4 页签工作台拆解。",
+          "**全仓核心引擎与安全底线加固（Batch 1–6）**：全面加固证据整理、PDF 工具箱（水印、无损压缩、防复制、长图矢量切片、打印压平与 `pdfcraft` 补丁）、Markdown / `docsy-anydoc` 解析器、图片排版与视频抽帧的同路径防护、原子落盘、取消传播及子进程回收；收紧桌面端权限与生产 CSP，落地纯 Rust 二进制 tar.gz 安全校验与更新/扩展全链路 fail-closed SHA-256 校验；加固网页采集扩展（防 SSRF 重定向、嵌套字典 trailer 解析、大文件流式下载）与 `docsy-cli` 参数兼容，并修复顶栏标题过渡卡滞与 MD 转换空态裁切问题。",
+          "**macOS 第三方文件管理器兼容（`NSFileViewer`）**：所有「打开输出文件夹 / 打开文件夹 / 打开日志与扩展目录 / 文件定位」操作自动识别 macOS 全局 `NSFileViewer`（兼容 QSpace Pro、Path Finder、ForkLift、Commander One、Bloom 等），避开 `.pages`/`.rtfd` 文档包并在缺失时自动回退原生 Finder。"
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.5.2",
     "date": "2026-12-24",
     "sections": [
@@ -103,8 +117,8 @@
       {
         "title": "新增与升级",
         "items": [
-          "**自动更新与一键扩展安装**：内置原生 SHA-256 校验更新引擎，支持启动自动检测徽标、进度反馈及 macOS `.app.tar.gz` / Windows NSIS 安全更新流程；外部托管支持包（`qpdf`/`Poppler`/`FFmpeg`）支持自动下载与回退，设置页新增「配套扩展与 CLI 自动安装」，支持一键下载并自动解压 `docsy-cli` 与网页采集扩展；官网下载区提供高速直连与 GitHub 双通道入口。",
-          "**Chrome / Vivaldi 网页矢量长图扩展与双 PPI 引擎**：新增纯本地 Manifest V3 扩展 `extensions/docsy-web-capture/`（零登录、零 VIP 弹窗），支持连续矢量长页与标准分页 PDF（A4/Letter/A3/B5）、正文提取与去杂、快速懒加载、移除吸顶遮挡、防跨页截断、水印、自定义 CSS、多标签顺序批量采集与 `/DocsyMeta` 嵌入；内置自动识别 + 交互式悬浮框选双 PPI 控制，正文图片 100% 原图保真、外围非正文图片按需降采样或占位。",
+          "**自动更新与一键扩展安装**：内置原生 SHA-256 校验更新引擎，支持启动自动检测徽标、进度反馈及 macOS `.app.tar.gz` / Windows NSIS 安全更新流程；外部托管支持包（`qpdf`/`Poppler`/`FFmpeg`）支持自动下载与回退，设置页新增 **「配套扩展与 CLI 自动安装」**，支持一键下载并自动解压 `docsy-cli` 与网页采集扩展；官网下载区提供高速直连与 GitHub 双通道入口。",
+          "**Chrome / Vivaldi 网页矢量长图扩展与双 PPI 引擎**：新增纯本地 Manifest V3 扩展 `extensions/docsy-web-capture/`（零登录、零 VIP 弹窗），支持连续矢量长页与标准分页 PDF（A4/Letter/A3/B5）、正文提取与去杂、快速懒加载、移除吸顶遮挡、防跨页截断、水印、自定义 CSS、多标签顺序批量采集与 `/DocsyMeta` 嵌入；内置自动识别 + 交互式悬浮框选 **双 PPI 控制**，正文图片 100% 原图保真、外围非正文图片按需降采样或占位。",
           "**Docsy 本地接收桥、长图批量配置与裁剪 PPI 降采**：桌面端新增 `127.0.0.1:17654..17659` 本地接收桥直接承接扩展回传并携带标题、网址与时间元数据；长图切片模块新增「PDF 矢量保真切片」（Form XObject 保留可选文字与体积控制）、`balanced`/`print`/`compact`/`lossless` 清晰度预设、`{filename}/{title}/{url}/{date}` 变量占位符、独立单文件页眉页脚覆写，以及支持页眉/日期/前缀/页脚/页码全字段与多列粘贴的批量设置弹窗；「裁剪 PDF 页面」新增 `200`/`150`/`100`/`72` 与自定义 `targetPpi` 图像降采压缩控制。",
           "**全功能 `docsy-cli` 命令行与 AI Agent 扩展包**：新增零 GUI 依赖的 `docsy-cli` 可执行文件及独立扩展包 `extensions/docsy-cli/`（含 `SKILL.md`、`README.md` 与 `install.sh` / `install.ps1`），通过 `--json` 与 `capabilities --json` 契约完整覆盖 PDF、裁剪 PPI 压缩、长图切片、证据管理与目录、Markdown/Word 互转、`.docsytpl` 模板批量填充、视频抽帧筛选及 A4 图片排版，并集成至自动化发布构建流程。"
         ]
