@@ -45,7 +45,7 @@ pub fn extensions_root() -> PathBuf {
 pub fn open_extensions_dir() -> Result<()> {
     let root = extensions_root();
     fs::create_dir_all(&root).context("创建扩展目录失败")?;
-    open::that(&root).map_err(|e| anyhow::anyhow!(e))
+    crate::util::fs::open_directory(&root)
 }
 
 pub fn validate_extension_id(id: &str) -> Result<&'static str> {

@@ -93,7 +93,7 @@ pub(crate) fn app_data_dir() -> PathBuf {
 pub fn open_tools_root() -> Result<()> {
     let root = tools_root();
     fs::create_dir_all(&root).context("创建工具目录失败")?;
-    open::that(&root).map_err(|e| anyhow::anyhow!(e))
+    crate::util::fs::open_directory(&root)
 }
 
 pub fn validate_managed_tool_name(tool: &str) -> Result<()> {

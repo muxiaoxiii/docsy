@@ -757,6 +757,176 @@ pub fn validate_tar_gz_archive(
     Ok(())
 }
 
+/// Validates a macOS `NSFileViewer` bundle identifier.
+/// Returns `None` when empty, invalid, or pointing to the built-in Apple Finder (`com.apple.finder`).
+pub fn parse_macos_file_viewer_bundle_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("com.apple.finder")
+        || trimmed.starts_with('-')
+        || !trimmed.contains('.')
+        || trimmed.len() > 255
+    {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Returns `true` for macOS directory-backed package bundles (e.g. `.pages`, `.rtfd`, `.app`)
+/// that should be opened by their owning application rather than browsed as a folder.
+pub fn is_macos_package_bundle(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "app"
+            | "pages"
+            | "numbers"
+            | "key"
+            | "rtfd"
+            | "pkg"
+            | "mpkg"
+            | "framework"
+            | "bundle"
+            | "kext"
+            | "plugin"
+            | "xpc"
+            | "xcodeproj"
+            | "xcworkspace"
+            | "playground"
+            | "photoslibrary"
+            | "musiclibrary"
+            | "tvlibrary"
+            | "fcpbundle"
+            | "band"
+            | "logicx"
+            | "vmwarevm"
+            | "pvm"
+            | "sparsebundle"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn configured_macos_file_viewer() -> Option<String> {
+    let mut cmd = crate::external::hidden_command("defaults");
+    cmd.args(["read", "-g", "NSFileViewer"]);
+    let output = crate::external::command_output_with_timeout(
+        &mut cmd,
+        std::time::Duration::from_secs(2),
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    parse_macos_file_viewer_bundle_id(&raw)
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_absolute_macos_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
+}
+
+/// Opens a directory in the user's preferred file manager.
+///
+/// On macOS, `/usr/bin/open <dir>` ignores `-g NSFileViewer` (used by QSpace Pro, Path Finder,
+/// ForkLift, Commander One, Bloom, Marta, etc.) and still opens Apple Finder. When a third-party
+/// `NSFileViewer` is configured, invoke `open -b <bundle_id> <abs_dir>` and transparently fall
+/// back to `open::that` if the configured viewer is unavailable or returns an error.
+pub fn open_directory(path: &Path) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let abs = ensure_absolute_macos_path(path);
+        if let Some(bundle_id) = configured_macos_file_viewer() {
+            let mut cmd = crate::external::hidden_command("open");
+            cmd.arg("-b").arg(&bundle_id).arg(&abs);
+            if let Ok(output) = crate::external::command_output_with_timeout(
+                &mut cmd,
+                std::time::Duration::from_secs(5),
+            ) {
+                if output.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        open::that(&abs).map_err(|e| anyhow::anyhow!(e))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        open::that(path).map_err(|e| anyhow::anyhow!(e))
+    }
+}
+
+/// Reveals (highlights) a file in the user's preferred file manager.
+///
+/// On macOS, `open -R` hardcodes Apple Finder. When a third-party `NSFileViewer` is configured,
+/// call AppKit's `NSWorkspace.activateFileViewerSelectingURLs:` (passing the path via `argv[0]`,
+/// never interpolated) so QSpace Pro / Path Finder / ForkLift etc. receive the reveal request,
+/// falling back to `open -R` on any error.
+pub fn reveal_in_file_manager(path: &Path) -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use anyhow::Context as _;
+        let abs = ensure_absolute_macos_path(path);
+        if configured_macos_file_viewer().is_some() {
+            let script = r#"ObjC.import("AppKit");
+function run(argv) {
+  var url = $.NSURL.fileURLWithPath(argv[0]);
+  $.NSWorkspace.sharedWorkspace.activateFileViewerSelectingURLs($.NSArray.arrayWithObject(url));
+}"#;
+            let mut cmd = crate::external::hidden_command("osascript");
+            cmd.args(["-l", "JavaScript", "-e", script]).arg(&abs);
+            if let Ok(output) = crate::external::command_output_with_timeout(
+                &mut cmd,
+                std::time::Duration::from_secs(5),
+            ) {
+                if output.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+        let status = crate::external::hidden_command("open")
+            .arg("-R")
+            .arg(&abs)
+            .status()
+            .context("在访达中定位文件失败")?;
+        if !status.success() {
+            anyhow::bail!("在访达中定位文件失败（退出码 {:?}）", status.code());
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use anyhow::Context as _;
+        let argument = format!("/select,{}", path.display());
+        crate::external::hidden_command("explorer")
+            .arg(argument)
+            .spawn()
+            .context("在资源管理器中定位文件失败")?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        if let Some(parent) = path.parent() {
+            open::that(parent).map_err(|e| anyhow::anyhow!(e))?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod freeze_tests {
     use super::*;
@@ -919,5 +1089,40 @@ mod freeze_tests {
         let bomb = dir.join("bomb.tar.gz");
         std::fs::write(&bomb, build_tar_gz_bytes(&[("big.bin", b'0', &vec![0u8; 4096], "")])).unwrap();
         assert!(validate_tar_gz_archive(&bomb, 1024).is_err());
+    }
+
+    #[test]
+    fn parse_macos_file_viewer_bundle_id_accepts_third_party_and_rejects_finder_or_unsafe() {
+        assert_eq!(
+            parse_macos_file_viewer_bundle_id("com.jinghaoshe.qspace.pro\n").as_deref(),
+            Some("com.jinghaoshe.qspace.pro")
+        );
+        assert_eq!(
+            parse_macos_file_viewer_bundle_id("  com.cocoatech.PathFinder  ").as_deref(),
+            Some("com.cocoatech.PathFinder")
+        );
+        assert_eq!(
+            parse_macos_file_viewer_bundle_id("com.binarynights.ForkLift-3").as_deref(),
+            Some("com.binarynights.ForkLift-3")
+        );
+        assert_eq!(parse_macos_file_viewer_bundle_id("com.apple.finder"), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("COM.APPLE.FINDER\n"), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id(""), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("   "), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("singleword"), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("-b.evil"), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("com.foo;rm -rf /"), None);
+        assert_eq!(parse_macos_file_viewer_bundle_id("com.foo\ncom.bar"), None);
+    }
+
+    #[test]
+    fn is_macos_package_bundle_distinguishes_bundles_from_normal_directories() {
+        assert!(is_macos_package_bundle(Path::new("/Users/me/Doc.pages")));
+        assert!(is_macos_package_bundle(Path::new("/Users/me/Note.RTFD")));
+        assert!(is_macos_package_bundle(Path::new("/Applications/QSpace Pro.app")));
+        assert!(is_macos_package_bundle(Path::new("/Users/me/App.xcodeproj")));
+        assert!(!is_macos_package_bundle(Path::new("/Users/me/Downloads")));
+        assert!(!is_macos_package_bundle(Path::new("/Users/me/2026.12.26证据输出")));
+        assert!(!is_macos_package_bundle(Path::new("/Users/me/v1.5.2_out")));
     }
 }

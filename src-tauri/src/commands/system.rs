@@ -114,6 +114,11 @@ pub fn open_path(path: String) -> Result<(), DocsyError> {
             message: "出于安全限制，不允许通过应用直接运行可执行程序或脚本文件".into(),
         });
     }
+    if meta.is_dir() && !crate::util::fs::is_macos_package_bundle(&path) {
+        return crate::util::fs::open_directory(&path).map_err(|e| DocsyError::Unknown {
+            message: e.to_string(),
+        });
+    }
     open::that(&path).map_err(|e| DocsyError::Unknown {
         message: e.to_string(),
     })
@@ -189,7 +194,7 @@ pub fn open_log_file() -> Result<(), DocsyError> {
 #[tauri::command]
 pub fn open_log_dir() -> Result<(), DocsyError> {
     let path = crate::app_log::log_dir().map_err(|e| DocsyError::Unknown { message: e })?;
-    open::that(&path).map_err(|e| DocsyError::Unknown {
+    crate::util::fs::open_directory(&path).map_err(|e| DocsyError::Unknown {
         message: e.to_string(),
     })
 }
@@ -330,24 +335,7 @@ fn open_email_fallback(
         .append_pair("body", body);
     open::that(mailto.as_str())?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = crate::external::hidden_command("open")
-            .arg("-R")
-            .arg(log_path)
-            .spawn();
-    }
-    #[cfg(windows)]
-    {
-        let argument = format!("/select,{}", log_path.display());
-        let _ = crate::external::hidden_command("explorer")
-            .arg(argument)
-            .spawn();
-    }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    if let Some(parent) = log_path.parent() {
-        let _ = open::that(parent);
-    }
+    let _ = crate::util::fs::reveal_in_file_manager(log_path);
     Ok(())
 }
 
