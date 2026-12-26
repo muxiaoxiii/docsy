@@ -72,9 +72,7 @@
             {{ sidebarCollapsed ? '›' : '‹' }}
           </button>
           <div class="page-heading">
-            <Transition name="docsy-label" mode="out-in">
-              <span :key="currentPageTitle" class="page-title">{{ currentPageTitle }}</span>
-            </Transition>
+            <span class="page-title">{{ currentPageTitle }}</span>
             <span class="page-context">本地文档处理工作台</span>
           </div>
         </div>

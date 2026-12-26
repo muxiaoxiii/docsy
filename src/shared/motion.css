@@ -63,20 +63,6 @@
 .page-title {
   display: inline-block;
 }
-.docsy-label-enter-active,
-.docsy-label-leave-active {
-  transition:
-    opacity 120ms ease,
-    transform 120ms var(--motion-ease);
-}
-.docsy-label-enter-from {
-  opacity: 0;
-  transform: translateY(5px);
-}
-.docsy-label-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
 
 /* Feedback inside forms and toolbars. */
 .el-input__wrapper,

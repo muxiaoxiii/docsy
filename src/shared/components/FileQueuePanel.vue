@@ -227,7 +227,9 @@ function itemKey(item, index) {
 
 .file-queue-panel.is-fill .queue-empty {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
+  min-width: 0;
   margin: 0;
   padding: 0;
   place-items: center;

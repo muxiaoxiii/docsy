@@ -213,9 +213,14 @@ const mascotMotion = computed(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: clamp(16px, 3vh, 32px) 20px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: clamp(16px, 3vh, 32px) 16px;
   user-select: none;
   min-height: 260px;
+  overflow: hidden;
 }
 
 .scene-stage {
@@ -223,9 +228,10 @@ const mascotMotion = computed(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(12px, 3vw, 28px);
+  gap: clamp(8px, 1.4vw, 22px);
   width: 100%;
-  max-width: 460px;
+  max-width: 100%;
+  min-width: 0;
   margin-bottom: 14px;
   perspective: 750px;
   cursor: pointer;
@@ -677,7 +683,9 @@ const mascotMotion = computed(() => {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  max-width: 380px;
+  width: 100%;
+  max-width: min(380px, 100%);
+  min-width: 0;
 }
 
 .scene-title {
@@ -692,6 +700,8 @@ const mascotMotion = computed(() => {
   font-size: 12.5px;
   line-height: 1.5;
   margin: 0 0 12px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .select-btn {
